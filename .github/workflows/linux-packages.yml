@@ -1,0 +1,32 @@
+name: Linux desktop releases
+on: workflow_dispatch
+permissions:
+  contents: write
+concurrency: linux-desktop-publication
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build both Debian packages from the verified base
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          sh "$GITHUB_WORKSPACE/packaging/ubuntu/download-ubuntu.sh"
+          python3 "$GITHUB_WORKSPACE/packaging/linux/build.py" polystrata_*_amd64.deb packages
+          rm polystrata_*_amd64.deb
+          cat packages/SHA256SUMS
+      - name: Install and test the GTK desktop and AMD engine binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          for image in ubuntu:24.04 ubuntu:26.04 debian:13-slim linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369; do
+            docker run --rm --user 0 --entrypoint /bin/bash -v "$RUNNER_TEMP/packages:/packages:ro" -v "$PWD/packaging/linux:/validation:ro" "$image" /validation/smoke.sh
+            docker image rm "$image"
+          done
+      - name: Publish verified packages for each distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 packaging/linux/publish.py "$RUNNER_TEMP/packages"
