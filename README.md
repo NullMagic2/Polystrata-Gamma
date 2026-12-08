@@ -1,8 +1,10 @@
 # Polystrata-Gamma
 
-Polystrata-Gamma is a Linux desktop application for running and chatting with large language models on your own computer. It brings Strata’s graphical interface and PolyStrata’s local inference tools together in one app.
+Polystrata-Gamma is a fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) for running large language models on your Linux desktop. It pairs PolyStrata’s local inference engine with Strata’s graphical interface so you can manage models and chat with them on your own computer.
 
 Open the model manager to choose a model or reuse your existing Strata library. You can set how much RAM and GPU memory to leave for other apps before loading the model and starting a chat.
+
+![Polystrata-Gamma model manager showing model selection, GPU settings, and available memory](docs/images/polystrata-gamma-model-manager.png)
 
 ## Install on Linux
 
