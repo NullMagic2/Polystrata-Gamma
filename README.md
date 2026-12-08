@@ -1,6 +1,8 @@
-# PolyStrata Gamma
+# Polystrata-Gamma
 
-Welcome to PolyStrata Gamma. Run a model on your own Linux desktop, choose how much memory to leave for your other apps, and start a chat. If you already use Strata, the model manager can reuse your local library.
+Polystrata-Gamma is a Linux desktop application for running and chatting with large language models on your own computer. It brings Strata’s graphical interface and PolyStrata’s local inference tools together in one app.
+
+Open the model manager to choose a model or reuse your existing Strata library. You can set how much RAM and GPU memory to leave for other apps before loading the model and starting a chat.
 
 ## Install on Linux
 
@@ -33,4 +35,4 @@ Open **PolyStrata** from Applications. In **Models**, choose a model and quantiz
 
 The [desktop app](app/), [inference engine](engine/), and [Linux packaging sources](packaging/linux/) are available here. The [Gemini Neon GGUF LoRA patch](packaging/ubuntu/patches/gemini-neon-gguf-lora.patch) is already integrated into the source tree.
 
-PolyStrata Gamma builds on [Strata](https://github.com/Niko1221/Strata) and [PolyStrata](https://github.com/simplexai-labs/PolyStrata). See the [license](LICENSE), [third-party notices](notices/), and [package provenance](packaging/ubuntu/provenance.json) for credits and component revisions.
+Polystrata-Gamma builds on [Strata](https://github.com/Niko1221/Strata) and [PolyStrata](https://github.com/simplexai-labs/PolyStrata). See the [license](LICENSE), [third-party notices](notices/), and [package provenance](packaging/ubuntu/provenance.json) for credits and component revisions.
