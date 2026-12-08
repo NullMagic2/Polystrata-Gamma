@@ -1,0 +1,378 @@
+{
+  "date": "2026-12-07",
+  "hardware": "RX 7900 XTX gfx1100, Ryzen 7 8700G",
+  "supported_combination": "Qwen4 GGUF + two-pass Loop + DFlash2; one GPU, one concurrent request",
+  "loop_host_unit_checks": 362,
+  "control_tests": 21,
+  "gui": "Portuguese combined load selection passed",
+  "limitations": [
+    "MTP plus Loop not enabled",
+    "Full 128K prompt occupancy not tested; 128K configured capacity tested",
+    "No universal speed/quality improvement or bitwise-output equivalence claimed"
+  ],
+  "runs": [
+    {
+      "case": "off",
+      "requests": [
+        {
+          "name": "reasoning",
+          "loop_passes": 2,
+          "prompt_tokens": 22,
+          "generated_tokens": 128,
+          "stats": "DONE 128 22 307.2 3125.9 length 15 34 0 53300 65641 0 0 0.0 22 215 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 72.03863906860352,
+            "vram_free_gib": 6.6605987548828125
+          }
+        },
+        {
+          "name": "code",
+          "loop_passes": 2,
+          "prompt_tokens": 19,
+          "generated_tokens": 128,
+          "stats": "DONE 128 19 226.4 2792.9 length 21 32 0 54313 62182 0 0 0.0 19 90 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 71.97621154785156,
+            "vram_free_gib": 6.665275573730469
+          }
+        },
+        {
+          "name": "resume",
+          "loop_passes": 2,
+          "prompt_tokens": 172,
+          "generated_tokens": 128,
+          "stats": "DONE 128 172 362.8 2871.1 length 19 40 149 58443 66607 0 0 0.0 23 145 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 71.85173034667969,
+            "vram_free_gib": 6.643291473388672
+          }
+        },
+        {
+          "name": "bypass",
+          "loop_passes": 1,
+          "prompt_tokens": 22,
+          "generated_tokens": 128,
+          "stats": "DONE 128 22 340.0 1827.4 length 15 26 0 40390 44471 0 0 0.0 22 9 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 71.65528106689453,
+            "vram_free_gib": 6.785331726074219
+          }
+        },
+        {
+          "name": "restore_loop",
+          "loop_passes": 2,
+          "prompt_tokens": 22,
+          "generated_tokens": 128,
+          "stats": "DONE 128 22 205.5 2629.8 length 15 26 17 59290 62270 0 0 0.0 5 2 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 71.57941818237305,
+            "vram_free_gib": 6.791553497314453
+          }
+        }
+      ]
+    },
+    {
+      "case": "dflash2",
+      "requests": [
+        {
+          "name": "reasoning",
+          "loop_passes": 2,
+          "prompt_tokens": 22,
+          "generated_tokens": 128,
+          "stats": "DONE 128 22 315.9 2600.8 length 97 184 0 57862 93147 0 0 0.0 22 3173 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 69.92987442016602,
+            "vram_free_gib": 6.475334167480469
+          }
+        },
+        {
+          "name": "code",
+          "loop_passes": 2,
+          "prompt_tokens": 19,
+          "generated_tokens": 128,
+          "stats": "DONE 128 19 238.7 2395.7 length 91 192 0 73237 99445 0 0 0.0 19 3147 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 69.62863540649414,
+            "vram_free_gib": 6.481258392333984
+          }
+        },
+        {
+          "name": "resume",
+          "loop_passes": 2,
+          "prompt_tokens": 172,
+          "generated_tokens": 128,
+          "stats": "DONE 128 172 358.2 2169.2 length 85 185 149 84159 100637 0 0 0.0 23 1507 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 69.51023864746094,
+            "vram_free_gib": 6.507652282714844
+          }
+        },
+        {
+          "name": "bypass",
+          "loop_passes": 1,
+          "prompt_tokens": 22,
+          "generated_tokens": 128,
+          "stats": "DONE 128 22 391.8 1059.6 length 101 162 0 52651 59774 0 0 0.0 22 706 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 69.30426406860352,
+            "vram_free_gib": 6.500038146972656
+          }
+        },
+        {
+          "name": "restore_loop",
+          "loop_passes": 2,
+          "prompt_tokens": 22,
+          "generated_tokens": 128,
+          "stats": "DONE 128 22 188.7 1519.5 length 100 172 17 83494 89219 0 0 0.0 5 381 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 70.0505142211914,
+            "vram_free_gib": 6.499870300292969
+          }
+        }
+      ]
+    },
+    {
+      "case": "dflash2-fixed",
+      "requests": [
+        {
+          "name": "reasoning",
+          "loop_passes": 2,
+          "prompt_tokens": 22,
+          "generated_tokens": 128,
+          "stats": "DONE 128 22 821.1 4201.8 length 98 168 0 53145 79061 0 0 0.0 22 9643 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 70.36941909790039,
+            "vram_free_gib": 6.457538604736328
+          }
+        },
+        {
+          "name": "code",
+          "loop_passes": 2,
+          "prompt_tokens": 19,
+          "generated_tokens": 128,
+          "stats": "DONE 128 19 337.3 2959.9 length 98 175 0 66098 79068 0 0 0.0 19 12772 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 70.48736572265625,
+            "vram_free_gib": 6.4571990966796875
+          }
+        },
+        {
+          "name": "long",
+          "loop_passes": 2,
+          "prompt_tokens": 2321,
+          "generated_tokens": 128,
+          "stats": "DONE 128 2321 2109.0 2129.2 length 98 153 0 63599 76950 0 0 0.0 2321 5034 chunk=2316 experts_streamed=4646",
+          "memory": {
+            "ram_free_gib": 70.99734497070312,
+            "vram_free_gib": 6.4559783935546875
+          }
+        },
+        {
+          "name": "resume",
+          "loop_passes": 2,
+          "prompt_tokens": 172,
+          "generated_tokens": 128,
+          "stats": "DONE 128 172 414.2 1879.7 length 96 168 149 75132 87099 0 0 0.0 23 2501 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 70.88952255249023,
+            "vram_free_gib": 6.449947357177734
+          }
+        },
+        {
+          "name": "bypass",
+          "loop_passes": 1,
+          "prompt_tokens": 22,
+          "generated_tokens": 128,
+          "stats": "DONE 128 22 382.0 1103.7 length 100 172 0 56884 63403 0 0 0.0 22 597 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 70.94393920898438,
+            "vram_free_gib": 6.445880889892578
+          }
+        },
+        {
+          "name": "restore_loop",
+          "loop_passes": 2,
+          "prompt_tokens": 22,
+          "generated_tokens": 128,
+          "stats": "DONE 128 22 183.1 1615.6 length 98 176 17 85513 91878 0 0 0.0 5 410 chunk=0 experts_streamed=0",
+          "memory": {
+            "ram_free_gib": 71.32767105102539,
+            "vram_free_gib": 6.445713043212891
+          }
+        }
+      ]
+    },
+    {
+      "model": "qwen4-35b-a3b-ud-iq4_xs",
+      "app_launch": {
+        "ok": true,
+        "before": {
+          "ramAvailableGiB": 92.08362197875977,
+          "gpuFreeGiB": 19.72899627685547
+        },
+        "minimum": {
+          "ramAvailableGiB": 69.98588943481445,
+          "gpuFreeGiB": 6.450115203857422
+        },
+        "after": {
+          "ramAvailableGiB": 69.78337478637695,
+          "gpuFreeGiB": 6.311534881591797
+        },
+        "reserveRamGiB": 32,
+        "reserveGpuMiB": 6144,
+        "trials": [
+          {
+            "kind": "warmup",
+            "elapsedMs": 617.8892469999992,
+            "usage": {
+              "prompt_tokens": 26,
+              "completion_tokens": 8,
+              "total_tokens": 34,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              },
+              "completion_tokens_details": {
+                "reasoning_tokens": 8
+              }
+            }
+          },
+          {
+            "kind": "explanation",
+            "elapsedMs": 5164.145756000002,
+            "usage": {
+              "prompt_tokens": 52,
+              "completion_tokens": 256,
+              "total_tokens": 308,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              },
+              "completion_tokens_details": {
+                "reasoning_tokens": 256
+              }
+            }
+          },
+          {
+            "kind": "code",
+            "elapsedMs": 4265.168363999997,
+            "usage": {
+              "prompt_tokens": 42,
+              "completion_tokens": 256,
+              "total_tokens": 298,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              },
+              "completion_tokens_details": {
+                "reasoning_tokens": 256
+              }
+            }
+          },
+          {
+            "kind": "long_prompt",
+            "elapsedMs": 8022.309799000002,
+            "usage": {
+              "prompt_tokens": 5796,
+              "completion_tokens": 256,
+              "total_tokens": 6052,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              },
+              "completion_tokens_details": {
+                "reasoning_tokens": 256
+              }
+            }
+          }
+        ],
+        "context": "131072"
+      }
+    },
+    {
+      "model": "qwen4-35b-a3b-sc117-ud-iq4_xs",
+      "app_launch": {
+        "ok": true,
+        "before": {
+          "ramAvailableGiB": 90.46496200561523,
+          "gpuFreeGiB": 19.738311767578125
+        },
+        "minimum": {
+          "ramAvailableGiB": 66.26776504516602,
+          "gpuFreeGiB": 6.456760406494141
+        },
+        "after": {
+          "ramAvailableGiB": 68.56608581542969,
+          "gpuFreeGiB": 6.465839385986328
+        },
+        "reserveRamGiB": 32,
+        "reserveGpuMiB": 6144,
+        "trials": [
+          {
+            "kind": "warmup",
+            "elapsedMs": 2088.736303999998,
+            "usage": {
+              "prompt_tokens": 26,
+              "completion_tokens": 8,
+              "total_tokens": 34,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              },
+              "completion_tokens_details": {
+                "reasoning_tokens": 8
+              }
+            }
+          },
+          {
+            "kind": "explanation",
+            "elapsedMs": 14938.412958000008,
+            "usage": {
+              "prompt_tokens": 52,
+              "completion_tokens": 512,
+              "total_tokens": 564,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              },
+              "completion_tokens_details": {
+                "reasoning_tokens": 512
+              }
+            }
+          },
+          {
+            "kind": "code",
+            "elapsedMs": 30656.848467999997,
+            "usage": {
+              "prompt_tokens": 42,
+              "completion_tokens": 512,
+              "total_tokens": 554,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              },
+              "completion_tokens_details": {
+                "reasoning_tokens": 512
+              }
+            }
+          },
+          {
+            "kind": "long_prompt",
+            "elapsedMs": 23339.502091999995,
+            "usage": {
+              "prompt_tokens": 5796,
+              "completion_tokens": 512,
+              "total_tokens": 6308,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              },
+              "completion_tokens_details": {
+                "reasoning_tokens": 512
+              }
+            }
+          }
+        ],
+        "context": "131072"
+      }
+    }
+  ],
+  "host_regression": {
+    "total": 2709,
+    "passed": 2562,
+    "skipped": 147,
+    "failed": 0
+  }
+}

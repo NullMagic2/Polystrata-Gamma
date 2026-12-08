@@ -1,0 +1,14 @@
+{
+  "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+  "revision": "36b23cec84baac33888468e2a2852c4db11593c1",
+  "file": "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
+  "sha256": "09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6",
+  "license": "Apache-2.0",
+  "converter": "terminal/tools/qwen4_mtp_rt.py --experts native",
+  "runtime": {
+    "dense.bin": "fa66b5de96f09ff0bddf25d37d61f9a8318dee7636433536440d6076d0ef6694",
+    "dense.txt": "0783d54a4d1627f8e01e880b65478b6c354c9f4ebb361757ed5e4436f7164197",
+    "experts.bin": "ce12b1ecc17ca63297eaa2c10a1a64da1393767c07b9e0d59899ddf6638ed512",
+    "experts.txt": "8765f26a2b1733859fac05904299c432a715c48b655ab78bb5e796bd071cb253"
+  }
+}

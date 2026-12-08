@@ -1,0 +1,71 @@
+{
+  "version": "0.1.75.0+poly.dflash2.3",
+  "archs": [
+    "gfx1100"
+  ],
+  "source": "Strata v0.2.28 + PR 7927 (superset of 8605) + local integration",
+  "checkpoint": {
+    "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
+    "revision": "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+    "pack_sha256": "1893319cd75f00ca72338a63bba42c810de7d9a02e38481a47026856fd835284"
+  },
+  "opt_in": true,
+  "loop": {
+    "backend": "hip",
+    "architecture": "gfx1100",
+    "passes": [
+      2,
+      3
+    ],
+    "source": "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata",
+    "adapter_sha256": "072faae7c344eaa807fa19c0e6c2a1d87bec7503452f5403be75d05e2210b7f2",
+    "license": "Apache-2.0",
+    "drafting": "DFlash2 or Off; MTP with Loop remains blocked",
+    "fixes": [
+      "Discard drafter logs when Loop mode changes",
+      "Tap only final Loop pass in verifier",
+      "Preserve DFlash2 window instead of MTP plain-window override"
+    ],
+    "extra_passes": [
+      1,
+      2
+    ],
+    "thinking_independent": true
+  },
+  "strata_sha256": "ca24a06daa33cda9dcc3baea7f35fa031c6223e9c55af713727962421fd665c5",
+  "strata-flash-next_sha256": "0ebc3151e360ce3716494dec0b35d90ff51e5ec703980b51bc1b17105f9c707c",
+  "flash_next_loop": {
+    "repo": "sliderforthewin/Looped-Qwen3.8-Flash-Next",
+    "revision": "a54edcdd16e8336bb41bb128c9a1451f8b56bc1b",
+    "files": {
+      "ckpt_final.safetensors": "43d88b48fac6721978301cb424fdf7fffc5617653df03fd211b2a4fa467aca81",
+      "ckpt_final.json": "b456965c35dcf15d9330eb2aafbd81dbe297bd7e0803e3c0b5e1231e9c89282e",
+      "LICENSE": "653d377231bdc53f35d0e8a5b38047a45e31c7a580f566576483bc3b0cf96070"
+    },
+    "license": "MIT",
+    "engine": "strata-flash-next",
+    "total_passes": [
+      2,
+      3
+    ],
+    "drafting": [
+      "dflash2",
+      "off"
+    ],
+    "tested_target": "Qwen3.8-Flash-Next GSQ-RCO IQ3_S",
+    "drafter": {
+      "repo": "incoai/Qwen3.8-Flash-Next-DFlash2",
+      "revision": "a22a1744e85c17364dcc54a6a420af7135d4c7f6",
+      "files": {
+        "config.json": "2409575986f9ea24d455343eb469c0e6940def5edab1d1be503bb8eb4cc3b1b9",
+        "model.safetensors": "d6723f2a359eaf33ec0c95f22ae8edda896774020c552296a85e1913b4d3186f"
+      },
+      "license": "Apache-2.0",
+      "pack_sha256": "4a42b98220ea7880664002c8edda1563aecbae754b762a2e2f31b2b91ee93ecd"
+    }
+  },
+  "memory_fixes": [
+    "Wait for asynchronous Linux AMD cache reclamation before reallocating",
+    "Price HIP graph workspace separately for each Loop depth; retain custom RAM/VRAM reserves"
+  ]
+}

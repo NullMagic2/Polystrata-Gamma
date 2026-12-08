@@ -1,0 +1,147 @@
+{
+  "hardware": "RX 7900 XTX gfx1100, Ryzen 7 8700G, 121 GiB RAM",
+  "context_capacity": 131072,
+  "ram_reserve_gib": 32,
+  "vram_reserve_mib": 6144,
+  "same_engine": true,
+  "mtp_spec": 5,
+  "dflash2_spec": 8,
+  "dflash2_confidence": 0.15,
+  "temperature": 0,
+  "date": "2026-12-07",
+  "limits": "One measured run per mode/model, three fixed 512-token prompts after a short warmup. Largest actual prompt 5797 tokens; not a 128K-filled benchmark. No compilation running in these measured runs. Machine was not exclusively reserved. The MTP and DFlash2 greedy outputs were not bit-identical; numerical equivalence of the full generated sequences is not claimed. Default engine remains unchanged. CUDA and SYCL were not built or tested.",
+  "results": [
+    {
+      "model": "qwen4-35b-a3b-ud-iq4_xs",
+      "prompt": "explanation",
+      "prompt_tokens": 53,
+      "completion_tokens": 512,
+      "mtp_tokens_s": 93.1,
+      "dflash2_tokens_s": 53.3,
+      "change_percent": -42.7,
+      "same_text": false,
+      "mtp_elapsed_ms": 5957.515926,
+      "dflash2_elapsed_ms": 11057.197857,
+      "dflash2_accepted": 375,
+      "dflash2_proposed": 622,
+      "mtp_memory": {
+        "ramAvailableGiB": 74.36942672729492,
+        "gpuFreeGiB": 6.506710052490234
+      },
+      "dflash2_memory": {
+        "ramAvailableGiB": 73.40988159179688,
+        "gpuFreeGiB": 6.449970245361328
+      }
+    },
+    {
+      "model": "qwen4-35b-a3b-ud-iq4_xs",
+      "prompt": "code",
+      "prompt_tokens": 43,
+      "completion_tokens": 512,
+      "mtp_tokens_s": 107.8,
+      "dflash2_tokens_s": 129.2,
+      "change_percent": 19.9,
+      "same_text": false,
+      "mtp_elapsed_ms": 5089.041563999999,
+      "dflash2_elapsed_ms": 4296.603431999996,
+      "dflash2_accepted": 410,
+      "dflash2_proposed": 623,
+      "mtp_memory": {
+        "ramAvailableGiB": 74.15801620483398,
+        "gpuFreeGiB": 6.504756927490234
+      },
+      "dflash2_memory": {
+        "ramAvailableGiB": 73.00568389892578,
+        "gpuFreeGiB": 6.449970245361328
+      }
+    },
+    {
+      "model": "qwen4-35b-a3b-ud-iq4_xs",
+      "prompt": "long_prompt",
+      "prompt_tokens": 5797,
+      "completion_tokens": 512,
+      "mtp_tokens_s": 93.0,
+      "dflash2_tokens_s": 89.2,
+      "change_percent": -4.1,
+      "same_text": false,
+      "mtp_elapsed_ms": 8538.513315000004,
+      "dflash2_elapsed_ms": 8777.740624999999,
+      "dflash2_accepted": 357,
+      "dflash2_proposed": 676,
+      "mtp_memory": {
+        "ramAvailableGiB": 73.99602890014648,
+        "gpuFreeGiB": 6.501678466796875
+      },
+      "dflash2_memory": {
+        "ramAvailableGiB": 73.51061630249023,
+        "gpuFreeGiB": 6.450809478759766
+      }
+    },
+    {
+      "model": "qwen4-35b-a3b-sc117-ud-iq4_xs",
+      "prompt": "explanation",
+      "prompt_tokens": 53,
+      "completion_tokens": 512,
+      "mtp_tokens_s": 89.7,
+      "dflash2_tokens_s": 89.3,
+      "change_percent": -0.4,
+      "same_text": false,
+      "mtp_elapsed_ms": 6139.789602999997,
+      "dflash2_elapsed_ms": 6144.294781000004,
+      "dflash2_accepted": 341,
+      "dflash2_proposed": 745,
+      "mtp_memory": {
+        "ramAvailableGiB": 74.03499984741211,
+        "gpuFreeGiB": 6.503669738769531
+      },
+      "dflash2_memory": {
+        "ramAvailableGiB": 74.43954849243164,
+        "gpuFreeGiB": 6.450965881347656
+      }
+    },
+    {
+      "model": "qwen4-35b-a3b-sc117-ud-iq4_xs",
+      "prompt": "code",
+      "prompt_tokens": 43,
+      "completion_tokens": 512,
+      "mtp_tokens_s": 105.9,
+      "dflash2_tokens_s": 131.7,
+      "change_percent": 24.4,
+      "same_text": false,
+      "mtp_elapsed_ms": 5185.691539000003,
+      "dflash2_elapsed_ms": 4194.415059999999,
+      "dflash2_accepted": 409,
+      "dflash2_proposed": 616,
+      "mtp_memory": {
+        "ramAvailableGiB": 73.94267272949219,
+        "gpuFreeGiB": 6.503547668457031
+      },
+      "dflash2_memory": {
+        "ramAvailableGiB": 74.24261856079102,
+        "gpuFreeGiB": 6.447059631347656
+      }
+    },
+    {
+      "model": "qwen4-35b-a3b-sc117-ud-iq4_xs",
+      "prompt": "long_prompt",
+      "prompt_tokens": 5797,
+      "completion_tokens": 512,
+      "mtp_tokens_s": 90.6,
+      "dflash2_tokens_s": 102.4,
+      "change_percent": 13.0,
+      "same_text": false,
+      "mtp_elapsed_ms": 8693.048327999997,
+      "dflash2_elapsed_ms": 8025.182691000002,
+      "dflash2_accepted": 372,
+      "dflash2_proposed": 720,
+      "mtp_memory": {
+        "ramAvailableGiB": 73.82965087890625,
+        "gpuFreeGiB": 6.502529144287109
+      },
+      "dflash2_memory": {
+        "ramAvailableGiB": 74.06447982788086,
+        "gpuFreeGiB": 6.453769683837891
+      }
+    }
+  ]
+}

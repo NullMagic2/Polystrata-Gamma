@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PolyStrata dock integration
+Exec=/usr/bin/python3 /usr/lib/polystrata/integrations/polystrata-dock.py
+OnlyShowIn=GNOME;Unity;
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

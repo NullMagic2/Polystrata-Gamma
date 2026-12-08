@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PolyStrata
+Comment=Local AI models, chat, and model controls
+Exec=polystrata gui
+Icon=polystrata
+Terminal=false
+Categories=Development;
+Keywords=AI;LLM;local;PolyStrata;
+NoDisplay=true

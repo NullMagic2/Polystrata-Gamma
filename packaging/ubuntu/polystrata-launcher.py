@@ -1,0 +1,100 @@
+#!/usr/bin/python3
+"""Ubuntu launcher: keep setup's writable tree in the current user's data directory."""
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+PACKAGE = Path(os.environ.get('POLYSTRATA_PACKAGE_ROOT', '/usr/lib/polystrata'))
+VERSION = (PACKAGE / 'PACKAGE_VERSION').read_text().strip()
+args = sys.argv[1:]
+if args == ['--version']:
+    print('PolyStrata ' + VERSION)
+    raise SystemExit(0)
+if args and args[0] in ('--help', '-h'):
+    print('''PolyStrata — local AI models
+
+  polystrata                     Open the graphical desktop
+  polystrata gui [options]       Open the restored upstream desktop
+  polystrata terminal            Open the terminal interface
+  polystrata setup [options]     Set up a model (asks before downloads)
+  polystrata check               Check hardware without installing models
+  polystrata catalog             List available models
+  polystrata chat [options]      Chat or list installed models (--list-models)
+  polystrata benchmark [options] Benchmark an installed model
+  polystrata server [options]    Run the local API and web monitor
+  polystrata <command>           Other upstream terminal commands
+  polystrata --version           Print the package version
+
+State: $XDG_DATA_HOME/polystrata/app (default ~/.local/share/polystrata/app).
+Models and settings from Strata are preserved separately.
+Server default: http://127.0.0.1:8080. No server starts on installation.
+''')
+    raise SystemExit(0)
+
+if not args or args[0] == 'gui':
+    data = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share')))
+    # Retain the model library, chats and presets from the removed desktop.
+    shared = data / 'strata'
+    env = {
+        'POLYSTRATA_LOCAL_PACKAGE': '1',
+        'POLYSTRATA_CATALOG': '1',
+        'POLYSTRATA_QWEN4_DFLASH2_DIR': str(PACKAGE / 'engines/qwen4-dflash2'),
+        'POLYSTRATA_MEMORY_GUARD_LIBRARY': str(PACKAGE / 'integrations/libpolystrata-memory-guard.so'),
+        'POLYSTRATA_ROOT': str(PACKAGE / 'terminal'),
+        'STRATA_NO_HANDOVER': '1',
+        'STRATA_HOME': str(Path.home() / '.strata'),
+        'STRATA_COMPONENTS_DIR': str(shared / 'components'),
+        'STRATA_INSTALL_DIR': str(shared / 'install'),
+        'STRATA_SETTINGS_FILE': str(shared / 'app-settings.json'),
+        'STRATA_CONTROL_DIR': str(PACKAGE / 'control'),
+        'STRATA_HARNESS_DIR': str(PACKAGE / 'harness'),
+        'STRATA_APP_SESSION_FILE': str(data / 'polystrata/app-session.json'),
+        'STRATA_DESKTOP_DATA_DIR': str(data / 'ai.polystrata.desktop'),
+        'STRATA_RUNTIME_DIR': str(data / 'polystrata/runtime'),
+    }
+    for key, value in env.items():
+        os.environ.setdefault(key, value)
+    binary = str(PACKAGE / 'polystrata-desktop')
+    os.execv(binary, [binary, *(args[1:] if args else [])])
+
+base = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))) / 'polystrata'
+base.mkdir(parents=True, exist_ok=True)
+app = base / 'app'
+with (base / '.prepare.lock').open('w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    marker = app / 'PACKAGE_VERSION'
+    if not marker.exists() or marker.read_text().strip() != VERSION:
+        print('Preparing PolyStrata for your account…', flush=True)
+        # On upgrades copy packaged paths only, preserving generated configs and models.
+        if (app / 'control').is_symlink() and not (PACKAGE / 'control').is_symlink():
+            (app / 'control').unlink()
+        try:
+            subprocess.run(['cp', '-r', '--reflink=auto', '--no-preserve=ownership', str(PACKAGE) + '/.', str(app)], check=True)
+        except BaseException:
+            marker.unlink(missing_ok=True)
+            raise
+        marker.write_text(VERSION + '\n')
+
+terminal = app / 'terminal'
+if args == ['prepare']:
+    print(terminal)
+    raise SystemExit(0)
+py = terminal / 'python/bin/python3'
+os.environ['PYTHONNOUSERSITE'] = '1'
+os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+for key in ('PYTHONHOME', 'PYTHONPATH'):
+    os.environ.pop(key, None)
+if args and args[0] == 'setup':
+    cmd = [str(py), str(terminal / 'setup.py'), *args[1:]]
+elif args and args[0] in ('check', 'catalog'):
+    cmd = [str(py), str(terminal / 'setup.py'), '--check' if args[0] == 'check' else '--list-models', *args[1:]]
+elif args and args[0] in ('chat', 'benchmark'):
+    cmd = [str(py), str(terminal / 'polystrata.py'), *args]
+elif args and args[0] == 'server':
+    cmd = [str(py), str(terminal / 'serve/server.py'), *args[1:]]
+else:
+    cmd = [str(py), str(terminal / 'strata.py'), *(['launch', *args[1:]] if args and args[0] == 'terminal' else args)]
+os.chdir(terminal)
+os.execv(str(py), cmd)
