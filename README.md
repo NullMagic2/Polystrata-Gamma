@@ -1,18 +1,24 @@
 # PolyStrata Gamma
 
-Welcome to PolyStrata Gamma. Run a model on your own Ubuntu desktop, choose how much memory to leave for your other apps, and start a chat. If you already use Strata, the model manager can reuse your local library.
+Welcome to PolyStrata Gamma. Run a model on your own Linux desktop, choose how much memory to leave for your other apps, and start a chat. If you already use Strata, the model manager can reuse your local library.
 
-## Install on Ubuntu
+## Install on Linux
 
-The desktop package is built for **Ubuntu amd64**. Its Qwen4 GPU extensions target AMD RDNA 3 cards with the **gfx1100** architecture, including the Radeon RX 7900 XTX.
+Choose the release for your **amd64 (x86-64)** desktop.
 
-Download [download-ubuntu.sh](https://github.com/NullMagic2/Polystrata-Gamma/releases/download/v0.2.28-poly.12-11/download-ubuntu.sh) from the [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/latest). Open a terminal in the folder where you saved it and run:
+| Distribution | Download |
+| --- | --- |
+| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-12-ubuntu) |
+| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-12-mint) |
+| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-12-debian) |
+
+Download the desktop package, the Qwen4 MTP data package, and `SHA256SUMS` from your release page. Open a terminal in the download folder and run
 
 ```bash
-sh download-ubuntu.sh && sudo apt install ./polystrata_0.2.28+poly.12-11_amd64.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.12-12_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.12-12_all.deb
 ```
 
-The helper downloads four parts and checks the assembled package against its SHA-256 checksum. You can also download the parts individually and follow the manual instructions on the release page.
+The Qwen4 GPU extensions target AMD RDNA 3 cards with the **gfx1100** architecture, including the Radeon RX 7900 XTX. Install or select your base model in the app.
 
 Open **PolyStrata** from Applications. In **Models**, choose a model and quantization that fit your computer, then select **Load model**. When the model is ready, open a chat. The model files section shows the library folder PolyStrata is using.
 
@@ -25,6 +31,6 @@ Open **PolyStrata** from Applications. In **Models**, choose a model and quantiz
 
 ## Explore the project
 
-The [desktop app](app/), [inference engine](engine/), and [Ubuntu packaging sources](packaging/ubuntu/) are available here. The [Gemini Neon GGUF LoRA patch](packaging/ubuntu/patches/gemini-neon-gguf-lora.patch) is already integrated into the source tree.
+The [desktop app](app/), [inference engine](engine/), and [Linux packaging sources](packaging/linux/) are available here. The [Gemini Neon GGUF LoRA patch](packaging/ubuntu/patches/gemini-neon-gguf-lora.patch) is already integrated into the source tree.
 
 PolyStrata Gamma builds on [Strata](https://github.com/Niko1221/Strata) and [PolyStrata](https://github.com/simplexai-labs/PolyStrata). See the [license](LICENSE), [third-party notices](notices/), and [package provenance](packaging/ubuntu/provenance.json) for credits and component revisions.
