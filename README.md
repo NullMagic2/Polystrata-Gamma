@@ -6,14 +6,13 @@ Welcome to PolyStrata Gamma. Run a model on your own Ubuntu desktop, choose how 
 
 The desktop package is built for **Ubuntu amd64**. Its Qwen4 GPU extensions target AMD RDNA 3 cards with the **gfx1100** architecture, including the Radeon RX 7900 XTX.
 
-[Download the Ubuntu package from Releases](https://github.com/NullMagic2/Polystrata-Gamma/releases/latest). Save both installer parts and the matching SHA-256 file in the same folder. Open a terminal there and run the following commands for version `0.2.28+poly.12-11`:
+Download [download-ubuntu.sh](https://github.com/NullMagic2/Polystrata-Gamma/releases/download/v0.2.28-poly.12-11/download-ubuntu.sh) from the [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/latest). Open a terminal in the folder where you saved it and run:
 
 ```bash
-deb=polystrata_0.2.28+poly.12-11_amd64.deb
-cat "$deb.part01" "$deb.part02" > "$deb" &&
-  sha256sum -c "$deb.sha256" &&
-  sudo apt install "./$deb"
+sh download-ubuntu.sh && sudo apt install ./polystrata_0.2.28+poly.12-11_amd64.deb
 ```
+
+The helper downloads four parts and checks the assembled package against its SHA-256 checksum. You can also download the parts individually and follow the manual instructions on the release page.
 
 Open **PolyStrata** from Applications. In **Models**, choose a model and quantization that fit your computer, then select **Load model**. When the model is ready, open a chat. The model files section shows the library folder PolyStrata is using.
 
