@@ -1,8 +1,7 @@
 # Polystrata-Gamma
 
 Polystrata-Gamma is a fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) for running large language models on your Linux desktop.
-
-## Why use Polystrata-Gamma?
+It contains:
 
 - **DFlash2 drafting.** Select **DFlash2** in the model manager for supported Qwen4-35B-A3B GGUF models on AMD gfx1100 cards. A smaller model proposes several tokens at once and Qwen4 verifies them together, which can speed up text generation.
 - **Integrated desktop and chat.** Gamma restores the graphical interface that upstream PolyStrata removed. You can open the app, choose a model from your existing Strata library, set aside memory for other apps, and chat in the same window. [Upstream release notes](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.1)
