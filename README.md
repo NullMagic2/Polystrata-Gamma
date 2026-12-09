@@ -15,14 +15,14 @@ Choose the release for your **amd64 (x86-64)** desktop.
 
 | Distribution | Download |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-15-ubuntu) |
-| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-15-mint) |
-| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-15-debian) |
+| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-16-ubuntu) |
+| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-16-mint) |
+| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-16-debian) |
 
 Download the desktop package, the Qwen4 MTP data package, and `SHA256SUMS` from your release page. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.12-15_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.12-15_all.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.12-16_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.12-16_all.deb
 ```
 
 The Qwen4 GPU extensions target AMD RDNA 3 cards with the **gfx1100** architecture, including the Radeon RX 7900 XTX. Install or select your base model in the app.
