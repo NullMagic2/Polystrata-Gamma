@@ -8,7 +8,7 @@ GgufLoraAdapter g_empty;
 
 const GgufLoraAdapter& gguf_lora() { return g_empty; }
 
-bool gguf_lora_load(const std::string&, float, int64_t, std::string&, std::string& err) {
+bool gguf_lora_load(const std::string&, float, const core::ModelGeometry&, std::string&, std::string& err) {
     err = "gguf_lora: --lora is only supported on CUDA/HIP builds";
     return false;
 }

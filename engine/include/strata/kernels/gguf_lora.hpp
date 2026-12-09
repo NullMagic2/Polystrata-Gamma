@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+namespace strata::core { struct ModelGeometry; }
+
 namespace strata::kernels {
 
 enum class GgufLoraTarget : int {
@@ -89,7 +91,7 @@ const GgufLoraAdapter& gguf_lora();
 
 /// Load a llama.cpp GGUF LoRA file and upload its pre-scaled weights to the current GPU.
 /// If `scale == 0.0f`, validates the GGUF header and leaves the adapter inactive (zero runtime cost).
-bool gguf_lora_load(const std::string& gguf_path, float scale, int64_t n_layers,
+bool gguf_lora_load(const std::string& gguf_path, float scale, const core::ModelGeometry& geometry,
                     std::string& summary, std::string& err);
 
 /// Replicate the loaded GGUF LoRA weights onto the current GPU (for multi-GPU layer split).

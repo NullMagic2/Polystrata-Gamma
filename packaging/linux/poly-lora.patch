@@ -1,0 +1,103 @@
+--- a/engine/src/poly/main.cpp
++++ b/engine/src/poly/main.cpp
+@@ -2186,6 +2186,8 @@
+                  "                         the block guesses 3, and 4 for GLM 5.3 Flash)\n"
+                  "  --lookup N             guess what followed an earlier repeat of the last N or more tokens\n"
+                  "                         (default 3, 0 = never)\n"
++                 "  --lora FILE            GGUF LoRA adapter for dense projections\n"
++                 "  --lora-scale N         adapter strength (0 to 2)\n"
+                  "  --no-draft             do not run the block that guesses ahead\n"
+                  "  --draft-model PATH     external draft block (.gguf), Gemma 4 assistant (.gguf), or Qwen4 DFlash2\n"
+                  "                         drafter (directory with config.json + model.safetensors, or .safetensors)\n"
+@@ -2482,6 +2484,11 @@
+         }
+         else if (a == "--window") o.window = std::atoi(val());
+         else if (a == "--lookup") lookup = std::atoi(val());
++        else if (a == "--lora") o.lora_path = val();
++        else if (a == "--lora-scale") {
++            try { o.lora_scale = strata::DenseLora::parse_scale(val()); }
++            catch (...) { std::fprintf(stderr, "Invalid LoRA scale\n"); return 2; }
++        }
+         else if (a == "--no-draft") o.draft = false;
+         else if (a == "--draft-model" || a == "--dflash2") o.draft_model = val();
+         else if (a == "--expert-swaps") o.expert_swaps = std::atoi(val());
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -2815,7 +2815,10 @@
+             if (p) drop_pages(p, n);
+         }
+     } drop{dense_ ? (const uint8_t*) home(*t).data(*t) : nullptr, bytes};
+-    if (want == kGuessMat && !fix && n_in % type_block_values(guess_type_) == 0 && type_converts(t->type)) {
++    const bool adapt = lora_ && lora_->has(t->name) && gg_->find(t->name) == t;
++    if (adapt && (t->shape.size() != 2 || t->type == 40))
++        throw std::runtime_error("Unsupported LoRA base tensor: " + t->name);
++    if (!adapt && want == kGuessMat && !fix && n_in % type_block_values(guess_type_) == 0 && type_converts(t->type)) {
+         const size_t row = strata::quant::row_bytes((int) guess_type_, n_in), out = row * (size_t) n_out;
+         const Dev d{dense_ ? dense_ + dense_at_ : nullptr, guess_type_, (int) n_in, (int) n_out};
+         void (*quantize)(const float*, void*, int64_t) = guess_type_ == 6    ? strata::quant::quantize_q5_0_ref
+@@ -2847,7 +2850,7 @@
+ #endif
+         return d;
+     }
+-    const bool as_is = !fix && ((t->type == kTypeF32 && want != kExactBF16) ||
++    const bool as_is = !adapt && !fix && ((t->type == kTypeF32 && want != kExactBF16) ||
+                                 (want != kF32 && t->type == kTypeBF16) ||
+                                 (want == kAnyMat && kernels::native_mmvq_supported((int) t->type)));
+     const uint32_t type = as_is ? t->type : want == kF32 ? kTypeF32 : kTypeBF16;
+@@ -2872,6 +2875,7 @@
+ #if defined(STRATA_GPU_METAL)
+     if (opt_.metal_balanced) drop_file_pages(home(*t).data(*t), bytes);
+ #endif
++    if (adapt) lora_->add(t->name, f.data(), n_in, n_out);
+     if (fix)
+         for (float& v : f) v = fix(v);
+     if (type == kTypeF32) {
+@@ -4217,6 +4221,10 @@
+         std::fprintf(stderr, "strata-poly: STRATA_POLY_STREAM_STAGE: %s\n",
+                      stream_stage_ ? "streaming CPU stores for expert staging" : "unsupported CPU build; stock copies");
+     gg_ = std::make_unique<Shards>(opt_.model);
++    if (!opt_.lora_path.empty() && opt_.lora_scale > 0) {
++        if (split_) throw std::runtime_error("LoRA requires single-card mode");
++        lora_ = std::make_unique<DenseLora>(opt_.lora_path, opt_.lora_scale, gg_->get("general.architecture"));
++    }
+     const auto is_external_draft = [](const std::string& p) {
+         auto ends_ci = [&](const char* suf) {
+             const size_t sl = std::strlen(suf);
+@@ -4415,6 +4423,10 @@
+         }
+     }
+
++    if (lora_) {
++        lora_->check_applied();
++        lora_.reset();
++    }
+     // A guess needs the recurrent layers' state as it was before it.  Where that is a copy in VRAM for every
+     // guess of a window, a window is four tokens: the copies come out of what the experts would have.  A model
+     // without such layers pays nothing for a longer one, and one whose layers leave the state after a few of a
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -13,6 +13,7 @@
+ // the one the caller holds: it runs its layers, hands the rows of the residual on to the next one through host
+ // memory, and the next one goes on from them.
+ #pragma once
++#include "strata/artifact/dense_lora.hpp"
+
+ #include "cpu_experts.hpp"
+ #include "strata/poly/kernels.hpp"
+@@ -148,6 +149,8 @@
+     std::string draft_vocab_file; ///< opt-in curated draft vocabulary file (raw little-endian int32 token IDs, e.g.
+                                   ///< terminal/data/draft_vocab.bin; qwen4exp); empty = off (byte-identical default)
+     bool draft_head_q4 = false;   ///< opt-in 4-bit (Q4_0) draft LM head copy (qwen4exp, CUDA/HIP; target head untouched)
++    std::string lora_path;
++    float lora_scale = 1.f;
+     std::string draft_model;      ///< a file of the same model to take that block from, when the model's has none;
+                                   ///< for an architecture that guesses with a model of its own, that model's file
+     int tail_skip = 0;            ///< a routed expert outside VRAM that every token of a call ranks this far down or
+@@ -1101,6 +1104,7 @@
+
+     Options opt_;
+     std::unique_ptr<Shards> gg_;
++    std::unique_ptr<DenseLora> lora_;
+     std::unique_ptr<Shards> dg_;      ///< Options::draft_model, while the draft block is read from it
+     const Shards* block_ = nullptr;   ///< the file the draft block is in: gg_ or dg_
+     std::shared_ptr<Workers> workers_;   ///< on several cards, one for all of them: they take turns

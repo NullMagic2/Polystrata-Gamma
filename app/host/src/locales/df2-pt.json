@@ -32,5 +32,12 @@
  "gsDecrease": "Diminuir {0} em 0,1",
  "gsIncrease": "Aumentar {0} em 0,1",
  "gsFull": "Usa todo o contexto",
- "gsEffective": "O modelo usa {0} tokens"
+ "gsEffective": "O modelo usa {0} tokens",
+ "gammaLora0": "Adaptador LoRA",
+ "gammaLora1": "Intensidade do LoRA",
+ "gammaLora2": "Valor da intensidade do LoRA",
+ "gammaLora3": "Pasta de adaptadores LoRA",
+ "gammaLora4": "Escolha um LoRA GGUF treinado para este modelo. Os motores compatíveis aplicam o adaptador em memória. Use 0 para desativar.",
+ "gammaLora5": "Nenhum adaptador LoRA .gguf encontrado nesta pasta.",
+ "gammaLora6": "A pasta ainda não existe. Coloque os adaptadores LoRA .gguf nela ou escolha outra pasta."
 }

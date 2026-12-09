@@ -23,6 +23,17 @@ try:
                 allowed = next(d for d in tools.defs() if d['name'] == request['name'])['inputSchema']['properties']
                 args = {key: value for key, value in (request.get('args') or {}).items() if key in allowed}
                 result = tools.call(request['name'], args)
+                if request['name'] == 'strata_models':
+                    families = s.tables()[1]
+                    for family in result['families']:
+                        spec = families.get(family['family'], {})
+                        for size in family['sizes']:
+                            build = spec.get('models', {}).get(size['model'], {})
+                            size['polyEngine'] = True
+                            if build.get('draft_model') or (spec.get('draft') and build.get('draft') != 'own'):
+                                size['polyDraftExternal'] = True
+                            if build.get('draft_model') or build.get('draft') == 'own' or spec.get('draft'):
+                                size['polyDraft'] = 'dflash2' if str(build.get('draft_model', '')).endswith('.safetensors') else 'mtp'
             answer = {'id': request['id'], 'result': result}
         except Exception as error:
             answer = {'id': request.get('id'), 'error': str(error)}

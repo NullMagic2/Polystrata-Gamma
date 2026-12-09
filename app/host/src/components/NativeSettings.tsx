@@ -7,7 +7,7 @@ import { api } from '../lib/client';
 import { loopOptions } from './LoopPicker';
 import { refreshNative, useNative, type NativeField } from '../lib/native';
 import { Btn, ErrorNotice, Icon, Select } from './ui';
-import { draftingChoices } from '../lib/drafting';
+import { draftingChoices, draftingWords, visibleDrafting } from '../lib/drafting';
 import { NativeMcpEditor } from './NativeMcpEditor';
 import { choiceOptions, choiceValue, isNumberChoice, withChoice } from '../lib/speed-choice';
 import { HY4_FAMILY, INKLING_FAMILY, LING_FAMILY } from '../lib/native-catalog';
@@ -145,13 +145,12 @@ export function NativeSettings({ model }: {
     const q4ParallelLocked = q4ParallelOffered && values.q4_loop != null && values.q4_loop !== 'off';        // Loop (2 steps) runs one request at a time
     // Fields that belong to one family only: Ling's (thinking default, draft layer, expert skip) and Qwen4's (effort, draft layer, loop)
     const flashLoopReady = family === 'qwen' && native?.capabilities?.flashNextLoop === true;
-    const ggufLoraReady = isQwen4 && isQwen4GgufBuild(q4Size?.model) && native?.capabilities?.ggufLora === true;
-    const ownField = (id: string) => id === 'flash_loop' ? flashLoopReady : (id === 'lora_adapter' || id === 'lora_scale') ? ggufLoraReady : nativeFieldShown(id, { isLing, isQwen4, ownQuant4 });
+    const ownField = (id: string) => id === 'mtp' && q4Size?.polyEngine ? false : id === 'flash_loop' ? flashLoopReady : (id === 'lora_adapter' || id === 'lora_scale') ? true : nativeFieldShown(id, { isLing, isQwen4, ownQuant4 });
     const loopDrafting = (q4LoopReady && native?.capabilities?.qwen4Dflash2Loop && values.q4_loop && values.q4_loop !== 'off') || (flashLoopReady && values.flash_loop && values.flash_loop !== 'off');
     const q4Drafting = isQwen4 && isQwen4GgufBuild(q4Size?.model) && native?.capabilities?.qwen4Dflash2 === true;
-    const draftingOpts = loopDrafting ? ['dflash2','off'] : q4Drafting ? ['auto','mtp','dflash2','off'] : isHy4 ? ['dfly2', 'off'] : isInkling ? ['dflash2', 'off'] : draftingChoices(family, native?.capabilities?.dflash2);
+    const draftingOpts = loopDrafting ? ['dflash2','off'] : q4Drafting ? ['auto','mtp','dflash2','off'] : draftingChoices(isHy4 ? HY4_FAMILY : isInkling ? INKLING_FAMILY : family, native?.capabilities?.dflash2, q4Size?.format, q4Size?.polyDraft);
     const draftingOffered = !!draftingOpts;
-    const rows = (native?.fields ?? []).filter(f => (f.id !== 'drafting' || draftingOffered) && (!isHy4 || !HY4_HIDDEN_FIELDS.has(f.id)) && (!isInkling || !INKLING_HIDDEN_FIELDS.has(f.id)) && (!isLing || !LING_HIDDEN_FIELDS.has(f.id)) && (f.id !== 'q4_mtp' || !q4Drafting) && (!isQwen4 || (f.id === 'drafting' && q4Drafting) || !LING_HIDDEN_FIELDS.has(f.id) || (f.id === 'parallel' && q4ParallelOffered)) && ownField(f.id) && `${tr(f.label)} ${f.id} ${tr(f.group)}`.toLowerCase().includes(query.toLowerCase())).map(f => f.id === 'drafting' && draftingOpts ? { ...f, choices: draftingOpts } : f);
+    const rows = (native?.fields ?? []).filter(f => (f.id !== 'mtp' || !draftingOffered) && (f.id !== 'drafting' || draftingOffered) && (!isHy4 || !HY4_HIDDEN_FIELDS.has(f.id)) && (!isInkling || !INKLING_HIDDEN_FIELDS.has(f.id)) && (!isLing || !LING_HIDDEN_FIELDS.has(f.id)) && (f.id !== 'q4_mtp' || !q4Drafting) && (!isQwen4 || (f.id === 'drafting' && q4Drafting) || !LING_HIDDEN_FIELDS.has(f.id) || (f.id === 'parallel' && q4ParallelOffered)) && ownField(f.id) && `${tr(f.label)} ${f.id} ${tr(f.group)}`.toLowerCase().includes(query.toLowerCase())).map(f => f.id === 'drafting' && draftingOpts ? { ...f, choices: draftingOpts } : f);
     const switchRows = switches.filter(sw => `${tr(sw.label)} ${sw.id} ${tr(switchGroup(sw))}`.toLowerCase().includes(query.toLowerCase()));
     // A choice switch (owner, 0.2.16: STRATA_ROUTE_TAIL_SKIP): the default writes no entry, every other choice writes its value (src/lib/speed-choice.ts). 0.2.17: the default is Off, On is 7.
     const choiceRow = (sw: SpeedSwitch) => { const known = choiceValue(sw, values.env), numbered = isNumberChoice(sw, known);
@@ -198,6 +197,11 @@ function NativeFieldInput({ field, value, onChange, loraAdapters, loopReady, two
         return <Select disabled={field.supported === false || parallelLocked} ariaLabel={tr(field.label)} value={parallelLocked ? '1' : String(value ?? parallelDefault ?? 1)} options={parallelChoices.map(n => ({ value: String(n), label: String(n) }))} onChange={v => onChange(Number(v))}/>;
     if (field.id === 'q4_loop' || field.id === 'flash_loop')    // Loop (2 steps): Off (the default) or On; disabled ("coming soon") until the engine supports it
         return <Select disabled={field.supported === false || !loopReady} ariaLabel={tr(field.label)} value={loopReady ? value ?? 'off' : 'off'} options={loopOptions(twoExtra)} onChange={v => onChange(String(v))}/>;
+    if (field.id === 'drafting' && field.choices?.length) {
+        const options = field.choices.map(mode => ({ value: mode, label: tr(draftingWords[mode]) }));
+        return <Select ariaLabel={tr(field.label)} value={visibleDrafting(value, field.choices)}
+            options={options} disabled={field.supported === false} onChange={onChange}/>;
+    }
     if (field.type === 'enum')
         return <Select disabled={field.supported === false} ariaLabel={tr(field.label)} value={value ?? ''} options={[{ value: '', label: 'Default' }, ...(field.choices ?? []).map(v => ({ value: v, label: v }))]} onChange={v => onChange(v || null)}/>;
     if (field.type === 'number')

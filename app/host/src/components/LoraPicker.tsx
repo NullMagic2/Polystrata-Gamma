@@ -6,7 +6,7 @@ import { Btn, Icon, Select } from './ui';
 import { VersionMemoryTooltip } from './VersionMemoryTooltip';
 
 export const DEFAULT_LORA_SCALE = 0.85;
-export const LORA_INFO = 'Loads a runtime GGUF LoRA adapter on top of the model. Works with DFlash2, MTP, and Loop. Scale controls adapter strength (0 disables, 0.85 recommended).';
+export const LORA_INFO = 'Choose a GGUF LoRA trained for this model. Supported engines apply the adapter in memory. Set scale to 0 to disable.';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '';

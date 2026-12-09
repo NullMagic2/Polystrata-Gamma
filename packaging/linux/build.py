@@ -12,12 +12,12 @@ import tempfile
 from sampling.integrate import integrate
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.12-15"
+VERSION = "0.2.28+poly.12-16"
 SEED = "560f0a72c65311e280c11359215faa073180accbc8a2727fc35b168af433811f"
 HERE = Path(__file__).resolve().parent
 ENGINES = {
-    "strata": "d156372e6d6e566c9e610e7230764852a17726c32632d000ff65e59c61a729bc",
-    "strata-flash-next": "28b804771baf336817ee9922999d7579d88b9a1e3906afb097fe891097643333",
+    "strata": "c1f75df7b8d8cc3a5973152370319ceb2bae927bf7dc7d8867e43d3d5e94043b",
+    "strata-flash-next": "db2f92bb88d8fcd406b840f6201ead3a32de6a3e99e00508b250ec30c1dbf98c",
 }
 MTP = "polystrata-qwen4-mtp"
 LIB = Path("usr/lib/polystrata")
@@ -57,7 +57,8 @@ def build(seed, output, ui_dist):
             raise ValueError("Build the desktop frontend before assembling the packages")
         shutil.rmtree(host / "dist")
         shutil.copytree(ui_dist, host / "dist")
-        for name in ("global-sampling.mjs", "native-control.mjs", "index.mjs", "inference.mjs", "agent/llm-shape.mjs"):
+        shutil.copy2(repo / "packaging/ubuntu/polystrata_bridge.py", app / LIB / "integrations/polystrata_bridge.py")
+        for name in ("lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "index.mjs", "inference.mjs", "agent/llm-shape.mjs"):
             shutil.copy2(repo / "app/host/server" / name, host / "server" / name)
         for runtime in ("control", "terminal"):
             integrate(app / LIB / runtime / "serve")
@@ -76,6 +77,12 @@ def build(seed, output, ui_dist):
             new.chmod(0o755)
             new.replace(engine)
             info[name + "_sha256"] = expected
+        poly = info_path.parent / "strata-poly"
+        subprocess.run(["zstd", "-qd", HERE / "strata-poly.zst", "-o", poly], check=True)
+        if digest(poly) != "8d97e7416d560cde46f88afedef1bb3b1ecccd02d7dc2337a181f41aa9955a5f":
+            raise ValueError("Rebuilt engine checksum failed: strata-poly")
+        poly.chmod(0o755)
+        info["strata-poly_sha256"] = digest(poly)
         save_json(info_path, info)
         provenance = json.loads((app / LIB / "PROVENANCE.json").read_text())
         provenance.update(version=VERSION, dflash2=info, seed_package_sha256=SEED)

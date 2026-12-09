@@ -240,11 +240,23 @@ export function withLoraConfig(config, adapterPath, scaleInput) {
   return stampedUserArgs(next, user);
 }
 
-/**
- * Launch-only helper: ensures the launch config carries the active `--lora` / `--lora-scale` flags and,
- * on Qwen4 GGUF + HIP gfx1100, routes `exe` to the bundled LoRA-capable `strata` binary even when
- * DFlash2 and Loop are both off.
- */
+/** Select the adapter-aware binary for the actual loader and card. */
+export function routeLoraEngine(config, hardware, root = process.env.POLYSTRATA_QWEN4_DFLASH2_DIR) {
+  const {adapter, scale} = loraConfigOf(config);
+  if (!adapter || scale <= 0 || !root || (config.backend && config.backend !== 'hip')) return config;
+  const selected = Array.isArray(config.gpu) ? config.gpu : [config.gpu ?? 0];
+  const cards = (hardware?.gpus ?? []).filter(card => card.usable !== false &&
+    selected.map(Number).includes(Number(card.index)));
+  if (!cards.length || !cards.every(card => /gfx1100\b/.test(String(card.arch ?? card.name)))) return config;
+
+  let binary;
+  if (basename(config.exe ?? '') === 'strata-poly') binary = 'strata-poly';
+  else if (isQwen4(config) && isQwen4GgufBuild(qwen4BuildOfConfig(config))) binary = 'strata';
+  else if (/^(qwen3\.8-flash-next(?:-|$)|swift-1\.5(?:-|$)|qwen3\.6-|ornith-1\.5-35b)/i.test(config.model_name ?? '')) binary = 'strata-flash-next';
+  if (!binary || !existsSync(join(root, binary))) return config;
+  return {...config, exe: join(root, binary)};
+}
+
 export function applyLoraLaunch(config, hardware, root = process.env.POLYSTRATA_QWEN4_DFLASH2_DIR) {
   const { adapter, scale } = loraConfigOf(config);
   let args = withoutLoraFlags(config.args ?? []);
@@ -265,11 +277,9 @@ export function applyLoraLaunch(config, hardware, root = process.env.POLYSTRATA_
   user = setUserFlag(user, LORA_FLAGS.scale, String(scale));
   args = mergeUserArgs(args, user);
   const next = { ...config, args, user_args: user };
-  const hasGfx1100 = (hardware?.gpus ?? []).some(g => /gfx1100\b/.test(String(g.arch ?? g.name)) && g.usable !== false);
-  const bundledStrata = root ? join(root, 'strata') : null;
-  if (isQwen4(next) && next.backend === 'hip' && isQwen4GgufBuild(qwen4BuildOfConfig(next)) &&
-      hasGfx1100 && bundledStrata && existsSync(bundledStrata)) {
-    next.exe = bundledStrata;
+  const launch = routeLoraEngine(next, hardware, root);
+  if (root && !['strata', 'strata-flash-next', 'strata-poly'].some(name => launch.exe === join(root, name))) {
+    throw new Error('This model and GPU combination has no bundled in-memory LoRA loader. Choose Off or select a supported GGUF model.');
   }
-  return next;
+  return launch;
 }

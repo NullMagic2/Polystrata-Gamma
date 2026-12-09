@@ -32,5 +32,12 @@
  "gsDecrease": "Decrease {0} by 0.1",
  "gsIncrease": "Increase {0} by 0.1",
  "gsFull": "Uses the full context",
- "gsEffective": "Effective token count is {0}"
+ "gsEffective": "Effective token count is {0}",
+ "gammaLora0": "LoRA adapter",
+ "gammaLora1": "LoRA scale",
+ "gammaLora2": "LoRA scale value",
+ "gammaLora3": "LoRA adapter folder",
+ "gammaLora4": "Choose a GGUF LoRA trained for this model. Supported engines apply the adapter in memory. Set scale to 0 to disable.",
+ "gammaLora5": "No .gguf LoRA adapters found in this folder.",
+ "gammaLora6": "Folder does not exist yet. Place .gguf LoRA adapters inside it or choose another folder."
 }

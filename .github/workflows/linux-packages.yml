@@ -15,10 +15,11 @@ jobs:
       - name: Build the packaged interface
         working-directory: app/host
         run: npm ci && npm run typecheck && npm run build
-      - name: Test shared sampling and token rounding
+      - name: Test LoRA, drafting, sampling and cancellation
         run: |
           PYTHONPATH=terminal python3 terminal/serve/test_global_sampling.py
           PYTHONPATH=terminal python3 terminal/serve/test_release_memory.py
+          node --test app/host/tests/lora-adapters.test.mjs app/host/tests/drafting.test.mjs
           node --test --test-name-pattern="cancel waits for detached|cancel during profile save" app/host/tests/packaged-control.test.mjs
       - name: Build both Debian packages from the verified base
         shell: bash

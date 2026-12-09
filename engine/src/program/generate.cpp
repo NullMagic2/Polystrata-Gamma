@@ -6148,7 +6148,7 @@ int main(int argc, char** argv) {
 #endif
     if (!o.lora_path.empty()) {
         std::string lora_sum, lora_err;
-        if (!strata::kernels::gguf_lora_load(o.lora_path, o.lora_scale, g.n_layers, lora_sum, lora_err)) {
+        if (!strata::kernels::gguf_lora_load(o.lora_path, o.lora_scale, g, lora_sum, lora_err)) {
             std::fprintf(stderr, "strata generate: %s\n", lora_err.c_str());
             return 2;
         }

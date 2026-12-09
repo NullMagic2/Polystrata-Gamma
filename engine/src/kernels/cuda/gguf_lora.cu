@@ -1,5 +1,6 @@
 // src/kernels/cuda/gguf_lora.cu - Runtime GGUF LoRA adapter loader & CUDA/HIP kernels.
 #include "strata/kernels/gguf_lora.hpp"
+#include "strata/core/geometry.hpp"
 #include "strata/kernels/bf16_bits.hpp"
 #include "strata/kernels/f16_bits.hpp"
 
@@ -463,13 +464,14 @@ void gguf_lora_free() {
     g_pub = GgufLoraAdapter{};
 }
 
-bool gguf_lora_load(const std::string& gguf_path, float scale, int64_t n_layers,
+bool gguf_lora_load(const std::string& gguf_path, float scale, const core::ModelGeometry& geometry,
                     std::string& summary, std::string& err) {
     gguf_lora_free();
     if (gguf_path.empty()) {
         err = "gguf_lora: empty path";
         return false;
     }
+    const int64_t n_layers = geometry.n_layers;
     if (n_layers <= 0) {
         err = "gguf_lora: invalid n_layers";
         return false;
@@ -592,7 +594,7 @@ bool gguf_lora_load(const std::string& gguf_path, float scale, int64_t n_layers,
     }
 
     if (pairs_map.empty()) {
-        err = "gguf_lora: no supported Qwen4/Strata LoRA tensors found in " + gguf_path;
+        err = "gguf_lora: no supported LoRA tensors found in " + gguf_path;
         return false;
     }
 
@@ -622,6 +624,36 @@ bool gguf_lora_load(const std::string& gguf_path, float scale, int64_t n_layers,
             err = "gguf_lora: incompatible LoRA shapes for " + ta.name + " [" + std::to_string(ta.ne[0]) + "," +
                   std::to_string(ta.ne[1]) + "] vs " + tb.name + " [" + std::to_string(tb.ne[0]) + "," +
                   std::to_string(tb.ne[1]) + "]";
+            gguf_lora_free();
+            return false;
+        }
+
+        // The GPU kernels use the base model's strides. Check both projections before uploading.
+        const auto& g = geometry;
+        const auto target = static_cast<GgufLoraTarget>(kv.first.target);
+        int64_t input = g.n_embd;
+        int64_t output = g.n_embd;
+        switch (target) {
+            case GgufLoraTarget::kGdnQkv: output = g.ssm_conv_channels; break;
+            case GgufLoraTarget::kGdnZ: output = g.ssm_value_dim; break;
+            case GgufLoraTarget::kGdnA:
+            case GgufLoraTarget::kGdnB: output = g.ssm_v_heads; break;
+            case GgufLoraTarget::kGdnOut: input = g.ssm_value_dim; break;
+            case GgufLoraTarget::kQsaQ: output = g.n_head * 2 * g.head_dim; break;
+            case GgufLoraTarget::kQsaK:
+            case GgufLoraTarget::kQsaV: output = g.n_head_kv * g.head_dim; break;
+            case GgufLoraTarget::kQsaO: input = g.n_head * g.head_dim; break;
+            case GgufLoraTarget::kMoeGate: output = g.n_expert; break;
+            case GgufLoraTarget::kShGate:
+            case GgufLoraTarget::kShUp: output = g.n_ff_shexp; break;
+            case GgufLoraTarget::kShDown: input = g.n_ff_shexp; break;
+            case GgufLoraTarget::kCount: break;
+        }
+        const bool attention = (kv.first.layer + 1) % g.qsa_interval == 0;
+        const bool wrong_layer = (target <= GgufLoraTarget::kGdnOut && attention) ||
+            (target >= GgufLoraTarget::kQsaQ && target <= GgufLoraTarget::kQsaO && !attention);
+        if (wrong_layer || ta.ne[0] != uint64_t(input) || tb.ne[1] != uint64_t(output)) {
+            err = "gguf_lora: " + ta.name + " does not match this base model. Choose an adapter trained for it.";
             gguf_lora_free();
             return false;
         }

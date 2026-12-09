@@ -30,16 +30,16 @@ test('Off leaves the draft layer out of every start, the same as "Draft layer (M
   assert.match(source, /\(cfg\.mtp===false\|\|cfg\.drafting==='off'\)&&Array\.isArray\(cfg\.args\)\)cfg\.args=withoutDraftLayer\(cfg\.args\)/);
 });
 
-test('the Models screen offers the choice next to context, DFlash2 only for Qwen3.8-Flash-Next, and carries it to the plan and the load', () => {
+test('Models carries the compatible drafting choice through planning and loading', () => {
   const screen = read('../src/components/NativeModels.tsx');
-  assert.match(screen, /draftingOptions\(selectedSize\.sourceFamily \?\? selectedFamily\?\.family, native\?\.capabilities\?\.dflash2\)/);
-  assert.match(screen, /draftingWords: Record<string, string> = \{ auto: 'Auto \(recommended\)', mtp: 'MTP', dflash2: 'DFlash2', off: 'Off' \}/);
+  assert.match(screen, /draftingOptions\(selectedSize\.sourceFamily \?\? selectedFamily\?\.family, native\?\.capabilities\?\.dflash2, selectedSize\.format, selectedSize\.polyDraft\)/);
+  assert.match(screen, /draftingWords, visibleDrafting/);
   const row = screen.slice(screen.indexOf('<div className="native-choice__row">'), screen.indexOf('{roleCards.length > 1 ? <GpuRoles'));
   assert.ok(row.indexOf('Conversation context') < row.indexOf('tr("Drafting")') && row.indexOf('tr("Drafting")') < row.indexOf('Computer use'), 'in the same row, between context and computer use');
   assert.match(row, /<Select ariaLabel=\{tr\("Drafting"\)\}/, 'the existing Select, no new component');
   assert.match(screen, /setDrafting\(installed\.drafting \?\? 'auto'\)/, 'a model shows what it was saved with');
-  assert.match(screen, /const downloadValues = \{ \.\.\.values, .*?\.\.\.\(draftingChoices \? \{ drafting \} : \{\}\)/);
-  assert.match(screen, /\.\.\.\(draftingChoices \? \{ values: \{ drafting, .*? \} \} : isLingSelected && \(lingMtp !== \(installed\?\.lingMtp \?\? 'auto'\) \|\| lingSkip !== \(installed\?\.lingSkip \?\? 'off'\)\) \? \{ values: \{ \.\.\.\(lingMtp !== \(installed\?\.lingMtp \?\? 'auto'\) \? \{ ling_mtp: lingMtp \} : \{\}\), \.\.\.\(lingSkip !== \(installed\?\.lingSkip \?\? 'off'\) \? \{ ling_skip: lingSkip \} : \{\}\) \} \} : (?:isQ4Selected && .*? \} \} : )?\{\}\)/);
+  assert.match(screen, /const downloadValues = .*selectedDraft \? \{ drafting: selectedDraft/);
+  assert.match(screen, /const loadValues: Record<string, any> = \{\s+\.\.\.\(selectedDraft \? \{ drafting: selectedDraft/);
   assert.match(screen, /Choosing MTP downloads its drafter: about \{0\} GB, once\./);
   assert.match(screen, /Choosing DFlash2 downloads its drafter: about \{0\} GB, once\./);
   assert.match(screen, /resolveDrafter\(drafting, selectedSize\?\.sourceFamily \?\? selectedFamily\?\.family, native\?\.capabilities\?\.dflash2, splitCards\)/, 'the fit uses the drafter that is chosen, and the split word counts only with two or more cards');
@@ -76,9 +76,9 @@ test('a load fetches the drafter first, never stops for it, and says what ran', 
   assert.match(source, /await prepareDrafter\(job,args,cfg,configFile,drafts,\{noSplit\}\)/);
   assert.match(source, /args\.downloadDrafter===true&&drafts\?\.mtp_needed===true&&\(args\.values\?\.drafting!==undefined\|\|\(drafts\.split===true\|\|args\.firstLoad===true\)&&[\s\S]*?\{[\s\S]*?await installMtpLayer/, 'a switch to the MTP fetches its layer once, from the Models screen own Load (and a plain Auto load when the plan says split, or the first load after a setup)');
   assert.match(source, /async function noteDrafting\(job,instance,key\)/);
-  assert.match(source, /instance\.status='ready';instance\.phase='idle';await noteDrafting\(job,instance,key\)/);
+  assert.match(source, /await noteDrafting\(job,instance,key\);await noteContext\(job,instance,key\);if\(job.state!=='running'\)return;instance.status='ready'/);
   assert.match(source, /typeof choice==='string'&&typeof control\.draftingPlan==='function'/, 'the plan lists the drafter Control says is needed');
-  assert.match(source, /drafting:cfg\.drafting\?\?'auto'/, 'the installed model reports its saved choice');
+  assert.match(source, /drafting:cfg\.drafting\?\?\(cfg\.mtp===false\?'off':'auto'\)/);
 });
 
 test('every sentence of the Drafting choice is in the catalog in all nine languages, with the same slots', () => {
@@ -109,22 +109,25 @@ test('every sentence of the Drafting choice is in the catalog in all nine langua
   }
 });
 
-test('the Drafting dropdown exists only where there is something to choose: Qwen3.8-Flash-Next (qwen, gyro, unsloth) on a computer whose engine can run DFlash2', async () => {
+test('both screens use the drafting modes of each engine and format', async () => {
   const { transform } = await import('esbuild');
   const code = (await transform(read('../src/lib/drafting.ts'), { loader: 'ts', format: 'esm' })).code;
   const { draftingChoices } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
   const all = ['auto', 'mtp', 'dflash2', 'off'];
-  // the engine here cannot run it (Metal, Intel, no card), or Control has not answered yet: no dropdown for anyone
-  for (const family of ['qwen', 'gyro', 'unsloth', 'coder', 'swift', undefined]) {
-    assert.equal(draftingChoices(family, false), null, `${family}, not served`);
-    assert.equal(draftingChoices(family, undefined), null, `${family}, Control has not answered`);
-    assert.equal(draftingChoices(family, null), null);
+  const mtp = ['auto', 'mtp', 'off'];
+  for (const family of ['qwen', 'gyro', 'unsloth', 'coder']) {
+    assert.deepEqual(draftingChoices(family, true), all);
+    assert.deepEqual(draftingChoices(family, false), mtp);
+    assert.deepEqual(draftingChoices(family, undefined), mtp);
   }
-  // it can: only the models it is for; the other families have the MTP and nothing to pick against it.
-  assert.deepEqual(draftingChoices('qwen', true), all);
-  assert.deepEqual(draftingChoices('gyro', true), all);
-  assert.deepEqual(draftingChoices('unsloth', true), all, "Unsloth's quantizations are the same weights (DFlash2 measured on UD-Q4_K_XL)");
-  for (const family of ['coder', 'swift', 'nvfp4', 'qwen36', undefined]) assert.equal(draftingChoices(family, true), null, `${family}, served`);
+  for (const family of ['swift', 'nvfp4', 'qwen36', 'ornith'])
+    assert.deepEqual(draftingChoices(family, true), mtp);
+  assert.deepEqual(draftingChoices('hy4-flash', true, 'gguf'), mtp);
+  assert.deepEqual(draftingChoices('hy4-flash', true, 'native'), ['auto', 'dfly2', 'off']);
+  assert.deepEqual(draftingChoices('inkling-2-mini', true), ['auto', 'dflash2', 'off']);
+  assert.deepEqual(draftingChoices('glm', true, 'gguf', 'mtp'), mtp);
+  assert.equal(draftingChoices('glm', true, 'gguf'), null);
+  assert.equal(draftingChoices(undefined, true), null);
   // the app learns it from Control, once, and false until Control answers
   const host = read('../server/native-control.mjs');
   assert.match(host, /dflash2:dflash2Served===true,dflash2Support,dflash2Selq4,dflash2Split\}/);
@@ -138,7 +141,7 @@ test('Settings > Native engine settings hides the Drafting row where it has no c
   for (const f of NATIVE_FIELDS) assert.ok(!('notForModel' in f) && !('forModel' in f), f.id);
   assert.ok(!NATIVE_FIELDS.some(f => f.id === 'ds_experts'), 'the DeepSeek Speed row is gone');
   const settings = read('../src/components/NativeSettings.tsx');
-  assert.match(settings, /\(native\?\.fields \?\? \[\]\)\.filter\(f => \(f\.id !== 'drafting' \|\| draftingOffered\)/);
+  assert.match(settings, /\(f\.id !== 'mtp' \|\| !draftingOffered\) && \(f\.id !== 'drafting' \|\| draftingOffered\)/);
 });
 
 test('the DFlash2 drafter is fetched only by the Models screen own Load: a restart, a tuning run or any other load never downloads', () => {
@@ -146,7 +149,7 @@ test('the DFlash2 drafter is fetched only by the Models screen own Load: a resta
   const prepare = source.slice(source.indexOf('async function prepareDrafter'), source.indexOf('function rememberSetting'));
   assert.match(prepare, /asked===undefined\|\|drafts\?\.needed!==true/, 'no explicit choice in this job: return before any fetch');
   const loadScreen = read('../src/components/NativeModels.tsx');
-  assert.match(loadScreen, /\.\.\.\(draftingChoices \? \{ values: \{ drafting, .*? \} \} : isLingSelected && \(lingMtp !== \(installed\?\.lingMtp \?\? 'auto'\) \|\| lingSkip !== \(installed\?\.lingSkip \?\? 'off'\)\) \? \{ values: \{ \.\.\.\(lingMtp !== \(installed\?\.lingMtp \?\? 'auto'\) \? \{ ling_mtp: lingMtp \} : \{\}\), \.\.\.\(lingSkip !== \(installed\?\.lingSkip \?\? 'off'\) \? \{ ling_skip: lingSkip \} : \{\}\) \} \} : (?:isQ4Selected && .*? \} \} : )?\{\}\)/, 'the screen passes the choice only when it showed the dropdown');
+  assert.match(loadScreen, /const selectedDraft = draftingChoices \? visibleDrafting\(drafting, draftingChoices\) : undefined/);
   const tune = source.slice(source.indexOf("const loaded=await loadEngine(job,{model:args.model,multiple:false"), source.indexOf("const loaded=await loadEngine(job,{model:args.model,multiple:false") + 140);
   assert.doesNotMatch(tune, /values:/, 'the tuning run loads without a choice');
 });
