@@ -17,7 +17,7 @@ SEED = "560f0a72c65311e280c11359215faa073180accbc8a2727fc35b168af433811f"
 HERE = Path(__file__).resolve().parent
 ENGINES = {
     "strata": "d156372e6d6e566c9e610e7230764852a17726c32632d000ff65e59c61a729bc",
-    "strata-flash-next": "d40a8458b2ee136ce280fea098919e5b2d73be574e73b6da58e4053da1b823da",
+    "strata-flash-next": "28b804771baf336817ee9922999d7579d88b9a1e3906afb097fe891097643333",
 }
 MTP = "polystrata-qwen4-mtp"
 LIB = Path("usr/lib/polystrata")
