@@ -21,5 +21,16 @@
  "df20": "Drafting: off (the cards were short of memory)",
  "df21": "On your Mac, DFlash2 was faster than MTP on this model in our tests.",
  "df22": "DFlash2 is off by default on this graphics card for now; choose it in Drafting to use it.",
- "df23": "Drafting: none in parallel slots (one token per request and step); a single request still drafts"
+ "df23": "Drafting: none in parallel slots (one token per request and step); a single request still drafts",
+ "gsTitle": "Generation settings",
+ "gsHelp": "These settings apply to new requests across local models. DRY reduces the probability of continuing a repeated token sequence.",
+ "gsMultiplier": "DRY multiplier (0 disables)",
+ "gsBase": "DRY base",
+ "gsLength": "DRY allowed length (tokens)",
+ "gsWindow": "DRY history (−1 uses the full context)",
+ "gsLink": "Temperature and DRY settings",
+ "gsDecrease": "Decrease {0} by 0.1",
+ "gsIncrease": "Increase {0} by 0.1",
+ "gsFull": "Uses the full context",
+ "gsEffective": "Effective token count is {0}"
 }

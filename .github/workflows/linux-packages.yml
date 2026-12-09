@@ -9,6 +9,17 @@ jobs:
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.12.0
+      - name: Build the packaged interface
+        working-directory: app/host
+        run: npm ci && npm run typecheck && npm run build
+      - name: Test shared sampling and token rounding
+        run: |
+          PYTHONPATH=terminal python3 terminal/serve/test_global_sampling.py
+          PYTHONPATH=terminal python3 terminal/serve/test_release_memory.py
+          node --test --test-name-pattern="cancel waits for detached|cancel during profile save" app/host/tests/packaged-control.test.mjs
       - name: Build both Debian packages from the verified base
         shell: bash
         run: |

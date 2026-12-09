@@ -44,6 +44,7 @@ try:
 except ImportError:  # Windows has no qualified owner transport yet.
     fcntl = None
 
+from strata_control import release_memory
 from strata_control import owner_transport, paths, posix_owner, private_files, procs, profiles, readiness, winproc
 from serve import launch_identity
 from strata_control.profiles import ProfileError
@@ -703,7 +704,10 @@ def _start_once(name: str, *, wait: float = 300, shutdown_timeout: float = 30,
     with profiles._lock(lock_name):
         if expected_profile_revision is not None or expected_source_sha256 is not None:
             _check_start_candidate(name, expected_profile_revision, expected_source_sha256)
-        procs.end_leftovers(profile=name)               # a server or engine a lost owner left behind (verified one by one)
+        outcome = procs.end_leftovers(profile=name)
+        if outcome["stuck"] or outcome["unverifiable"]:
+            raise ProfileError("The previous model still owns resources. Wait before loading again.", 6)
+        release_memory.wait(name, runtime_dir() / f"{name}.releasing")
         if _read_state(name) is not None:
             _recover_stale(name, wait=wait)
         _rotate_log(log_path)
@@ -831,6 +835,7 @@ def stop(name: str, *, timeout: float = 330,
         raise ProfileError("expected instance ID must be 32 lowercase hex characters")
     params = {"expected_owner_id": expected_owner_id,
               "expected_instance_id": expected_instance_id}
+    release_memory.wait(name, runtime_dir() / f"{name}.releasing")
     lost = _stop_lost(name)
     if lost is not None:
         return lost
@@ -1215,6 +1220,20 @@ class Host:
         return {**current, "ok": False, "error": "startup_wait_expired", "exit_code": 8}
 
     def _stop_child(self) -> dict:
+        # The server and engine have separate process groups. Capture both before
+        # the server's reaper drops the records and wait for asynchronous KFD teardown.
+        marker = runtime_dir() / f"{self.name}.releasing"
+        release_memory.remember(self.name, marker)
+        result = self._stop_server()
+        if self.child is None or self.child.poll() is not None:
+            procs.end_leftovers(profile=self.name)
+            try:
+                release_memory.wait(self.name, marker)
+            except ProfileError as exc:
+                return {"ok": False, "state": "failed", "error": str(exc), "exit_code": 6}
+        return result
+
+    def _stop_server(self) -> dict:
         child = self.child
         if child is None or child.poll() is not None:
             self._close_owner_pipe()

@@ -7,7 +7,7 @@ sha256sum --check SHA256SUMS
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=3 update -qq
 apt-get -y --no-install-recommends install /packages/*.deb
-test "$(polystrata --version)" = 'PolyStrata 0.2.28+poly.12-12'
+test "$(polystrata --version)" = 'PolyStrata 0.2.28+poly.12-15'
 test -s /usr/share/applications/ai.polystrata.desktop.desktop || test -n "$(find /usr/share/applications -iname '*polystrata*.desktop' -print -quit)"
 engine=/usr/lib/polystrata/engines/qwen4-dflash2
 for name in strata strata-flash-next; do

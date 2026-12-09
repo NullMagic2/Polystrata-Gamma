@@ -2,9 +2,10 @@
 
 The release workflow starts with the checksummed Ubuntu package from the previous Gamma release. It retains the desktop and native dependencies, updates the two gfx1100 executables, and puts the Unsloth MTP runtime files in a separate Debian package. Both packages install together with apt and preserve the paths used by the app.
 
-To build on an amd64 Linux host with Python 3.11+, dpkg-deb and zstd, run these commands from the repository root in a directory with at least 12 GB free.
+To build on an amd64 Linux host with Node.js 24.12+, Python 3.11+, dpkg-deb and zstd, run these commands from the repository root in a directory with at least 12 GB free.
 
 ```bash
+(cd app/host && npm ci && npm run typecheck && npm run build)
 sh packaging/ubuntu/download-ubuntu.sh
 python3 packaging/linux/build.py polystrata_0.2.28+poly.12-11_amd64.deb dist
 ```

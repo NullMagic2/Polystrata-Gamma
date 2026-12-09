@@ -9,12 +9,15 @@ import shutil
 import subprocess
 import tempfile
 
-VERSION = "0.2.28+poly.12-12"
+from sampling.integrate import integrate
+from sampling.lifecycle import integrate_lifecycle
+
+VERSION = "0.2.28+poly.12-15"
 SEED = "560f0a72c65311e280c11359215faa073180accbc8a2727fc35b168af433811f"
 HERE = Path(__file__).resolve().parent
 ENGINES = {
-    "strata": "0d3edd18c1447f81d49aca0b7acef6321d8e02746476b7c0be7952731c7220b9",
-    "strata-flash-next": "ad1a97c60f10dbb46de98f61bc05ab11551e5c14d769b812084fa5f584b49c7a",
+    "strata": "d156372e6d6e566c9e610e7230764852a17726c32632d000ff65e59c61a729bc",
+    "strata-flash-next": "d40a8458b2ee136ce280fea098919e5b2d73be574e73b6da58e4053da1b823da",
 }
 MTP = "polystrata-qwen4-mtp"
 LIB = Path("usr/lib/polystrata")
@@ -41,13 +44,24 @@ def pack(root, output):
         raise ValueError(f"{output} exceeds GitHub's release asset limit")
 
 
-def build(seed, output):
+def build(seed, output, ui_dist):
     if digest(seed) != SEED:
         raise ValueError("Seed Ubuntu package checksum mismatch")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as stage:
         app, data = Path(stage) / "app", Path(stage) / "data"
         subprocess.run(["dpkg-deb", "-R", seed, app], check=True)
+        repo = HERE.parents[1]
+        host = app / LIB / "host"
+        if not (ui_dist / "index.html").is_file():
+            raise ValueError("Build the desktop frontend before assembling the packages")
+        shutil.rmtree(host / "dist")
+        shutil.copytree(ui_dist, host / "dist")
+        for name in ("global-sampling.mjs", "native-control.mjs", "index.mjs", "inference.mjs", "agent/llm-shape.mjs"):
+            shutil.copy2(repo / "app/host/server" / name, host / "server" / name)
+        for runtime in ("control", "terminal"):
+            integrate(app / LIB / runtime / "serve")
+            integrate_lifecycle(app / LIB / runtime)
         info_path = app / ENGINE_DIR / "BUILD.json"
         info = json.loads(info_path.read_text())
         for name, expected in ENGINES.items():
@@ -111,6 +125,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("seed", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--ui-dist", type=Path, default=HERE.parents[1] / "app/host/dist")
     args = parser.parse_args()
     os.environ.setdefault("SOURCE_DATE_EPOCH", "1796755200")
-    build(args.seed.resolve(), args.output.resolve())
+    build(args.seed.resolve(), args.output.resolve(), args.ui_dist.resolve())

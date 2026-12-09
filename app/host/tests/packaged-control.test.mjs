@@ -186,7 +186,7 @@ function packagedFixture({ engineUsable = true, updater = null, repair = false, 
   };
   const native = createNativeControl({ control, directory: data, spawnProcess, fetcher, requests: () => requests });
   const others = () => spawned.filter(s => !String(s.args[0]).endsWith('strata_mcp.py'));
-  return { native, calls, saved, tunedConfigs, spawned, others, rpc, setStatus: v => { statusAnswer = v; }, setMetricsDown: v => { metricsDown = v; }, setHealthDown: v => { healthDown = v; }, failStart: (v, times = Infinity) => { startFailure = v; startFailureLeft = times; }, catalog, hardware, install, root, cleanup: () => { if (earlierInstallEnv === undefined) delete process.env.STRATA_INSTALL_DIR; else process.env.STRATA_INSTALL_DIR = earlierInstallEnv; rmSync(root, { recursive: true, force: true }); } };
+  return { native, control, calls, saved, tunedConfigs, spawned, others, rpc, setStatus: v => { statusAnswer = v; }, setMetricsDown: v => { metricsDown = v; }, setHealthDown: v => { healthDown = v; }, failStart: (v, times = Infinity) => { startFailure = v; startFailureLeft = times; }, catalog, hardware, install, root, cleanup: () => { if (earlierInstallEnv === undefined) delete process.env.STRATA_INSTALL_DIR; else process.env.STRATA_INSTALL_DIR = earlierInstallEnv; rmSync(root, { recursive: true, force: true }); } };
 }
 const finish = async (native, id) => { for (let i = 0; i < 400; i++) { const job = native.state().jobs.find(j => j.id === id); if (job.state !== 'running') return job; await new Promise(r => setTimeout(r, 10)); } throw new Error('job did not finish'); };
 
@@ -900,5 +900,72 @@ test('packaged: installing Hy4-Flash skips the Qwen strata-engine update step so
       assert.equal(job.state, 'done', `engineUsable=${engineUsable}: ${job.error}`);
       assert.equal(f.calls.some(c => c[0] === 'updateCheck' || c[0] === 'update'), false, `engineUsable=${engineUsable}: updateCheck/update must not be called`);
     } finally { await f.native.close(); f.cleanup(); }
+  }
+});
+
+test('cancel waits for detached startup and release before a profile can be reused', async () => {
+  const f = packagedFixture();
+  const entered = Promise.withResolvers();
+  const start = Promise.withResolvers();
+  const stopping = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const originalStart = f.control.start;
+  const originalStop = f.control.stop;
+  let launched = false;
+  f.control.start = async () => {
+    launched = true;
+    entered.resolve();
+    return start.promise;
+  };
+  f.control.stop = async name => {
+    if (launched) {
+      stopping.resolve();
+      await release.promise;
+      launched = false;
+      start.reject(new Error('owner exited'));
+    }
+    return originalStop(name);
+  };
+  try {
+    await f.native.refresh(true);
+    const job = f.native.operation('load', {model:'iq3_s'});
+    await entered.promise;
+    const cancel = f.native.cancel(job.id);
+    await stopping.promise;
+    assert.equal(f.native.state().jobs.find(j => j.id === job.id).state, 'running');
+    assert.throws(() => f.native.operation('load', {model:'iq2_xs'}), /Finish or cancel/);
+    release.resolve();
+    await cancel;
+    assert.equal(f.native.state().instances.length, 0);
+    assert.equal((await finish(f.native, job.id)).state, 'cancelled');
+    f.control.start = originalStart;
+    const retry = f.native.operation('load', {model:'iq2_xs'});
+    assert.equal((await finish(f.native, retry.id)).state, 'done');
+    assert.equal(f.native.state().instances.length, 1);
+  } finally {
+    release.resolve();
+    await f.native.close();
+    f.cleanup();
+  }
+});
+
+test('a cancel during profile save prevents a late engine launch', async () => {
+  const f = packagedFixture();
+  const saving = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  f.control.saveProfile = async () => { saving.resolve(); await release.promise; };
+  try {
+    await f.native.refresh(true);
+    const job = f.native.operation('load', {model:'iq3_s'});
+    await saving.promise;
+    const cancel = f.native.cancel(job.id);
+    release.resolve();
+    await cancel;
+    assert.equal(f.calls.some(c => c[0] === 'start'), false);
+    assert.equal(f.native.state().instances.length, 0);
+  } finally {
+    release.resolve();
+    await f.native.close();
+    f.cleanup();
   }
 });

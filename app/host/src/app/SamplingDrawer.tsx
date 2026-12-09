@@ -3,7 +3,7 @@ import { checkWholeNumber, numberProblem } from '../lib/number-field';
 /** Response defaults used for the next chat or API request. */
 import { useEffect, useState } from 'react';
 import { Btn, Dialog } from '../components/ui';
-import { saveEngine, useStore } from '../lib/store';
+import { go, saveEngine, setSettingsSection, useStore } from '../lib/store';
 export function SamplingDrawer({ open, onClose }: {
     open: boolean;
     onClose: () => void;
@@ -44,7 +44,7 @@ export function SamplingDrawer({ open, onClose }: {
         }
     }
     function reset() {
-        setLocal(Object.fromEntries((engine?.expert ?? []).filter(p => p.id.startsWith('sample.')).map(p => [p.id, p.type === 'toggle' ? Boolean(p.recommended) : Number(p.recommended)])));
+        setLocal(Object.fromEntries((engine?.expert ?? []).filter(p => p.id.startsWith('sample.') && p.id !== 'sample.temp').map(p => [p.id, p.type === 'toggle' ? Boolean(p.recommended) : Number(p.recommended)])));
         setTyped({});
         setError('');
     }
@@ -66,7 +66,7 @@ export function SamplingDrawer({ open, onClose }: {
     </div>
     <div className="settings-tab-panel" role="tabpanel" id={`response-panel-${tab}`} aria-labelledby={`response-tab-${tab}`}>
       {tr(tab === 'sampling' ? <div className="stack">
-        {tr(slider('sample.temp', 'Temperature', 0, 2, .05, 'Lower is focused; higher is more varied.'))}
+        <Btn variant="secondary" onClick={() => { onClose(); setSettingsSection('Models'); go('settings'); }}>{tr('Temperature and DRY settings')}</Btn>
         {tr(slider('sample.topP', 'Top-p', 0, 1, .01, 'Limits sampling to the most likely vocabulary.'))}
         {tr(slider('sample.topK', 'Top-k', 0, 200, 1, 'Candidate tokens. Zero removes this limit.'))}
       </div> : <div className="stack">

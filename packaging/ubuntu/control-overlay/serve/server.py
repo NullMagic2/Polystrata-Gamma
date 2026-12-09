@@ -375,6 +375,7 @@ from strata_control import gpu_roles  # noqa: E402
 from serve import ready as ready_file  # noqa: E402
 from serve import owner_guard  # noqa: E402
 from serve import launch_identity  # noqa: E402
+from serve import global_sampling
 from serve import logit_bias as bias_api  # noqa: E402
 from serve import lifeline  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, validated_json, extract_json  # noqa: E402
@@ -982,26 +983,33 @@ class StrataEngine:
         ready_window = ENGINE_READY_S                    # (read once: a config's engine_ready_s is applied before this start)
         ready_deadline = None if ready_window is None else ReadyDeadline(ready_window, self._ready_signs)
         timed_out = False
-        while True:
-            left = None if ready_deadline is None else ready_deadline.left()
-            if left is not None and left <= 0:
-                timed_out = True
-                break
-            try:
-                line = ready_q.get(timeout=left if left is None or ready_window is None else min(left, READY_POLL_S))
-            except queue.Empty:
-                continue
-            if line is None:
-                break
-            if line.startswith("INFO "):
-                self._update_info(line)
-            if line.startswith("READY"):
-                f = line.split()
-                self.max_context = int(f[1])
-                self.can_stop = "stop" in f[2:]
-                self.can_hold = "hold" in f[2:]
-                self.can_hold_batch = "holdb" in f[2:]
-                break
+        try:
+            while True:
+                left = None if ready_deadline is None else ready_deadline.left()
+                if left is not None and left <= 0:
+                    timed_out = True
+                    break
+                try:
+                    line = ready_q.get(timeout=left if left is None or ready_window is None else min(left, READY_POLL_S))
+                except queue.Empty:
+                    continue
+                if line is None:
+                    break
+                if line.startswith("INFO "):
+                    self._update_info(line)
+                if line.startswith("READY"):
+                    f = line.split()
+                    self.max_context = int(f[1])
+                    self.can_stop = "stop" in f[2:]
+                    self.can_hold = "hold" in f[2:]
+                    self.can_hold_batch = "holdb" in f[2:]
+                    break
+        except KeyboardInterrupt:
+            # A stop during initialization precedes Service.close(). Queue a clean
+            # exit before the lifeline's bounded terminate/kill fallback.
+            loading.set()
+            global_sampling.drain_loading_engine(proc)
+            raise
         loading.set()
         if self.max_context <= 0:
             if timed_out:                               # still loading, or hung: end it, so the turn is not held for good
@@ -1698,7 +1706,7 @@ class StrataEngine:
             if ids:
                 # only these ids are printed; the engine's comma-separated list, renormalised below
                 keys += " allowed=" + ",".join(str(i) for i in ids)
-        return keys + StrataEngine.projection_key(sampling) + bias_api.engine_key(sampling.get("logit_bias"))
+        return keys + StrataEngine.projection_key(sampling) + bias_api.engine_key(sampling.get("logit_bias")) + global_sampling.wire_keys(sampling)
 
     @staticmethod
     def projection_key(sampling: dict) -> str:
@@ -6466,7 +6474,7 @@ class Service:
             self.model_arch, thinking,
             greedy=asks_greedy(sampling, self.shared, self.sampling_defaults),
         )
-        defaults = {**card, **self.sampling_defaults, **self.shared}
+        defaults = {**card, **self.sampling_defaults, **self.shared, **global_sampling.read_defaults()}
         if defaults:                   # the request's own fields win (explicit 0 stays greedy)
             req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
             sampling = {**defaults, **req_values}
@@ -6705,8 +6713,8 @@ class Service:
                         pass_n += 1
                         if emb and self.inkling:
                             self.engine.picture_allow_s = float(getattr(self.embeddings, "inkling_allow", 0.0) or 0.0)   # #7043 (read once by generate)
-                        gen = self.engine.generate(prompt, max_new - n, pass_sampling, cancel, embeddings=emb) if emb \
-                            else self.engine.generate(prompt, max_new - n, pass_sampling, cancel)
+                        gen = global_sampling.generate(self.engine, self.tok, prompt, max_new - n,
+                                                       pass_sampling, cancel, embeddings=emb)
                         recover_prompt = None
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
@@ -8609,12 +8617,11 @@ def make_handler(svc: Service):
                 return
             card_defaults = {} if mtp_greedy_default(svc.model_arch, svc.has_mtp, svc.shared, svc.sampling_defaults) else \
                 model_card_sampling(svc.model_arch, True, greedy=asks_greedy(svc.shared, svc.sampling_defaults))
-            defaults = {**card_defaults,
-                        **svc.sampling_defaults, **svc.shared}
+            defaults = {**card_defaults, **svc.sampling_defaults, **svc.shared, **global_sampling.read_defaults()}
             names = {"repetition_penalty": "repeat_penalty", "penalty_last_n": "repeat_last_n"}
             params = {names.get(k, k): v for k, v in defaults.items()
                       if k in ("temperature", "top_p", "top_k", "min_p", "seed", "repetition_penalty",
-                               "presence_penalty", "frequency_penalty", "penalty_last_n")}
+                               "presence_penalty", "frequency_penalty", "penalty_last_n", *global_sampling.DEFAULTS)}
             params["n_predict"] = svc.shared.get("max_tokens", -1)
             props = {"default_generation_settings": {"n_ctx": svc.reported_ctx(), "params": params},
                      "total_slots": max(1, int(getattr(svc.engine, "batch", 0) or 0)),   # #1004: the batch slots

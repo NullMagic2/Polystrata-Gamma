@@ -12,6 +12,7 @@
  * Only a local model, or an OpenAI-style server on this computer or this network, is shaped: a cloud service would reject fields it does not know.
  */
 
+import { readGlobalSampling } from '../global-sampling.mjs';
 import http from 'node:http';
 import https from 'node:https';
 
@@ -148,6 +149,7 @@ export function shapeBody(body, { sampling = null, budget = 0, nativeAgent = fal
       out.chat_template_kwargs = ctk;
     }
   }
+  if (nativeAgent) Object.assign(out, readGlobalSampling());
   for (const [field, value] of Object.entries(sampling ?? {})) {
     if (field === 'max_tokens' || field === 'max_completion_tokens') continue;
     if (out[field] === undefined) out[field] = value;

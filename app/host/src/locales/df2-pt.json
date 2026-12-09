@@ -21,5 +21,16 @@
  "df20": "Previsão: desligada (faltou memória nas placas)",
  "df21": "No seu Mac, nos nossos testes o DFlash2 foi mais rápido que o MTP com este modelo.",
  "df22": "O DFlash2 está desligado por predefinição nesta placa de vídeo por agora; escolha-o em Previsão para o usar.",
- "df23": "Previsão: nenhuma em vagas paralelas (um token por pedido e por passo); um único pedido ainda faz previsão"
+ "df23": "Previsão: nenhuma em vagas paralelas (um token por pedido e por passo); um único pedido ainda faz previsão",
+ "gsTitle": "Configurações de geração",
+ "gsHelp": "Estas configurações valem para novas solicitações em todos os modelos locais. O DRY reduz a probabilidade de continuar uma sequência de tokens repetida.",
+ "gsMultiplier": "Multiplicador DRY (0 desativa)",
+ "gsBase": "Base do DRY",
+ "gsLength": "Comprimento permitido pelo DRY (tokens)",
+ "gsWindow": "Histórico do DRY (−1 usa todo o contexto)",
+ "gsLink": "Temperatura e configurações de DRY",
+ "gsDecrease": "Diminuir {0} em 0,1",
+ "gsIncrease": "Aumentar {0} em 0,1",
+ "gsFull": "Usa todo o contexto",
+ "gsEffective": "O modelo usa {0} tokens"
 }

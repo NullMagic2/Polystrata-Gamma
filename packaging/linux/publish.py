@@ -14,14 +14,17 @@ if len(expected) != 2 or {path.name for path in assets[:-1]} != set(expected):
     raise ValueError("Expected both packages and their checksums")
 repo = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("mint", "Linux Mint 22.3"), ("debian", "Debian 13"), ("ubuntu", "Ubuntu 24.04 and 26.04 LTS")):
-    tag = f"v0.2.28-poly.12-12-{distro}"
+    tag = f"v0.2.28-poly.12-15-{distro}"
     notes = f"""Run PolyStrata Gamma on **{title} (amd64)**. The desktop includes the model manager, chat, and Gemini Neon GGUF LoRA support. The Qwen4 GPU extensions target AMD gfx1100 cards.
+
+Under **Models → Generation settings**, use the plus and minus buttons or the arrow keys to adjust temperature and all four DRY controls in steps of 0.1. The app shows the whole-token value it uses for fractional token counts. Save once to apply your choices to all local models.
+
+Cancelling a load keeps the model manager busy until the previous engine finishes shutting down. On Linux, the runtime checks for remaining processes and AMD compute resources before reusing the profile.
 
 Download both `.deb` files and `SHA256SUMS` from this page. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS
-sudo apt install ./polystrata_0.2.28+poly.12-12_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.12-12_all.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.12-15_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.12-15_all.deb
 ```
 
 Open **PolyStrata** from Applications and choose your model under **Models**. The companion package contains the Unsloth Qwen4 MTP layer. Your base model and personal LoRA adapters are installed separately.
@@ -40,7 +43,7 @@ The release checks cover apt installation, the desktop host self-test, engine st
             file.write(notes)
             file.flush()
             gh("release", "create", tag, "--draft", "--target", os.environ["GITHUB_SHA"],
-               "--title", f"PolyStrata Gamma 0.2.28+poly.12-12 for {title}", "--notes-file", file.name)
+               "--title", f"PolyStrata Gamma 0.2.28+poly.12-15 for {title}", "--notes-file", file.name)
     info = release()
     if info["isDraft"]:
         gh("release", "upload", tag, *assets, "--clobber")

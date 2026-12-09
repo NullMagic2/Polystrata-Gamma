@@ -6,6 +6,7 @@ Polystrata-Gamma is a fork of [PolyStrata](https://github.com/simplexai-labs/Pol
 - **DFlash2 drafting.** Select **DFlash2** in the model manager for supported Qwen4-35B-A3B GGUF models on AMD gfx1100 cards. A smaller model proposes several tokens at once and Qwen4 verifies them together, which can speed up text generation.
 - **Integrated desktop and chat.** Gamma restores the graphical interface that upstream PolyStrata removed. You can open the app, choose a model from your existing Strata library, set aside memory for other apps, and chat in the same window. [Upstream release notes](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.1)
 - **LoRA adapters in the frontend.** In **Models**, choose a GGUF LoRA adapter trained for your Qwen4 base model and set its strength before loading. The app applies the adapter at runtime, so you can switch adapters while keeping a single copy of the base model.
+- **Generation settings.** Adjust temperature and the DRY repetition penalty in **Models** or **Settings → Models**. Use the plus and minus buttons to change values by 0.1. The app shows how fractional token counts round to whole tokens. Save once to use the settings across local models.
 
 ![Polystrata-Gamma model manager showing model selection, GPU settings, and available memory](docs/images/polystrata-gamma-model-manager.png)
 

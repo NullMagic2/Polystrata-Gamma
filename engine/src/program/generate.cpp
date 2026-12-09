@@ -1,4 +1,5 @@
 #include "strata/core/logit_bias.hpp"
+#include "strata/core/dry.hpp"
 #include "strata/core/tap_plan.hpp"
 // src/program/generate.cpp - P2.S6: `strata generate`.
 //
@@ -16807,7 +16808,7 @@ int main(int argc, char** argv) {
             }
 #endif
             // (#5012: experts = every routed (layer, expert) pair, so the Monitor shows "slots / experts" as a share)
-            std::printf("INFO logit_bias=1 context=%lld kv=%s kv_resident=%lld expert_slots=%lld experts=%lld expert_cache_mib=%lld "
+            std::printf("INFO logit_bias=1 dry_sampling=1 context=%lld kv=%s kv_resident=%lld expert_slots=%lld experts=%lld expert_cache_mib=%lld "
                         "expert_slots_primary=%lld expert_cache_primary_mib=%lld spec=%d "
                         "mtp_max=%d lookup=%d vram_free_mib=%lld cvec=%s arena_mib=%lld pool_workers=%d pcie_frac=%.2f "
                         "spec_min_p=%.2f conversation_cache_mib=%lld conversation_cache_slots=%d "
@@ -19461,6 +19462,7 @@ int main(int argc, char** argv) {
             int req_top_k = 20;   // the sampler's own default; the sampled path REQUIRES top_k in 1..64
             unsigned long long req_seed = 0;
             float req_min_p = 0.0f, req_penalty_repeat = 1.0f, req_penalty_freq = 0.0f, req_penalty_present = 0.0f;
+            strata::core::DryHistory dry;
             int req_penalty_last_n = 0;
             long long req_pen_from = -1;   // pen_from=N: this request continues one that began at token N (the last token of the original prompt): the penalty window starts there
             std::string req_bias_text;
@@ -19563,6 +19565,15 @@ int main(int argc, char** argv) {
                         }
                     }
                     else if (key == "min_p") req_min_p = fv;
+                    else if (key == "dry_multiplier") dry.multiplier = fv;
+                    else if (key == "dry_base") dry.base = fv;
+                    else if (key == "dry_allowed_length") dry.allowed = std::atoi(tok.c_str() + eq + 1);
+                    else if (key == "dry_penalty_last_n") dry.last_n = std::atoi(tok.c_str() + eq + 1);
+                    else if (key == "dry_breakers") {
+                        std::istringstream input(tok.substr(eq + 1));
+                        std::string id;
+                        while (std::getline(input, id, ',')) dry.breakers.push_back(std::atoi(id.c_str()));
+                    }
                     else if (key == "penalty_last_n") req_penalty_last_n = std::atoi(tok.c_str() + eq + 1);
                     else if (key == "penalty_repeat") req_penalty_repeat = fv;
                     else if (key == "penalty_freq") req_penalty_freq = fv;
@@ -19612,6 +19623,12 @@ int main(int argc, char** argv) {
                 req_loop_cd_omega = 0.0f;
             }
 #endif
+            if (!std::isfinite(dry.multiplier) || dry.multiplier < 0 || !std::isfinite(dry.base) ||
+                dry.base < 1 || dry.allowed < 0 || dry.last_n < -1) {
+                std::printf("ERR invalid DRY parameters\n");
+                continue;
+            }
+            strata::core::DryHistory::Penalties previous_dry;
             bool req_df2 = use_df2;   // --draft auto: this request's drafter, decided once the prompt is parsed (below)
             std::vector<float> req_bias;
             std::string bias_error;
@@ -22213,7 +22230,7 @@ int main(int argc, char** argv) {
             ver.set_sampling(req_sp);
             if (pipe) ver_b.set_sampling(req_sp);   // (reaches the later stage's odd verifier)
             if (use_mtp) mtp.set_draft_sampling(req_sp);   // STRATA_SPEC_COUPLED=1: sampled drafts (a no-op otherwise)
-            const bool gated_proposal = use_mtp && mtp.prob() && strata::core::spec_gate_pick() &&
+            const bool gated_proposal = !dry.active() && use_mtp && mtp.prob() && strata::core::spec_gate_pick() &&
                 gated_proposal_usable(o.pipeline_windows < 2 && o.batch == 0 && n_stages == 1 && !multi_gpu && drive.d.remote_count == 0,
                                       o.lookup_chain, o.adapt_swaps, req_pcie_frac != 0.0 || o.pcie_frac_auto, spec_cost || req_df2, S,
                                       req_spec_min_p);
@@ -22322,7 +22339,7 @@ int main(int argc, char** argv) {
             int64_t merge_at = -1;
             auto merge_from = [&](int64_t a0, int64_t to) -> int64_t {
                 if (!admit_merge_first_env() || admit_slot < 0 || max_new != 1 || batch_mtp || pipe) return -1;
-                if (hist_n > 0 && !pen_prompt) return -1;   // #4590: the merged window's prompt rows would join the reply-only penalty window
+                if (dry.active() || (hist_n > 0 && !pen_prompt)) return -1;   // #4590: the merged window's prompt rows would join the reply-only penalty window
                 if (to != n - 1 || to == turn_at || to == root_at || to == message_at || to == pin_at) return -1;
                 if (!req_imgs.empty() || kvg.on || peer.valid() || remote_caches || remote_opt || fs_swap) return -1;
                 if (std::getenv("STRATA_LOGPOS") != nullptr) return -1;
@@ -22599,6 +22616,7 @@ int main(int argc, char** argv) {
             bool pl_ran = false;
             const bool pl_want = pipe && pl_pw >= 2 && pl_snap_ok;
             const char* pl_serial = !pl_want ? nullptr
+                                  : dry.active() ? "DRY sampling"
                                   : hist_n > 0 ? "repetition penalties (penalty_last_n)"
                                   : mtp.coupled() ? "coupled draft sampling" : nullptr;
             if (pl_serial != nullptr) {   // said once per reason
@@ -23590,7 +23608,7 @@ int main(int argc, char** argv) {
                     const int sx = policy.explore_window(T, std::min<int>(S_mtp, (int) drafts.size() + 1));
                     if (sx > 0 && p + sx <= o.max_context) { T = sx; win_forced = true; }
                 }
-                const int T_mtp = T;
+                int T_mtp = T;
                 T += chain_n;
                 const bool timed_round = !first_window;
                 const Clock::time_point round0 = Clock::now();
@@ -23601,6 +23619,23 @@ int main(int argc, char** argv) {
                                          : from_sfx ? sbuf[(size_t) i - 1]
                                                     : drafts[(size_t) i - 1];
                 for (int i = 0; i < chain_n; ++i) window[(size_t) (T_mtp + i)] = cbuf[(size_t) i];
+                if (dry.active()) {
+                    strata::core::DryHistory::Penalties penalties;
+                    T = dry.window(consumed, window.data(), T, penalties);
+                    T_mtp = std::min(T_mtp, T);
+                    chain_n = T - T_mtp;
+                    if (penalties != previous_dry) {
+                        auto bias = req_bias;
+                        if (!penalties.empty() && bias.empty()) bias.assign((size_t) n_vocab, 0.0f);
+                        for (const auto& [token, penalty] : penalties)
+                            if (token >= 0 && token < n_vocab) bias[(size_t) token] -= penalty;
+                        if (!ver.set_logit_bias(bias, err) || (pipe && !ver_b.set_logit_bias(bias, err))) {
+                            std::printf("ERR %s\n", err.c_str());
+                            return 1;
+                        }
+                        previous_dry = std::move(penalties);
+                    }
+                }
                 if (!keep_sync()) { std::printf("ERR %s\n", err.c_str()); return 1; }
                 drive.d.layers = 0;
                 drive.d.experts = 0;

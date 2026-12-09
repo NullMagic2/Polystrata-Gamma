@@ -1,3 +1,4 @@
+import { GlobalSampling } from "./GlobalSampling";
 import { LoopPicker } from "./LoopPicker";
 import { LoraPicker, DEFAULT_LORA_SCALE } from "./LoraPicker";
 import {qwen4WorkReserve} from '../../server/qwen4-work-policy.mjs';
@@ -292,6 +293,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
       </div>
       {flashLoopReady ? <LoopPicker value={flashLoop} onChange={setFlashLoop} disabled={!!active}/> : null}
       {tr(q4 ? <Qwen4Plan selectedModel={selectedSize?.model} q4={q4} loop={q4Loop} onLoop={setQ4Loop} loopOffered={q4Own} bundledLoop={q4BundledLoop} disabled={!!active}/> : null)}
+      <GlobalSampling inline/>
       {q4LoraReady ? <LoraPicker adapter={loraAdapter} scale={loraScale} lora={native?.lora} disabled={!!active} onAdapterChange={setLoraAdapter} onScaleChange={setLoraScale}/> : null}
       {tr(loadedSelected?.drafterOffer ? <div className="native-drafter-offer" role="status"><span>{tr("Download the draft layer ({0} GB) for faster replies", [String(loadedSelected.drafterOffer.gb ?? '')])}</span><Btn variant="primary" disabled={pending || !!active} onClick={() => perform(async () => { const r = await nativeAction<NativeJob>('operations', { kind: 'drafter', args: { model: selectedSize!.id } }); setJobId(r.id); })}>{tr("Download")}</Btn><Btn disabled={pending} onClick={() => perform(async () => { await nativeAction('operations', { kind: 'drafter-decline', args: { model: selectedSize!.id } }); })}>{tr("Not now")}</Btn></div> : null)}
       {tr(!isLingSelected && !isQ4Selected && contextIsTight(fitHardware.vram_gb, context, kv, selectedSize?.context_fit) ? <p className="small muted native-spill-note"><Icon name="warning" size={16}/>{tr("This much context takes about {0} GB of graphics memory and leaves little room for the model on this card. PolyStrata will try it; if it does not start, choose a shorter context.", [contextCacheGb(context, kv, selectedSize?.context_fit).toFixed(1)])}</p> : null)}

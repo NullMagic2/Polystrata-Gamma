@@ -1,3 +1,4 @@
+import { GlobalSampling } from './GlobalSampling';
 import { takeCustomConnectionRequest } from '../lib/connect-only';
 import { tr } from '../lib/i18n';
 import { useEffect, useRef, useState } from 'react';
@@ -110,6 +111,7 @@ export function SettingsModels() {
         {draft.protocol === 'openai-chat' ? <div className="input-field"><span>{tr("Reasoning format")}</span><Select ariaLabel={tr("Reasoning format")} value={draft.reasoningFormat ?? 'auto'} options={reasoningFormats} onChange={value => update({ reasoningFormat: value })}/></div> : null}
   </div> : null;
     return <div className="stack stack--lg settings-models">
+        <GlobalSampling />
     <div><h2 className="h3">{tr("Models")}</h2><p className="small muted settings-models__intro">{tr("Connect an API provider or a model server on another computer.")}</p></div>
     {tr(providers?.connections.length ? <div className="stack stack--sm">{tr(providers.connections.map(connection => <div className="st-card provider-card" key={connection.id}>
       <Icon name={connection.kind === 'custom' ? 'computer' : 'models'} size={22}/>

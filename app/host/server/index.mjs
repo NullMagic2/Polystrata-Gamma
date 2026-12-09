@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import './sandbox-start.mjs';    // first: a start with a relocated profile (a sandbox) takes every folder from there or does not start
+import { readSamplingControls, saveGlobalSampling } from './global-sampling.mjs';
 import { engineProgressMark } from './agent/engine-progress.mjs';
 import { helperLimitMin } from './agent/children.mjs';
 import './system-ca.mjs';        // #3722: the operating system's certificates, before any HTTPS request
@@ -1393,6 +1394,12 @@ async function api(req, res, path, method, url) {
   if(path.startsWith('/api/native')){try{
   if(path==='/api/native'&&method==='GET')return json(res,200,await native.refresh(url.searchParams.get('refresh')==='1'));
   if(path==='/api/native'&&method==='PATCH')return json(res,200,await native.configure(await readBody(req)));
+  if(path==='/api/native/global-sampling'&&method==='GET')return json(res,200,readSamplingControls());
+  if (path === '/api/native/global-sampling' && method === 'POST') {
+    const body = await readBody(req);
+    try { return json(res, 200, saveGlobalSampling(body)); }
+    catch (err) { if (err instanceof RangeError) return error(res, 400, err.message); throw err; }
+  }
   if(path==='/api/native/ram-reserve'&&method==='GET')return json(res,200,native.ramReserve());
   if(path==='/api/native/ram-reserve'&&method==='POST')return json(res,200,native.saveRamReserve((await readBody(req))?.gib));
   if(path==='/api/native/lora'&&method==='GET')return json(res,200,native.loraState());

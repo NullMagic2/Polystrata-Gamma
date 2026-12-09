@@ -2,6 +2,8 @@
 so every caller and test still reaches them as `serve.server.<name>`."""
 from __future__ import annotations
 
+from serve import global_sampling
+
 import hmac
 import json
 import math
@@ -613,6 +615,7 @@ def check_request_sampling(req) -> None:
         rl = req.get("repeat_last_n")
         if req.get("penalty_last_n") is None and isinstance(rl, int) and not isinstance(rl, bool) and rl > 0:
             req["penalty_last_n"] = rl      # 0 and -1 (off / the whole context) keep the engine's default window
+    global_sampling.validate({k: v for k, v in (req or {}).items() if k.startswith("dry_")}, partial=True)
     for key, integer in (("temperature", False), ("top_p", False), ("min_p", False), ("presence_penalty", False),
                          ("frequency_penalty", False), ("repetition_penalty", False), ("top_k", True),
                          ("penalty_last_n", True), ("seed", True), ("loop_passes", True), ("loop_cd_omega", False)):
