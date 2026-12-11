@@ -42,7 +42,7 @@ The same packages support Ubuntu, Mint and Debian. Download the shared assets ho
 Download both `.deb` files and `SHA256SUMS`. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.14~rc.1-17_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.14~rc.1-17_all.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.14.rc.1-17_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.14.rc.1-17_all.deb
 ```
 
 Open **PolyStrata** from Applications and choose your model under **Models**. The companion package contains the Unsloth Qwen4 MTP layer. Your base model and personal LoRA adapters are installed separately.

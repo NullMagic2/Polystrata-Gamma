@@ -22,7 +22,7 @@ Choose the release for your **amd64 (x86-64)** desktop. The current Gamma prerel
 Download the desktop package, the Qwen4 MTP data package, and `SHA256SUMS` from your release page. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.14~rc.1-17_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.14~rc.1-17_all.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.14.rc.1-17_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.14.rc.1-17_all.deb
 ```
 
 The bundled PolyStrata engine supports **gfx1100, gfx1101, gfx1102 and gfx1151**. Gamma’s additional Qwen4 DFlash2, Loop and LoRA engine builds target **gfx1100**, including the Radeon RX 7900 XTX. Install or select your base model in the app.

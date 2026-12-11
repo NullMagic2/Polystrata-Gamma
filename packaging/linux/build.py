@@ -14,6 +14,7 @@ from sampling.integrate import integrate
 from sampling.lifecycle import integrate_lifecycle
 
 VERSION = "0.2.28+poly.14~rc.1-17"
+FILE_VERSION = VERSION.replace("~", ".")
 POLY_COMMIT = "0903bdb96a62a24317eb1bc441ce70f952f44546"
 DESKTOP_SHA = "a021ae4b0d89a2fa677e1ffdea8eb56f4152ce4d8255186dfaae9b1a46370bc7"
 POLY_TAG = "v0.2.20-poly.14-rc.1"
@@ -165,7 +166,7 @@ Description: Qwen4-35B-A3B MTP draft data for PolyStrata Gamma
 """)
         sums = []
         for root, name, arch in ((app, "polystrata", "amd64"), (data, MTP, "all")):
-            file = output / f"{name}_{VERSION}_{arch}.deb"
+            file = output / f"{name}_{FILE_VERSION}_{arch}.deb"
             pack(root, file)
             sums.append(f"{digest(file)}  {file.name}\n")
         (output / "SHA256SUMS").write_text("".join(sums))
