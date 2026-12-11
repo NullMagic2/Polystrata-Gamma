@@ -18,6 +18,8 @@ for asset in assets[:-1]:
         actual = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
     if actual != expected[asset.name]:
         raise ValueError(f"Local package checksum mismatch: {asset.name}")
+with sums.open("rb") as stream:
+    expected[sums.name] = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 repo = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("ubuntu", "Ubuntu 24.04 and 26.04 LTS"), ("mint", "Linux Mint 22.3"), ("debian", "Debian 13")):
     tag = f"v0.2.28-poly.14-rc.1-17-{distro}"
@@ -53,7 +55,8 @@ Verified locally on Ubuntu with both packages installed, the desktop host self-t
         return subprocess.check_output(["gh", *args], text=True)
 
     def release():
-        return json.loads(gh("release", "view", tag, "--json", "assets,isDraft,targetCommitish"))
+        data = json.loads(gh("api", f"repos/{repo}/releases/tags/{tag}"))
+        return {"assets": data["assets"], "isDraft": data["draft"]}
 
     existing = subprocess.run(["gh", "release", "view", tag], capture_output=True)
     if existing.returncode:
