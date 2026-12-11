@@ -58,7 +58,10 @@
         "bytes": 339694592,
         "sha256": "4a42b98220ea7880664002c8edda1563aecbae754b762a2e2f31b2b91ee93ecd"
       }
-    }
+    },
+    "q4": true,
+    "q4_selector": true,
+    "source": "incoai/Qwen3.8-Flash-Next-DFlash2_a22a1744"
   },
   "mtp": {
     "mode": "mtp",

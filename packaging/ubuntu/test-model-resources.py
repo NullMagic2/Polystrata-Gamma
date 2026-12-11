@@ -6,6 +6,7 @@ from unittest.mock import patch
 import json
 from pathlib import Path
 import subprocess
+import struct
 import sys
 import tempfile
 import time
@@ -51,6 +52,36 @@ class ResourceTests(unittest.TestCase):
             with patch.dict(os.environ, {'STRATA_OFFLINE': '1'}):
                 resources.ensure(root, cache, 'loop')
             self.assertTrue((cache / '.loop.json').exists())
+
+    def test_each_drafter_uses_its_validated_runtime_format(self):
+        tools = Path(__file__).resolve().parents[2] / 'upstream/polystrata/terminal/tools'
+        sys.path.insert(0, str(tools))
+        import test_dflash2_pack as fixture
+        catalog = json.loads(Path(__file__).with_name('model-resources.json').read_text())
+        for kind, matrix_type, selector_type in [('q4draft', 'q8_0', 'bf16'), ('flashdraft', 'q4_0', 'q4_0')]:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'integrations').mkdir()
+                (root / 'terminal').mkdir()
+                (root / 'terminal/tools').symlink_to(tools)
+                cache = root / 'cache'
+                cache.mkdir()
+                fixture.write_safetensors(root / 'model.safetensors', fixture.tensors())
+                (root / 'config.json').write_text(json.dumps(fixture.CFG))
+                recipe = dict(catalog[kind])
+                recipe['files'] = []
+                for name in ['model.safetensors', 'config.json']:
+                    file = root / name
+                    recipe['files'].append({'name': name, 'bytes': file.stat().st_size,
+                        'sha256': hashlib.sha256(file.read_bytes()).hexdigest(), 'url': file.as_uri()})
+                (root / 'integrations/model-resources.json').write_text(json.dumps({kind: recipe}))
+                resources.ensure(root, cache, kind)
+                data = (cache / recipe['output']).read_bytes()
+                length = struct.unpack('<I', data[8:12])[0]
+                index = data[12:12 + length].decode()
+                self.assertIn('t fc.weight ' + matrix_type + ' ', index)
+                self.assertIn('t candidate_selector.predecessor_codebook ' + selector_type + ' ', index)
+                self.assertIn('cfg source ' + recipe['source'], index)
 
     def test_stopping_conversion_reaps_its_child(self):
         with tempfile.TemporaryDirectory() as tmp:

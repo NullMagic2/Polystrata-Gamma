@@ -111,7 +111,7 @@ def ensure(package, root, kind):
             sys.path.insert(0, str(package / 'terminal/tools'))
             from dflash2_pack import pack
             (out / recipe['output']).parent.mkdir(parents=True, exist_ok=True)
-            pack(str(raw / 'model.safetensors'), str(raw / 'config.json'), str(out / recipe['output']), say=lambda line: print(line, file=sys.stderr), source=recipe.get('source'))
+            pack(str(raw / 'model.safetensors'), str(raw / 'config.json'), str(out / recipe['output']), say=lambda line: print(line, file=sys.stderr), source=recipe.get('source'), q4=recipe.get('q4', False), q4_selector=recipe.get('q4_selector', False))
         elif recipe['mode'] == 'mtp':
             run_converter([sys.executable, str(package / 'control/tools/qwen4_mtp_rt.py'), '--gguf', str(raw / recipe['files'][0]['name']), '--out', str(out / 'mtp-20261207'), '--experts', 'native'])
             (out / 'mtp-20261207/source.json').write_text(json.dumps(recipe))
