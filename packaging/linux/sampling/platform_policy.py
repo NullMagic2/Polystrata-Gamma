@@ -107,3 +107,10 @@ def apply(root):
         self.emit("engine", "No engine is installed yet. Getting the one for your graphics card…", 0)
 ''' + s[b:]
         path.write_text(s)
+
+    server = root / "serve/server.py"
+    s = server.read_text()
+    if "resources.gpu_environment(cfg, env)" not in s:
+        pos = s.index("    return env\n", s.index("def child_env("))
+        s = s[:pos] + '    package = env.get("POLYSTRATA_PACKAGE_ROOT")\n    if package and env.get("POLYSTRATA_GPU_RUNTIME_DIR") and cfg.get("backend") == "hip":\n        sys.path.insert(0, str(Path(package) / "integrations"))\n        import gamma_model_resources as resources\n        resources.gpu_environment(cfg, env)\n' + s[pos:]
+        server.write_text(s)

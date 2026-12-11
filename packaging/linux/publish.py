@@ -1,4 +1,4 @@
-"""Publish the same verified .deb pair under each supported distribution's release tag."""
+"""Publish the same verified desktop package under each supported distribution's release tag."""
 import json
 from pathlib import Path
 import os
@@ -10,8 +10,8 @@ packages = Path(sys.argv[1])
 sums = packages / "SHA256SUMS"
 assets = [*sorted(packages.glob("*.deb")), sums]
 expected = {name: "sha256:" + digest for digest, name in (line.split() for line in sums.read_text().splitlines())}
-if len(expected) != 2 or {path.name for path in assets[:-1]} != set(expected):
-    raise ValueError("Expected both packages and their checksums")
+if len(expected) != 1 or {path.name for path in assets[:-1]} != set(expected):
+    raise ValueError("Expected the desktop package and its checksums")
 import hashlib
 for asset in assets[:-1]:
     with asset.open("rb") as stream:
@@ -22,10 +22,10 @@ with sums.open("rb") as stream:
     expected[sums.name] = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 repo = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("ubuntu", "Ubuntu 24.04 and 26.04 LTS"), ("mint", "Linux Mint 22.3"), ("debian", "Debian 13")):
-    tag = f"v0.2.28-poly.14-rc.1-17-{distro}"
-    download_base = f"https://github.com/{repo}/releases/download/v0.2.28-poly.14-rc.1-17-ubuntu"
+    tag = f"v0.2.28-poly.14-rc.1-18-{distro}"
+    download_base = f"https://github.com/{repo}/releases/download/v0.2.28-poly.14-rc.1-18-ubuntu"
     links = "\n".join(f"- [{asset.name}]({download_base}/{asset.name})" for asset in assets)
-    notes = f"""Run **Polystrata-gamma 0.2.28+poly.14~rc.1-17** on **{title} (amd64)**. This fork of PolyStrata brings the model manager and chat back to the Linux desktop.
+    notes = f"""Run **Polystrata-gamma 0.2.28+poly.14~rc.1-18** on **{title} (amd64)**. This fork of PolyStrata brings the model manager and chat back to the Linux desktop.
 
 This release integrates **PolyStrata poly.14-rc.1** with Gamma’s desktop interface.
 
@@ -41,15 +41,17 @@ The same packages support Ubuntu, Mint and Debian. Download the shared assets ho
 
 {links}
 
-Download both `.deb` files and `SHA256SUMS`. Open a terminal in the download folder and run
+Download the desktop `.deb` file and `SHA256SUMS`. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-17_amd64.deb ./polystrata-gamma-qwen4-mtp_0.2.28+poly.14.rc.1-17_all.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-18_amd64.deb
 ```
 
-The **polystrata-gamma** desktop installer supports all model families exposed by the app. Open **PolyStrata** from Applications and choose your model under **Models**. The companion package contains the Unsloth Qwen4 MTP layer. The current desktop package requires this companion during installation, including for people choosing other models. Your base model and personal LoRA adapters are installed separately.
+The **polystrata-gamma** installer contains PolyStrata, the GUI and their required software runtimes. It bundles no model weights or adapters. Python has one shared runtime. The hardware-specific AMD runtime is fetched separately on first use and cached. The installer replaces the older `polystrata` package and removes its mandatory `polystrata-qwen4-mtp` companion.
 
-Verified locally on Ubuntu with both packages installed, the desktop host self-test, the installed ThinkingCap catalog and download plans, native-control regressions, and package checksums. ThinkingCap inference was not benchmarked and its weights are not bundled. The same Debian packages are supplied for the listed distributions. This build has not been retested in Mint or Debian containers. The full repository check reports documentation link and release-manifest failures; several other steps could not run because the default environment lacks npm, Ninja and pytest. The packaged desktop self-test, TypeScript check, frontend build and targeted regressions were run separately.
+Choosing DFlash2, Loop or explicit Qwen4 MTP prepares only the corresponding checksum-pinned resources in `$XDG_DATA_HOME/polystrata/model-resources`. Preparation is cached and cancellation stops the converter before another load proceeds. The first download may include the original checkpoint used to generate the smaller runtime file.
+
+Verified locally on Ubuntu with the desktop package installed, the desktop host self-test, the installed ThinkingCap catalog and download plans, native-control regressions, and package checksums. ThinkingCap inference was not benchmarked and its weights are not bundled. The same Debian package is supplied for the listed distributions. This build has not been retested in Mint or Debian containers. The full repository check reports documentation link and release-manifest failures; several other steps could not run because the default environment lacks npm, Ninja and pytest. The packaged desktop self-test, TypeScript check, frontend build and targeted regressions were run separately.
 """
     def gh(*args):
         return subprocess.check_output(["gh", *args], text=True)
@@ -65,7 +67,7 @@ Verified locally on Ubuntu with both packages installed, the desktop host self-t
             file.write(notes)
             file.flush()
             gh("release", "create", tag, "--draft", "--target", os.environ["GITHUB_SHA"],
-               "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-17 for {title}", "--notes-file", file.name)
+               "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-18 for {title}", "--notes-file", file.name)
     info = release()
     if distro == "ubuntu":
         remote = {a["name"]: a["digest"] for a in info["assets"]}
@@ -83,5 +85,5 @@ Verified locally on Ubuntu with both packages installed, the desktop host self-t
         gh("release", "edit", tag, "--notes-file", file.name)
     gh("release", "edit", tag, "--draft=false", "--prerelease=false",
        "--latest=" + str(distro == "ubuntu").lower(),
-       "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-17 for {title}")
+       "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-18 for {title}")
     print(f"https://github.com/{repo}/releases/tag/{tag}", flush=True)

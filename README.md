@@ -15,25 +15,25 @@ Choose the release for your **amd64 (x86-64)** desktop. The current Gamma releas
 
 | Distribution | Download |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-17-ubuntu) |
-| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-17-mint) |
-| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-17-debian) |
+| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-18-ubuntu) |
+| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-18-mint) |
+| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-18-debian) |
 
-Download the desktop package, the Qwen4 MTP data package, and `SHA256SUMS` from your release page. Open a terminal in the download folder and run
+Download the desktop package and `SHA256SUMS` from your release page. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-17_amd64.deb ./polystrata-gamma-qwen4-mtp_0.2.28+poly.14.rc.1-17_all.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-18_amd64.deb
 ```
 
 The bundled PolyStrata engine supports **gfx1100, gfx1101, gfx1102 and gfx1151**. Gamma’s additional Qwen4 DFlash2, Loop and LoRA engine builds target **gfx1100**, including the Radeon RX 7900 XTX. Install or select your base model in the app.
 
 Open **PolyStrata** from Applications. In **Models**, choose a model and quantization that fit your computer, then select **Load model**. When the model is ready, open a chat. The model files section shows the library folder PolyStrata is using.
 
-## What the downloads contain
+## What the download contains
 
-The **polystrata-gamma** desktop package supports the app’s full model catalog. Its roughly 1.83 GB download includes the interface, inference engines, bundled AMD GPU libraries, two Python runtimes, the agent harness, and DFlash2/Loop data.
+The **polystrata-gamma** package contains PolyStrata, its desktop interface, and the software runtimes they need. The GPU runtime, model weights, DFlash2 drafters, Loop adapters and MTP layers are acquired separately for the selected model feature. Enabling a feature and loading the model prepares its pinned resources in `$XDG_DATA_HOME/polystrata/model-resources`, then reuses them on later loads.
 
-The roughly 876 MB **polystrata-gamma-qwen4-mtp** companion contains the Qwen4 MTP draft layer. The current installer requires this companion even when another model is selected. Base model weights are downloaded separately through the model manager.
+The first preparation may download an original checkpoint and convert it to the runtime format. For example, the Qwen4 DFlash2 checkpoint is 790 MB and its prepared drafter is 539 MB. The Qwen3.8 Flash Next checkpoint is 1.21 GB and its prepared drafter is 340 MB.
 
 ## Choose a model
 

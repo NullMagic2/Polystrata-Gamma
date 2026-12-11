@@ -2,12 +2,19 @@
 """Ubuntu launcher: keep setup's writable tree in the current user's data directory."""
 import fcntl
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 
 PACKAGE = Path(os.environ.get('POLYSTRATA_PACKAGE_ROOT', '/usr/lib/polystrata'))
 VERSION = (PACKAGE / 'PACKAGE_VERSION').read_text().strip()
+sys.path.insert(0, str(PACKAGE / 'integrations'))
+from gamma_model_resources import resource_home
+
+os.environ.setdefault('POLYSTRATA_PACKAGE_ROOT', str(PACKAGE))
+os.environ.setdefault('POLYSTRATA_GPU_RUNTIME_DIR', str(Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'polystrata/model-resources/rocm/lib'))
+
 args = sys.argv[1:]
 if args == ['--version']:
     print('PolyStrata ' + VERSION)
@@ -40,9 +47,10 @@ if not args or args[0] == 'gui':
     env = {
         'POLYSTRATA_LOCAL_PACKAGE': '1',
         'POLYSTRATA_CATALOG': '1',
-        'POLYSTRATA_QWEN4_DFLASH2_DIR': str(PACKAGE / 'engines/qwen4-dflash2'),
+        'POLYSTRATA_QWEN4_DFLASH2_DIR': str(resource_home(PACKAGE)),
         'POLYSTRATA_MEMORY_GUARD_LIBRARY': str(PACKAGE / 'integrations/libpolystrata-memory-guard.so'),
         'POLYSTRATA_ROOT': str(PACKAGE / 'terminal'),
+        'POLYSTRATA_GPU_RUNTIME_DIR': str(resource_home(PACKAGE) / 'rocm/lib'),
         'STRATA_NO_HANDOVER': '1',
         'STRATA_HOME': str(Path.home() / '.strata'),
         'STRATA_COMPONENTS_DIR': str(shared / 'components'),
@@ -70,6 +78,10 @@ with (base / '.prepare.lock').open('w') as lock:
         # On upgrades copy packaged paths only, preserving generated configs and models.
         if (app / 'control').is_symlink() and not (PACKAGE / 'control').is_symlink():
             (app / 'control').unlink()
+        cached_python = app / 'control/python'
+        if (PACKAGE / 'control/python').is_symlink() and cached_python.is_dir() and not cached_python.is_symlink():
+            shutil.rmtree(cached_python)
+        resource_home(PACKAGE)
         try:
             subprocess.run(['cp', '-r', '--reflink=auto', '--no-preserve=ownership', str(PACKAGE) + '/.', str(app)], check=True)
         except BaseException:

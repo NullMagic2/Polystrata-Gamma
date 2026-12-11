@@ -17,11 +17,12 @@ jobs:
         run: npm ci && npm run typecheck && npm run build
       - name: Test LoRA, drafting, sampling and cancellation
         run: |
+          python3 packaging/ubuntu/test-model-resources.py
           PYTHONPATH=terminal python3 terminal/serve/test_global_sampling.py
           PYTHONPATH=terminal python3 terminal/serve/test_release_memory.py
           node --test app/host/tests/lora-adapters.test.mjs app/host/tests/drafting.test.mjs
           node --test --test-name-pattern="cancel waits for detached|cancel during profile save" app/host/tests/packaged-control.test.mjs
-      - name: Build both Debian packages from the verified base
+      - name: Build the desktop package from the verified base
         shell: bash
         run: |
           set -euo pipefail
@@ -30,7 +31,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/packaging/linux/build.py" polystrata_*_amd64.deb packages
           rm polystrata_*_amd64.deb
           cat packages/SHA256SUMS
-      - name: Install and test the GTK desktop and AMD engine binaries
+      - name: Install and test the GTK desktop
         shell: bash
         run: |
           set -euo pipefail

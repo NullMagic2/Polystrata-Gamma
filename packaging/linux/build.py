@@ -1,4 +1,4 @@
-"""Build the desktop and its matching Qwen4 MTP data package from the pinned Ubuntu release."""
+"""Build the Polystrata-gamma desktop package from the pinned Ubuntu release."""
 import argparse
 import hashlib
 import json
@@ -9,14 +9,15 @@ import shutil
 import subprocess
 import tempfile
 
+from lean import compact
 from sampling.platform_policy import apply as integrate_platform
 from sampling.integrate import integrate
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14~rc.1-17"
+VERSION = "0.2.28+poly.14~rc.1-18"
 FILE_VERSION = VERSION.replace("~", ".")
 POLY_COMMIT = "0903bdb96a62a24317eb1bc441ce70f952f44546"
-DESKTOP_SHA = "a021ae4b0d89a2fa677e1ffdea8eb56f4152ce4d8255186dfaae9b1a46370bc7"
+DESKTOP_SHA = "52b6bf9b1bbc0f99f1bc36f0ca5d03f89a145eb9c721c736abfa828d9fe6fc2f"
 POLY_TAG = "v0.2.20-poly.14-rc.1"
 SEED = "560f0a72c65311e280c11359215faa073180accbc8a2727fc35b168af433811f"
 HERE = Path(__file__).resolve().parent
@@ -91,7 +92,7 @@ def build(seed, output, ui_dist):
         shutil.rmtree(host / "dist")
         shutil.copytree(ui_dist, host / "dist")
         shutil.copy2(repo / "packaging/ubuntu/polystrata_bridge.py", app / LIB / "integrations/polystrata_bridge.py")
-        for name in ("lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "index.mjs", "inference.mjs", "agent/llm-shape.mjs", "engine-step.mjs", "updates.mjs", "app-ui.mjs", "window-bridge.mjs", "polystrata-bridge.mjs"):
+        for name in ("lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "index.mjs", "inference.mjs", "agent/llm-shape.mjs", "engine-step.mjs", "updates.mjs", "app-ui.mjs", "window-bridge.mjs", "polystrata-bridge.mjs", "model-resources.mjs", "qwen4-dflash2.mjs", "qwen4-loop-package.mjs", "flash-next-loop.mjs"):
             shutil.copy2(repo / "app/host/server" / name, host / "server" / name)
         (host / "server/app-updater.mjs").unlink(missing_ok=True)
         for runtime in ("control", "terminal"):
@@ -129,7 +130,7 @@ def build(seed, output, ui_dist):
         save_json(stamp_file, {**stamp, "src": source_hash, "archs": ["gfx1100", "gfx1101", "gfx1102", "gfx1151"], "commit": POLY_COMMIT})
 
         provenance = json.loads((app / LIB / "PROVENANCE.json").read_text())
-        provenance.update(version=VERSION, tag=POLY_TAG, commit=POLY_COMMIT, engine_sha256=digest(poly), dflash2=info, seed_package_sha256=SEED)
+        provenance.update(package="polystrata-gamma", draft_model_bundled=False, model_resources_bundled=False, gpu_runtime_bundled=False, version=VERSION, tag=POLY_TAG, commit=POLY_COMMIT, engine_sha256=digest(poly), dflash2=info, seed_package_sha256=SEED)
         for path in (app / LIB / "PROVENANCE.json", app / DOC / "provenance.json"):
             save_json(path, provenance)
         (app / LIB / "PACKAGE_VERSION").write_text(VERSION + "\n")
@@ -139,37 +140,19 @@ def build(seed, output, ui_dist):
         readme.unlink()
         control = app / "DEBIAN/control"
         fields = control.read_text().replace("0.2.28+poly.12-11", VERSION)
-        fields = fields.replace("Depends: ", f"Depends: {MTP} (= {VERSION}), ")
+        fields = fields.replace("Package: polystrata\n", "Package: polystrata-gamma\n")
+        fields = re.sub(r"(?m)^Conflicts:.*", "Conflicts: strata-desktop, polystrata, polystrata-qwen4-mtp", fields)
+        fields += f"Replaces: polystrata (<< {VERSION})\nProvides: polystrata (= {VERSION})\n"
         fields = fields.replace("libstdc++6 (>= 12)", "libstdc++6 (>= 14)")
         fields = fields.replace("https://github.com/simplexai-labs/PolyStrata", "https://github.com/NullMagic2/Polystrata-Gamma")
         control.write_text(fields)
 
-        mtp_dir = ENGINE_DIR / "mtp-20261207"
-        (data / mtp_dir).parent.mkdir(parents=True)
-        (app / mtp_dir).rename(data / mtp_dir)
-        data_doc = data / "usr/share/doc" / MTP
-        data_doc.mkdir(parents=True)
-        shutil.copy(data / mtp_dir / "source.json", data_doc / "provenance.json")
-        shutil.copy("/usr/share/common-licenses/Apache-2.0", data_doc / "copyright")
-        (data / "DEBIAN").mkdir()
-        (data / "DEBIAN/control").write_text(f"""Package: {MTP}
-Version: {VERSION}
-Architecture: all
-Section: science
-Priority: optional
-Maintainer: PolyStrata Gamma <NullMagic2@users.noreply.github.com>
-Installed-Size: 0
-Breaks: polystrata (<< {VERSION})
-Replaces: polystrata (<< {VERSION})
-Description: Qwen4-35B-A3B MTP draft data for PolyStrata Gamma
- Unsloth Q8_0 multi-token prediction layer in PolyStrata runtime format.
-""")
-        sums = []
-        for root, name, arch in ((app, "polystrata", "amd64"), (data, MTP, "all")):
-            download_name = "polystrata-gamma" if name == "polystrata" else "polystrata-gamma-qwen4-mtp"
-            file = output / f"{download_name}_{FILE_VERSION}_{arch}.deb"
-            pack(root, file)
-            sums.append(f"{digest(file)}  {file.name}\n")
+        compact(lib, repo)
+        subprocess.run([lib / "terminal/python/bin/python3", "-B", "-c",
+                        "import numpy, ssl, jinja2, PIL; print('Shared Python runtime OK')"], check=True)
+        file = output / f"polystrata-gamma_{FILE_VERSION}_amd64.deb"
+        pack(app, file)
+        sums = [f"{digest(file)}  {file.name}\n"]
         (output / "SHA256SUMS").write_text("".join(sums))
 
 

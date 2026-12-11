@@ -6144,6 +6144,9 @@ def hip_devices(probe: Path | None = None, text: str | None = None) -> list[dict
 
 def hip_lib_dirs(eng: Path) -> list[Path]:
     """Where the ready-made Windows HIP engine's ROCm DLLs are (its BUILD.json "lib_dirs", relative to engine/)."""
+    shared = os.environ.get('POLYSTRATA_GPU_RUNTIME_DIR')
+    if shared and Path(shared).is_dir():
+        return [Path(shared)]
     try:
         rel = json.loads((eng / "BUILD.json").read_text(encoding="utf-8")).get("lib_dirs") or []
     except (OSError, ValueError):
@@ -10340,6 +10343,17 @@ def engine_lib_dirs(eng: Path, toolkit=13) -> list:
     """The library folders an engine loads from: its own (BUILD.json lib_dirs, with relative entries such as
     'rocm/bin' resolved against `eng`, or cuda_dirs for a compiled CUDA one), else pip's CUDA wheels."""
     meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
+    shared = os.environ.get('POLYSTRATA_GPU_RUNTIME_DIR')
+    if shared and meta.get('backend') == 'hip':
+        package = os.environ.get('POLYSTRATA_PACKAGE_ROOT')
+        if package and not Path(shared).is_dir():
+            sys.path.insert(0, str(Path(package) / 'integrations'))
+            import gamma_model_resources as resources
+            cache = Path(shared).parent.parent
+            with (cache / '.prepare.lock').open('w') as lock:
+                resources.fcntl.flock(lock, resources.fcntl.LOCK_EX)
+                resources.ensure(Path(package), cache, 'gpu')
+        return [shared]
     raw = meta.get("lib_dirs")
     if raw:
         root = eng.resolve()

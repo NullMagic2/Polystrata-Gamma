@@ -1,3 +1,4 @@
+import {prepareModelResources,relocateModelResources} from './model-resources.mjs';
 import {isFlashNext,flashNextLoopReady,withFlashNextLoop,FLASH_LOOP_CHOICES} from './flash-next-loop.mjs';
 import {qwen4LoopPackageReady} from './qwen4-loop-package.mjs';
 import {qwen4Dflash2Ready,withQwen4Dflash2} from './qwen4-dflash2.mjs';
@@ -947,6 +948,11 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
  }
  async function runLoad(job,args,load){
   repairAllControlPaths();await refresh(true);if(job.state!=='running')return;const {entry,path:configFile}=recordFile(args.model);if(entry.retired)throw new Error(entry.retired.refusal);let config=checkedSettingsConfig(readFileSync(configFile,'utf8'));if(packaged&&!isNativeStrata(config)&&!isPolyConfig(config)){const engine=await control.engine();if(!engine.usable)throw new Error(ENGINE_NOT_RECOGNISED+(engine.notice?` ${engine.notice}`:''));}if(!entry.ready){const error=missingFilesError(args.model,entry.missing);append(args.model,error.details[0]);throw error;}
+  job.abort??=new AbortController();
+  config=relocateModelResources(config);
+  await prepareModelResources(config,args.values,{signal:job.abort.signal,progress:row=>{job.summary=`Preparing model resource: ${row.file} (${(row.bytes/1e6).toFixed(1)} MB)`;emit();}});
+  if(job.state!=='running')return;
+
   if(externalRunning().length)throw new Error('A PolyStrata server is already running outside this UI. Stop it before loading here, or connect its API in Settings → Models.');
   if(args.multiple&&instances.size>=8)throw new Error('Unload an instance before adding another. Up to eight native instances can run here.');
   /* Ling-3.2-Air's Expert skip chosen in this Load is saved with the model, as the Terminal's `--expert-skip` saves it (the pair in the args and in user_args), so it is still there after a restart and in the Terminal. A Load that carries no choice leaves the saved config alone. */

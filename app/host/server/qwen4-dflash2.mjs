@@ -5,7 +5,7 @@ import {isQwen4, isQwen4GgufBuild, qwen4BuildOfConfig} from './qwen4.mjs';
 import {capture as captureUserArgs, setFlag as setUserFlag, merge as mergeUserArgs} from './native-user-args.mjs';
 
 export function qwen4Dflash2Ready(hardware, root=process.env.POLYSTRATA_QWEN4_DFLASH2_DIR) {
-  return process.platform==='linux' && !!root && existsSync(join(root,'strata')) && existsSync(join(root,'qwen4-dflash2.pack')) &&
+  return process.platform==='linux' && !!root && existsSync(join(root,'strata')) && existsSync(join(root,'BUILD.json')) &&
     (hardware?.gpus??[]).some(g=>/gfx1100\b/.test(String(g.arch??g.name)) && g.usable!==false);
 }
 /** Launch-only selection: model files and saved engine paths remain reusable with the stock engine. */

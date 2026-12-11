@@ -4,7 +4,7 @@ import {setFlag, capture} from './native-user-args.mjs';
 export const FLASH_LOOP_CHOICES = ['off','on','twice'];
 export const isFlashNext = config => /^qwen3\.8-flash-next-/i.test(config?.model_name??'');
 export function flashNextLoopReady(hardware, root=process.env.POLYSTRATA_QWEN4_DFLASH2_DIR) {
-  return process.platform==='linux' && !!root && ['strata-flash-next','flash-next-loop/ckpt_final.safetensors','flash-next-loop/ckpt_final.json','flash-next-loop/dflash2.pack','flash-next-loop/supported.json'].every(f=>existsSync(join(root,f))) &&
+  return process.platform==='linux' && !!root && ['strata-flash-next','loop-supported.json'].every(f=>existsSync(join(root,f))) &&
     (hardware?.gpus??[]).some(g=>/gfx1100\b/.test(String(g.arch??g.name))&&g.usable!==false);
 }
 /** Launch copy only. Saved files retain their stock engine and MTP sidecar. */
