@@ -25,9 +25,9 @@ for distro, title in (("ubuntu", "Ubuntu 24.04 and 26.04 LTS"), ("mint", "Linux 
     tag = f"v0.2.28-poly.14-rc.1-17-{distro}"
     download_base = f"https://github.com/{repo}/releases/download/v0.2.28-poly.14-rc.1-17-ubuntu"
     links = "\n".join(f"- [{asset.name}]({download_base}/{asset.name})" for asset in assets)
-    notes = f"""Run **Polystrata-Gamma 0.2.28+poly.14~rc.1-17** on **{title} (amd64)**. This fork of PolyStrata brings the model manager and chat back to the Linux desktop.
+    notes = f"""Run **Polystrata-gamma 0.2.28+poly.14~rc.1-17** on **{title} (amd64)**. This fork of PolyStrata brings the model manager and chat back to the Linux desktop.
 
-This prerelease integrates **PolyStrata poly.14-rc.1** with Gamma’s desktop interface.
+This release integrates **PolyStrata poly.14-rc.1** with Gamma’s desktop interface.
 
 - Choose **ThinkingCap Qwen4-35B-A3B** in Models, with IQ4_XS, Q4_K_M, Q6_K, Q8_0 and BF16 GGUF versions and its embedded MTP head. All three shards are pinned to a published revision and verified by size and SHA-256.
 - Browse Qwen4 GSQ-RCO builds in the graphical model picker.
@@ -44,10 +44,10 @@ The same packages support Ubuntu, Mint and Debian. Download the shared assets ho
 Download both `.deb` files and `SHA256SUMS`. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.14.rc.1-17_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.14.rc.1-17_all.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-17_amd64.deb ./polystrata-gamma-qwen4-mtp_0.2.28+poly.14.rc.1-17_all.deb
 ```
 
-Open **PolyStrata** from Applications and choose your model under **Models**. The companion package contains the Unsloth Qwen4 MTP layer. Your base model and personal LoRA adapters are installed separately.
+The **polystrata-gamma** desktop installer supports all model families exposed by the app. Open **PolyStrata** from Applications and choose your model under **Models**. The companion package contains the Unsloth Qwen4 MTP layer. The current desktop package requires this companion during installation, including for people choosing other models. Your base model and personal LoRA adapters are installed separately.
 
 Verified locally on Ubuntu with both packages installed, the desktop host self-test, the installed ThinkingCap catalog and download plans, native-control regressions, and package checksums. ThinkingCap inference was not benchmarked and its weights are not bundled. The same Debian packages are supplied for the listed distributions. This build has not been retested in Mint or Debian containers. The full repository check reports documentation link and release-manifest failures; several other steps could not run because the default environment lacks npm, Ninja and pytest. The packaged desktop self-test, TypeScript check, frontend build and targeted regressions were run separately.
 """
@@ -65,7 +65,7 @@ Verified locally on Ubuntu with both packages installed, the desktop host self-t
             file.write(notes)
             file.flush()
             gh("release", "create", tag, "--draft", "--target", os.environ["GITHUB_SHA"],
-               "--title", f"Polystrata-Gamma 0.2.28+poly.14~rc.1-17 for {title}", "--notes-file", file.name)
+               "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-17 for {title}", "--notes-file", file.name)
     info = release()
     if distro == "ubuntu":
         remote = {a["name"]: a["digest"] for a in info["assets"]}
@@ -81,6 +81,7 @@ Verified locally on Ubuntu with both packages installed, the desktop host self-t
         file.write(notes)
         file.flush()
         gh("release", "edit", tag, "--notes-file", file.name)
-    if info["isDraft"]:
-        gh("release", "edit", tag, "--draft=false", "--prerelease", "--latest=false")
+    gh("release", "edit", tag, "--draft=false", "--prerelease=false",
+       "--latest=" + str(distro == "ubuntu").lower(),
+       "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-17 for {title}")
     print(f"https://github.com/{repo}/releases/tag/{tag}", flush=True)

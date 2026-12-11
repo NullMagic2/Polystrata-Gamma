@@ -1,17 +1,17 @@
-# Polystrata-Gamma
+# Polystrata-gamma
 
-Polystrata-Gamma is a fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) for running large language models on your Linux desktop.
+Polystrata-gamma is a fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) for running large language models on your Linux desktop.
 
 - **Token drafting.** Choose a drafting mode in **Models** or **Expert settings**. Depending on the model, format and hardware, you can use DFlash2, MTP or DFly2. A drafter proposes several tokens at a time for the main model to verify, which can speed up generation.
 - **Integrated desktop and chat.** Gamma restores the graphical interface that upstream PolyStrata removed. You can open the app, choose a model from your existing Strata library, set aside memory for other apps, and chat in the same window. [Upstream release notes](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.1)
 - **LoRA adapters.** In **Models**, choose a GGUF adapter trained for your base model and set its strength. The model manager provides an adapter selector across model families. Compatible gfx1100 engines apply the adapter in memory, so you only need one copy of the model on disk. Support depends on the model format and the tensors the adapter changes.
 - **Generation settings.** Adjust temperature and the DRY repetition penalty in **Models** or **Settings → Models**. Use the plus and minus buttons to change values by 0.1. The app shows how fractional token counts round to whole tokens. Save once to use the settings across local models.
 
-![Polystrata-Gamma model manager showing model selection, GPU settings, and available memory](docs/images/polystrata-gamma-model-manager.png)
+![Polystrata-gamma model manager showing model selection, GPU settings, and available memory](docs/images/polystrata-gamma-model-manager.png)
 
 ## Install on Linux
 
-Choose the release for your **amd64 (x86-64)** desktop. The current Gamma prerelease includes PolyStrata **poly.14-rc.1**.
+Choose the release for your **amd64 (x86-64)** desktop. The current Gamma release includes PolyStrata **poly.14-rc.1**.
 
 | Distribution | Download |
 | --- | --- |
@@ -22,12 +22,18 @@ Choose the release for your **amd64 (x86-64)** desktop. The current Gamma prerel
 Download the desktop package, the Qwen4 MTP data package, and `SHA256SUMS` from your release page. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.14.rc.1-17_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.14.rc.1-17_all.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-17_amd64.deb ./polystrata-gamma-qwen4-mtp_0.2.28+poly.14.rc.1-17_all.deb
 ```
 
 The bundled PolyStrata engine supports **gfx1100, gfx1101, gfx1102 and gfx1151**. Gamma’s additional Qwen4 DFlash2, Loop and LoRA engine builds target **gfx1100**, including the Radeon RX 7900 XTX. Install or select your base model in the app.
 
 Open **PolyStrata** from Applications. In **Models**, choose a model and quantization that fit your computer, then select **Load model**. When the model is ready, open a chat. The model files section shows the library folder PolyStrata is using.
+
+## What the downloads contain
+
+The **polystrata-gamma** desktop package supports the app’s full model catalog. Its roughly 1.83 GB download includes the interface, inference engines, bundled AMD GPU libraries, two Python runtimes, the agent harness, and DFlash2/Loop data.
+
+The roughly 876 MB **polystrata-gamma-qwen4-mtp** companion contains the Qwen4 MTP draft layer. The current installer requires this companion even when another model is selected. Base model weights are downloaded separately through the model manager.
 
 ## Choose a model
 
@@ -39,4 +45,4 @@ On a main GPU bound to the **Slate-XTX 7900** driver, the driver manages discret
 
 The [desktop app](app/), [PolyStrata inference engine](upstream/polystrata/engine/), and [Linux packaging sources](packaging/linux/) are available here. The [Gemini Neon GGUF LoRA patch](packaging/ubuntu/patches/gemini-neon-gguf-lora.patch) is already integrated into the source tree.
 
-Polystrata-Gamma builds on [Strata](https://github.com/Niko1221/Strata) and [PolyStrata](https://github.com/simplexai-labs/PolyStrata). See the [license](LICENSE), [third-party notices](notices/), and [packaging guide](packaging/linux/) for credits and component revisions.
+Polystrata-gamma builds on [Strata](https://github.com/Niko1221/Strata) and [PolyStrata](https://github.com/simplexai-labs/PolyStrata). See the [license](LICENSE), [third-party notices](notices/), and [packaging guide](packaging/linux/) for credits and component revisions.

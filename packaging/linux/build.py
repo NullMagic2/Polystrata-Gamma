@@ -166,7 +166,8 @@ Description: Qwen4-35B-A3B MTP draft data for PolyStrata Gamma
 """)
         sums = []
         for root, name, arch in ((app, "polystrata", "amd64"), (data, MTP, "all")):
-            file = output / f"{name}_{FILE_VERSION}_{arch}.deb"
+            download_name = "polystrata-gamma" if name == "polystrata" else "polystrata-gamma-qwen4-mtp"
+            file = output / f"{download_name}_{FILE_VERSION}_{arch}.deb"
             pack(root, file)
             sums.append(f"{digest(file)}  {file.name}\n")
         (output / "SHA256SUMS").write_text("".join(sums))
