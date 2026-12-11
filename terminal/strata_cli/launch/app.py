@@ -676,7 +676,7 @@ def run_monitor(info: dict, *, keep_default: bool = True, color: str = "auto") -
     local = next((u for u in info.get("urls", []) if "127.0.0.1" in u), None) or \
         (info.get("urls") or [None])[0] or f"http://127.0.0.1:{info.get('port', S.DEFAULT_PORT)}"    # (One address only: its own URL, #5917)
     endpoint = Endpoint(local, info.get("key"), 3.0, "")
-    app = LaunchMonitor(endpoint, None, info={**info, "daily_check": True}, color=color)     # (the quiet once-a-day check for a newer engine: this monitor only)
+    app = LaunchMonitor(endpoint, None, info=info, color=color)
     app.run()
     if app.stop_requested:
         from strata_control import runtime

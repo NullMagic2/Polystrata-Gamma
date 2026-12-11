@@ -243,7 +243,8 @@ export function withLoraConfig(config, adapterPath, scaleInput) {
 /** Select the adapter-aware binary for the actual loader and card. */
 export function routeLoraEngine(config, hardware, root = process.env.POLYSTRATA_QWEN4_DFLASH2_DIR) {
   const {adapter, scale} = loraConfigOf(config);
-  if (!adapter || scale <= 0 || !root || (config.backend && config.backend !== 'hip')) return config;
+  const poly = basename(config.exe ?? '') === 'strata-poly' && config.backend === 'hip';
+  if ((!poly && (!adapter || scale <= 0)) || !root || config.gpu_none || (config.backend && config.backend !== 'hip')) return config;
   const selected = Array.isArray(config.gpu) ? config.gpu : [config.gpu ?? 0];
   const cards = (hardware?.gpus ?? []).filter(card => card.usable !== false &&
     selected.map(Number).includes(Number(card.index)));
@@ -265,7 +266,7 @@ export function applyLoraLaunch(config, hardware, root = process.env.POLYSTRATA_
     user = setUserFlag(user, flag, null);
   }
   if (!adapter || scale <= 0) {
-    const out = { ...config, args };
+    const out = { ...routeLoraEngine(config, hardware, root), args };
     if (user.length) out.user_args = user;
     else delete out.user_args;
     return out;

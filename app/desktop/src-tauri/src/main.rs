@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-mod updater;
+mod desktop_bridge;
 mod desktoplog;
 mod identity;
 mod recovery;
@@ -628,9 +628,9 @@ fn start_host(app: &tauri::AppHandle) -> Result<u16, String> {
     // the host, which opens it in the default browser (#5072, #4721). Without it the mode was null and the click called window.open,
     // which the app window ignores. The Linux shell sets the same variable in supervisor.rs.
     cmd.env("STRATA_UI_MODE", "window");
-    // The signed app updater (Tauri) is reached by the host through a token-protected loopback bridge.
-    let bridge = updater::start(app, random_token(), port);
-    updater::apply_env(&mut cmd, app, bridge.as_ref());
+    // The host reaches native window controls through a token-protected loopback bridge.
+    let bridge = desktop_bridge::start(app, random_token(), port);
+    desktop_bridge::apply_env(&mut cmd, app, bridge.as_ref());
     *app.state::<ShutdownToken>().0.lock().unwrap() = Some(token);
 
     let node = node_binary(&res)?;
@@ -1043,7 +1043,6 @@ fn run_embedded() {
             shell::show_main(app);
         }))
         .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .manage(HostProcess(Mutex::new(None)))
         .manage(HostPort(Mutex::new(None)))
@@ -1421,11 +1420,10 @@ fn run_window_process() -> ! {
             }
         }))
         .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
-            // The signed app updater (Tauri) is reached by the host through a token-protected loopback bridge; tell the host where it is.
+            // The host reaches native window controls through a token-protected loopback bridge; tell the host where it is.
             let bridge_token = random_token();
-            if let Some(bridge) = updater::start(app.handle(), bridge_token, port) {
+            if let Some(bridge) = desktop_bridge::start(app.handle(), bridge_token, port) {
                 let body = serde_json::json!({ "bridge": { "url": bridge.url, "token": bridge.token } }).to_string();
                 if let Err(e) = http_request_body(
                     "POST",
@@ -1433,7 +1431,7 @@ fn run_window_process() -> ! {
                     &[("x-strata-shutdown", token.as_str()), ("content-type", "application/json")],
                     Some(&body),
                 ) {
-                    eprintln!("[strata] the app updater could not be registered with the host: {e}");
+                    eprintln!("[strata] the window controls could not be registered with the host: {e}");
                 }
             }
             open_window(app, port, &token)

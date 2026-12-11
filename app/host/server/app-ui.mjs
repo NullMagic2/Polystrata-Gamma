@@ -1,31 +1,8 @@
-/**
- * Which window the person is using, and what only the app window can do.
- *
- * The Linux app starts the host itself (the "shell" process, which has no window) and shows the page in a separate window
- * process. WebKitGTK can crash that process on some computers; the shell then keeps the host running and opens the same page
- * in the default browser ("browser mode"). A person can also choose browser mode (`--browser`, STRATA_UI=browser).
- *
- *   mode 'window'   the app window shows the page; the window process registers the app updater here (Tauri's signed updater).
- *   mode 'browser'  an ordinary browser tab shows the page. There is no window process, so the app cannot update itself, and
- *                   closing the tab does not stop the engine: the menu has "Quit PolyStrata" (POST /api/app/quit) and the command
- *                   line has `--quit`.
- *   mode null       not started by the app (the host run by hand, a test, a source checkout): nothing here applies.
- *
- * What needs the Tauri bridge and what happens without it (browser mode):
- *   folder picker        works: the host runs zenity / kdialog / the desktop portal itself (folder-dialog.mjs), else the page asks for the path
- *   open a file / folder works: the host runs xdg-open itself (chat-files.mjs, artifacts.mjs)
- *   window controls      none to offer: the browser has its own tab and window; the page never called the shell for them
- *   notifications        the page does not use the shell for them; the host sends the one desktop notification it needs (notify-send)
- *   app updater          NOT available: Tauri's updater lives in the window process. Settings says so in plain words and the
- *                        engine and component updates (PolyStrata Control) still work.
- */
+/** Native controls for the desktop window and its browser fallback. */
 import { execFile, spawn } from 'node:child_process';
 import { externalEnvironment } from './external-env.mjs';
-import { createAppUpdater } from './app-updater.mjs';
-import { APP_UPDATER_NOT_READY } from './update-messages.mjs';
+import { createWindowBridge } from './window-bridge.mjs';
 
-export const APP_UPDATE_UNAVAILABLE = 'app-update-unavailable';
-export const BROWSER_UPDATE_MESSAGE = "The PolyStrata app itself can't be updated in browser mode. Start PolyStrata from its icon, without --browser, to update it.";
 const BRIDGE_URL = /^http:\/\/127\.0\.0\.1:\d+$/;
 const MODES = new Set(['window', 'browser']);
 
@@ -61,37 +38,24 @@ export function sendNotification(message, { run = execFile, env = externalEnviro
   });
 }
 
-export function createAppUi({ env = process.env, shutdown = () => {}, open = openInBrowser, notify = sendNotification, createUpdater = createAppUpdater } = {}) {
+export function createAppUi({ env = process.env, shutdown = () => {}, open = openInBrowser, notify = sendNotification, createBridge = createWindowBridge } = {}) {
   let mode = MODES.has(env.STRATA_UI_MODE) ? env.STRATA_UI_MODE : null;
   let reason = mode === 'browser' ? (env.STRATA_UI_REASON || 'chosen') : null;
   let bridge = null;
-  const originalBridge = createUpdater({ env });   // the older way: the shell passed the bridge in the environment
-
-  /** The shell's updater as the rest of the host sees it, or null when no app started this host. */
-  const updater = mode === null && !originalBridge ? null : {
-    get unavailable() { return mode === 'browser' ? BROWSER_UPDATE_MESSAGE : null; },
-    async check() { return (await current()).check(); },
-    async install(options) { return (await current()).install(options); },
-  };
-  async function current() {
-    if (bridge) return bridge;
-    if (originalBridge) return originalBridge;
-    throw Object.assign(new Error(mode === 'browser' ? BROWSER_UPDATE_MESSAGE : APP_UPDATER_NOT_READY), { code: APP_UPDATE_UNAVAILABLE });
-  }
+  const originalBridge = createBridge({ env });   // the older way: the shell passed the bridge in the environment
 
   return {
-    updater,
     get mode() { return mode; },
     /** What the page reads to decide what to show. */
-    state: () => ({ mode, reason, canQuit: mode === 'browser', appUpdate: mode === 'browser' || mode === null ? 'unavailable' : 'available' }),
+    state: () => ({ mode, reason, canQuit: mode === 'browser', appUpdate: 'unavailable' }),
     async openHelper(sessionId, helperId, name) {
       const shell = mode === 'window' ? bridge ?? originalBridge : null;
       return shell?.openHelper ? shell.openHelper(sessionId, helperId, name) : { opened: false };
     },
-    /** The window process hands over its updater bridge (a loopback address and a token). */
+    /** The window process hands over its window-control bridge (a loopback address and a token). */
     setBridge({ url, token } = {}) {
       if (typeof url !== 'string' || !BRIDGE_URL.test(url) || typeof token !== 'string' || token.length < 16) throw new Error('That is not a bridge address.');
-      bridge = createUpdater({ env: { STRATA_SHELL_BRIDGE: url, STRATA_SHELL_TOKEN: token } });
+      bridge = createBridge({ env: { STRATA_SHELL_BRIDGE: url, STRATA_SHELL_TOKEN: token } });
       return true;
     },
     /** Open the page in the default browser without changing the mode (a second start while PolyStrata runs). */

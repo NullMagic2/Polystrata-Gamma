@@ -5407,7 +5407,7 @@ def amd_gpus(sysfs="/sys"):
             gtt = int((dev / "mem_info_gtt_total").read_text()) / 2 ** 30
         except (OSError, ValueError):
             gtt = 0.0
-        g = {"index": len(found), "name": name, "vram_gb": vram, "arch": arch, "driver": "amdgpu", "vendor": "amd"}
+        g = {"index": len(found), "name": name, "vram_gb": vram, "arch": arch, "driver": "amdgpu", "vendor": "amd", "reservation_driver": (dev / "driver").resolve().name if (dev / "driver").is_symlink() else None}
         try:
             g["pci_id"] = int((dev / "device").read_text().strip(), 16)
         except (OSError, ValueError):

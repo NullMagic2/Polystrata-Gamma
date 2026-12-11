@@ -7,11 +7,11 @@ import { SettingsModels } from '../components/SettingsModels';
 import { SettingsTools } from '../components/SettingsTools';
 import { SettingsStorage } from '../components/SettingsStorage';
 import { PrivacyNotes } from '../components/PrivacyNotes';
-import { AboutVersions, SettingsUpdates } from '../components/SettingsUpdates';
+import { AboutVersions } from '../components/AboutVersions';
 import { NativeOperations } from '../components/NativeOperations';
 import { FontChoice } from '../components/FontChoice';
 import { ElectricityPrice } from '../components/ElectricityPrice';
-import { ApprovalNotifySetting, AutoChatTitleSetting, AutoLoadModelSetting, AutoStartSetting, AutoUpdateCheckSetting, DoneSoundSetting, HideFailedToolsSetting, NumberQuotesSetting, PortSetting, TraySetting, useShellState } from '../components/ShellSettings';
+import { ApprovalNotifySetting, AutoChatTitleSetting, AutoLoadModelSetting, AutoStartSetting, DoneSoundSetting, HideFailedToolsSetting, NumberQuotesSetting, PortSetting, TraySetting, useShellState } from '../components/ShellSettings';
 import { ModelPortSetting } from '../components/ModelPortSetting';
 import { PromptCacheSpreadSetting } from '../components/PromptCacheSpreadSetting';
 import { CompactionSetting } from '../components/CompactionSetting';
@@ -23,7 +23,7 @@ import { LANGUAGES } from '../lib/i18n';
 import { setLanguage, setWhileBusy } from '../lib/store';
 import { UserRulesSetting } from '../components/UserRules';
 import { CONTENT_FONT_RANGE, setContentFontSize, setDensity, setReplyWidth, setFocus, setMotion, setShortcuts, setTheme, setTransparency, setUiScale, UI_SCALES, useStore, setSettingsSection } from '../lib/store';
-const PANELS = [{ name: 'Appearance', icon: 'sun', sections: ['General', 'Reading & focus'] }, { name: 'Models', icon: 'models', sections: [] }, { name: 'Context and memory', icon: 'memory', sections: ['Chat context', 'System RAM'] }, { name: 'Tools', icon: 'tool', sections: [] }, { name: 'Storage', icon: 'disk', sections: ['Storage'] }, { name: 'About', icon: 'info', sections: ['About', 'Update', 'Privacy'] }] as const;
+const PANELS = [{ name: 'Appearance', icon: 'sun', sections: ['General', 'Reading & focus'] }, { name: 'Models', icon: 'models', sections: [] }, { name: 'Context and memory', icon: 'memory', sections: ['Chat context', 'System RAM'] }, { name: 'Tools', icon: 'tool', sections: [] }, { name: 'Storage', icon: 'disk', sections: ['Storage'] }, { name: 'About', icon: 'info', sections: ['About', 'Privacy'] }] as const;
 const panelId = (name: typeof PANELS[number]['name']) => name.replaceAll(' ', '-');
 export function SettingsScreen() {
     const prefs = useStore(s => s);
@@ -47,7 +47,6 @@ export function SettingsScreen() {
         { section: 'General', label: 'Auto-run PolyStrata at startup', hint: 'Starts PolyStrata automatically when you sign in to your computer.', aliases: 'startup login boot launch automatically', control: <AutoStartSetting shell={shell} save={saveShell} /> },
         { section: 'General', label: 'Auto-load last used model', hint: 'Loads the model you used last automatically when PolyStrata starts, if it is ready on disk.', aliases: 'startup model load automatic last used', control: <AutoLoadModelSetting /> },
         { section: 'General', label: 'Auto-generate short chat titles', hint: 'Uses the active model to name a new conversation with a short title after the first reply.', aliases: 'title chat name summary automatic generate', control: <AutoChatTitleSetting /> },
-        { section: 'Update', label: 'Check for updates automatically', hint: 'Quietly checks once per day on startup whether a newer PolyStrata release is available, without downloading anything.', aliases: 'auto update check release background version', control: <AutoUpdateCheckSetting /> },
         ...(shell?.desktop ? [{ section: 'General', label: 'App port', hint: 'The port PolyStrata’s window and local address use. Leave it empty to let PolyStrata choose (47831 when it is free). Applies the next time PolyStrata starts.', aliases: 'network address 47831 localhost api', control: <PortSetting shell={shell} save={saveShell} /> }] : []),
         { section: 'General', label: 'Model server port', hint: 'The starting port local model servers use (default 18500). Leave empty for automatic; PolyStrata avoids probing port 8080 so it does not conflict with other local apps such as Spring Boot. Applies the next time a model loads.', aliases: '8080 18500 spring boot port conflict engine model server localhost api', advanced: true, control: <ModelPortSetting /> },
         { section: 'General', label: 'Number quotes', hint: 'When one message quotes several passages, each gets a number and says who wrote it, so the assistant can tell them apart. Start a line with [1] or [2] to answer one of them.', aliases: 'quote quoting numbered reference passages', advanced: true, control: <NumberQuotesSetting /> },
@@ -110,10 +109,9 @@ export function SettingsScreen() {
             {tr(section === 'Privacy' ? <PrivacyNotes /> : <div className="st-card st-card--flush">
               {tr(section === 'About' ? <div className="settings-about-brand"><Brand variant="lockup" height={28}/><AboutVersions/></div> : null)}
               {tr(section === 'Storage' ? <SettingsStorage /> : null)}
-              {tr(section === 'Update' ? <SettingsUpdates /> : null)}
               {tr(fields.filter(f => f.section === section && !f.advanced).map(f => <Field key={f.label} label={tr(f.label)} hint={tr(f.hint)}>{tr(f.control)}</Field>))}
             </div>)}
-            {tr(section === 'Update' ? <details className="disclosure settings-engine-disclosure" style={{ marginTop: 12 }}><summary>{tr("Installed engines")} · {tr("Diagnostics")}</summary><div className="settings-engine-disclosure__body"><NativeOperations /></div></details> : null)}
+            {tr(section === 'About' ? <details className="disclosure settings-engine-disclosure" style={{ marginTop: 12 }}><summary>{tr("Installed engines")} · {tr("Diagnostics")}</summary><div className="settings-engine-disclosure__body"><NativeOperations /></div></details> : null)}
             {tr(fields.some(f => f.section === section && f.advanced) ? <details className="disclosure" style={{ marginTop: 12 }}><summary>{tr("Advanced")}</summary><div className="st-card st-card--flush">{tr(fields.filter(f => f.section === section && f.advanced).map(f => <Field key={f.label} label={tr(f.label)} hint={tr(f.hint)}>{tr(f.control)}</Field>))}</div></details> : null)}
           </section>))}
         </div> : null)}

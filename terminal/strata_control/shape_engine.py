@@ -568,6 +568,13 @@ def ensure(shape: str, source: str, *, components: Path | None = None, hardware:
     components = Path(components) if components else ec.components_dir()
     hw = hardware or updater.detect_hardware()
     have = newest_version(shape, components)
+    if have:
+        try:
+            installed = find(shape, components, backend=hw.get("backend"), full=False, title=title)
+        except (ShapeEngineMissing, ec.EngineIntegrityError):
+            pass
+        else:
+            return installed.exe
     name = shown(shape, title)
     if not have:
         emit(WORDS["fetching"].format(model=name))

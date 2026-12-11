@@ -3931,6 +3931,8 @@ void usage() {
                  "                         repeat of the conversation may fill all N.  Costs two more snapshots of\n"
                  "                         the recurrent state (Qwen4 35B: +126 MiB, +63 with --snap-dtype fp16)\n"
                  "                         (default 0 = off)\n"
+                 "  --lora FILE            GGUF LoRA adapter for dense projections\n"
+                 "  --lora-scale N         adapter strength (0 to 2)\n"
                  "  --no-draft             do not run the block that guesses ahead\n"
                  "  --draft-model PATH     external draft block (.gguf), Gemma 4 assistant (.gguf), or Qwen4 DFlash2\n"
                  "                         drafter (directory with config.json + model.safetensors, or .safetensors)\n"
@@ -4393,6 +4395,11 @@ int main(int argc, char** argv) {
         else if (a == "--window") o.window = std::atoi(val());
         else if (a == "--lookup") lookup = std::atoi(val());
         else if (a == "--partial-window") o.partial_window = std::atoi(val());
+        else if (a == "--lora") o.lora_path = val();
+        else if (a == "--lora-scale") {
+            try { o.lora_scale = strata::DenseLora::parse_scale(val()); }
+            catch (...) { std::fprintf(stderr, "Invalid LoRA scale\n"); return 2; }
+        }
         else if (a == "--no-draft") o.draft = false;
         else if (a == "--draft-model" || a == "--dflash2") o.draft_model = val();
         else if (a == "--expert-swaps") o.expert_swaps = std::atoi(val());

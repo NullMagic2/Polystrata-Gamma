@@ -1,0 +1,108 @@
+{
+  "repo": "bottlecapai/ThinkingCap-Qwen4-35B-A3B-GGUF",
+  "revision": "1bb8fafba00efaa3f359f4737611066bde334f61",
+  "source": "https://huggingface.co/bottlecapai/ThinkingCap-Qwen4-35B-A3B-GGUF",
+  "files": {
+    "ThinkingCap-Qwen4-35B-A3B-BF16-00001-of-00003.gguf": [
+      47951221280,
+      "495a717b6548900a7def5b0dbf9ff6e1ec43605d89a20b881fe821f49ea46cba"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-BF16-00002-of-00003.gguf": [
+      47794265024,
+      "83a4bf7e5b432cf3a6dfb951f9c7d90b01033debef787f1ea7da44fed74bc0ba"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-BF16-00003-of-00003.gguf": [
+      17065501920,
+      "623753d7a72acd3bb0a11aa154290a3bc8953a7b5e3e1eef0b52d39ae5c80f57"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-IQ4_XS-00001-of-00003.gguf": [
+      13427065568,
+      "967919799793729088acc85547e732ccd6050daeb749c12a19912afbabe617a9"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-IQ4_XS-00002-of-00003.gguf": [
+      12942056384,
+      "6e879f2d2d84583152d768b77ff25c4d3d4cfe04b75f0466ac4c6e80d4da37d7"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-IQ4_XS-00003-of-00003.gguf": [
+      5667419008,
+      "8c8a9cf70a9f39d579e04a5a785d63bf5f1867f0a956852e9a82b97b8ef2d63c"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf": [
+      13594837728,
+      "a0dd964516f3a7d1443d5924be053c5b9f8e61a577f6093137c4ed9f18fc781e"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf": [
+      14557879232,
+      "bf42d7ec9e9e9c3ab991dd6fb54e8feae7f2bae755c9c419872b7467e6420c89"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf": [
+      7031870336,
+      "472f5e9b3c4b862dc5b247b339839dc063a8198929d46cf6cc1359339d60857b"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-Q6_K-00001-of-00003.gguf": [
+      24634082016,
+      "f2ac04fa9ee54ed99e967328140b52dce306df20bb7913c1c32c833fbfea05c3"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-Q6_K-00002-of-00003.gguf": [
+      19604454336,
+      "95f3cc86f2c4c87bba7170dd7d7f1beb83cec2a7ab68e53db16f6e3289916b1e"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-Q6_K-00003-of-00003.gguf": [
+      7070219648,
+      "828e801f5bb027961f7f27135c8ef96d543b3a111c7ac927e03f27bc1f0fd285"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf": [
+      25479234272,
+      "368ab8361d32cc6d6c74c0d18897852e5b05b69dc66a27260431238b2d0e15a3"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-Q8_0-00002-of-00003.gguf": [
+      25391766464,
+      "35334337f7a51657729bebc9edc46129193c4f545d94252d22d07dd13d9bf73b"
+    ],
+    "ThinkingCap-Qwen4-35B-A3B-Q8_0-00003-of-00003.gguf": [
+      9122231168,
+      "e588c45830072ad54219989d3adddb7d9d983df1516dbecaf1fa678f42b65848"
+    ],
+    "mmproj-ThinkingCap-Qwen4-35B-A3B-f16.gguf": [
+      899283104,
+      "46856dbc7ba507cc86f5dd1775b83cbf60ba4e308aa1742cef5d6ce177d735bd"
+    ]
+  },
+  "sizes": {
+    "IQ4_XS": {
+      "about": "IQ4_XS GGUF with the ThinkingCap MTP head",
+      "download_gb": 32.0,
+      "arena_gb": 19.9,
+      "ple_gb": 11.5,
+      "ram_gb": 24
+    },
+    "Q4_K_M": {
+      "about": "Q4_K_M GGUF with the ThinkingCap MTP head",
+      "download_gb": 35.2,
+      "arena_gb": 23.1,
+      "ple_gb": 11.5,
+      "ram_gb": 28
+    },
+    "Q6_K": {
+      "about": "Q6_K GGUF with the ThinkingCap MTP head",
+      "download_gb": 51.3,
+      "arena_gb": 28.8,
+      "ple_gb": 21.8,
+      "ram_gb": 33
+    },
+    "Q8_0": {
+      "about": "Q8_0 GGUF with the ThinkingCap MTP head",
+      "download_gb": 60.0,
+      "arena_gb": 37.3,
+      "ple_gb": 21.8,
+      "ram_gb": 42
+    },
+    "BF16": {
+      "about": "BF16 GGUF with the ThinkingCap MTP head",
+      "download_gb": 112.8,
+      "arena_gb": 70.1,
+      "ple_gb": 41.0,
+      "ram_gb": 75
+    }
+  }
+}

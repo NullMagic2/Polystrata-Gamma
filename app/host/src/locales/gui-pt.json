@@ -4,5 +4,8 @@
  "gf03": "Feche outros programas e tente novamente, ou escolha “Deixar espaço para o meu trabalho”. No modo especialista, você também pode ativar a opção de pouca RAM, para que parte do modelo seja lida do SSD.",
  "gf04": "Entregue em",
  "gf05": "Pasta de trabalho",
- "gf06": "{0} arquivos"
+ "gf06": "{0} arquivos",
+ "gamma_slate_memory": "O driver Slate-XTX 7900 gerencia as reservas de memória.",
+ "gamma_find_engine": "Buscar um motor",
+ "gamma_choose_engine": "Escolha um motor para este computador."
 }

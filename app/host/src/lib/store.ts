@@ -118,9 +118,6 @@ export interface AppState {
   numberQuotes: boolean;
   /** #7184: tool calls that failed are not drawn in the conversation (Settings > General > Hide failed steps). Starts at features.ts HIDE_FAILED_TOOLS_BY_DEFAULT. */
   hideFailedTools: boolean;
-  /** Opt-in: quietly check once per day on startup for a newer PolyStrata release. */
-  autoUpdateCheck: boolean;
-  lastAutoUpdateCheckAt: number;
   /** Opt-in: replace the provisional first-message chat title with a short LLM-generated title. */
   autoChatTitle: boolean;
   /** What Enter does while an answer is being written: wait, send after, or interrupt (#4783). */
@@ -213,8 +210,6 @@ export interface Prefs {
   numberQuotes: boolean;
   /** #7184: only stored once the person has chosen; until then the default (features.ts) applies, so changing that default reaches everyone who never touched it. */
   hideFailedTools?: boolean;
-  autoUpdateCheck?: boolean;
-  lastAutoUpdateCheckAt?: number;
   autoChatTitle?: boolean;
   /** What Enter does while an answer is being written: wait, send after, or interrupt (#4783). */
   whileBusy: WhileBusy;
@@ -271,8 +266,6 @@ const PREFS_DEFAULTS: Prefs = {
   doneSound: false,
   approvalNotify: false,
   numberQuotes: false,
-  autoUpdateCheck: false,
-  lastAutoUpdateCheckAt: 0,
   autoChatTitle: false,
   whileBusy: 'wait',
   chatDefaults: CHAT_DEFAULTS,
@@ -344,8 +337,6 @@ function loadPrefs(): Prefs {
         approvalNotify: parsed.approvalNotify === true,
         numberQuotes: parsed.numberQuotes === true,
         hideFailedTools: typeof parsed.hideFailedTools === 'boolean' ? parsed.hideFailedTools : undefined,
-        autoUpdateCheck: parsed.autoUpdateCheck === true,
-        lastAutoUpdateCheckAt: Number.isFinite(Number(parsed.lastAutoUpdateCheckAt)) ? Number(parsed.lastAutoUpdateCheckAt) : 0,
         autoChatTitle: parsed.autoChatTitle === true,
         whileBusy: validWhileBusy(parsed.whileBusy) ? parsed.whileBusy : 'wait',
         replyWidth: validReplyWidth(parsed.replyWidth),
@@ -393,8 +384,6 @@ let state: AppState = {
   approvalNotify: prefs.approvalNotify,
   numberQuotes: prefs.numberQuotes,
   hideFailedTools: prefs.hideFailedTools ?? HIDE_FAILED_TOOLS_BY_DEFAULT,
-  autoUpdateCheck: prefs.autoUpdateCheck === true,
-  lastAutoUpdateCheckAt: prefs.lastAutoUpdateCheckAt ?? 0,
   autoChatTitle: prefs.autoChatTitle === true,
   whileBusy: prefs.whileBusy,
   parked: {},
@@ -647,8 +636,6 @@ function savePrefs() {
     approvalNotify: state.approvalNotify,
     numberQuotes: state.numberQuotes,
     hideFailedTools: hideFailedToolsChosen ? state.hideFailedTools : undefined,
-    autoUpdateCheck: state.autoUpdateCheck,
-    lastAutoUpdateCheckAt: state.lastAutoUpdateCheckAt,
     autoChatTitle: state.autoChatTitle,
     whileBusy: state.whileBusy,
     chatDefaults: state.chatDefaults,
@@ -913,15 +900,9 @@ export function setHideFailedTools(hideFailedTools: boolean) {
   savePrefs();
 }
 
-export function setAutoUpdateCheck(autoUpdateCheck: boolean) {
-  set({ autoUpdateCheck: autoUpdateCheck === true });
-  savePrefs();
-}
 
-export function markAutoUpdateChecked(at = Date.now()) {
-  set({ lastAutoUpdateCheckAt: at });
-  savePrefs();
-}
+
+
 
 export function setAutoChatTitle(autoChatTitle: boolean) {
   set({ autoChatTitle: autoChatTitle === true });

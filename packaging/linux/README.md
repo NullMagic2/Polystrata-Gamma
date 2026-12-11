@@ -12,6 +12,6 @@ python3 packaging/linux/build.py polystrata_0.2.28+poly.12-11_amd64.deb dist
 
 The engine deltas are relative to the exact executable hashes in the seed package's BUILD.json. The executables were relinked with their existing CMake build objects, the Ubuntu 24.04 libm and an origin-relative runtime library path. The embedded help format string was also corrected to match the source. The build checks the input and output SHA-256 hashes before packaging.
 
-The additional `strata-poly.zst` contains the compressed gfx1100 executable for PolyStrata GGUF models. To rebuild it, apply `packaging/linux/poly-lora.patch` to simplexai-labs/PolyStrata at `461eeedf3863208539302fe731624cfc2dbfd16e`, copy Gamma’s `engine/include/strata/artifact/dense_lora.hpp` into the same path, and build the `strata-poly` target with HIP enabled. Use the same relinking procedure with `CMakeFiles/strata-poly.dir/link.txt`.
+The additional `strata-poly.zst` contains the compressed RDNA3 executable for PolyStrata GGUF models. Build the `strata-poly` target from `upstream/polystrata/engine` with HIP enabled for gfx1100, gfx1101, gfx1102 and gfx1151. The in-memory LoRA changes are included. Use `relink-engine.py --target strata-poly` for the Ubuntu 24.04 libm baseline.
 
 The GitHub workflow installs the packages in Ubuntu 24.04, Ubuntu 26.04, Linux Mint 22.3 and Debian 13 environments. It runs the desktop host self-test, starts all three native engine binaries, and verifies the MTP data against the upstream-derived manifest.

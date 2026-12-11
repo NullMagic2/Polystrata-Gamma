@@ -373,6 +373,7 @@ from serve import ready as ready_file  # noqa: E402
 from serve import owner_guard  # noqa: E402
 from serve import launch_identity  # noqa: E402
 from serve import global_sampling
+from serve import slate_memory
 from serve import logit_bias as bias_api  # noqa: E402
 from serve import lifeline  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, validated_json, extract_json  # noqa: E402
@@ -891,6 +892,8 @@ class StrataEngine:
         # retry_args: the arguments to start again with, once, when this start ends before the engine is ready (an Auto start that picked DFlash2: mtp_retry_args)
         # retry_vram_args: the same start with no drafter (nodraft_retry_args), used instead when the engine ended because a card ran out of memory: swapping DFlash2 for
         # the MTP takes MORE memory from a card that is already short, so that direction is never taken then
+        if env and env.get("POLYSTRATA_DRIVER_RESERVE") == "1":
+            args = slate_memory.launch_args(exe, args)
         self.spawn = (exe, list(args), cwd, log, env, False, cpus)   # to start it again after it died (issue #27)
         # the all-cards split engine (sFNX, strata-split-N[-arch]): its GEN parser accepts fewer keys than Strata's engine (tests/split/test_split_gen_keys.py pins them)
         self.split_engine = os.path.basename(str(exe)).startswith("strata-split")
@@ -4466,6 +4469,11 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
         auto = hip_auto_devices(cfg, env)
         if auto:
             env["HIP_VISIBLE_DEVICES"] = ",".join(str(i) for i in auto)
+    env.pop("POLYSTRATA_DRIVER_RESERVE", None)
+    if slate_memory.main_uses_slate(cfg, env):
+        env["POLYSTRATA_DRIVER_RESERVE"] = "1"
+        env["STRATA_RAM_KEEP_GIB"] = "0"
+        env["STRATA_RESIDENT_HEADROOM_GIB"] = "0"
     return env
 
 

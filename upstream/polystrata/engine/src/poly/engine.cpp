@@ -3959,7 +3959,10 @@ Dev Engine::upload_as(const TensorInfo* t, const std::string& name, int64_t n_in
             if (p) drop_pages(p, n);
         }
     } drop{dense_ ? (const uint8_t*) home(*t).data(*t) : nullptr, bytes};
-    if (want == kGuessMat && !fix && type_block_values(guess_type_) > 0 &&
+    const bool adapt = lora_ && lora_->has(t->name) && gg_->find(t->name) == t;
+    if (adapt && (t->shape.size() != 2 || t->type == 40))
+        throw std::runtime_error("Unsupported LoRA base tensor: " + t->name);
+    if (!adapt && want == kGuessMat && !fix && type_block_values(guess_type_) > 0 &&
         n_in % type_block_values(guess_type_) == 0 && (t->type == kTypeF32 || type_converts(t->type))) {
         const size_t row = strata::quant::row_bytes((int) guess_type_, n_in), out = row * (size_t) n_out;
         if (out > 0 && out < bytes) {
@@ -3999,7 +4002,7 @@ Dev Engine::upload_as(const TensorInfo* t, const std::string& name, int64_t n_in
         }
     }
     if (want == kGuessMat) want = kAnyMat;
-    const bool as_is = !fix && ((t->type == kTypeF32 && want != kExactBF16) ||
+    const bool as_is = !adapt && !fix && ((t->type == kTypeF32 && want != kExactBF16) ||
                                 (want != kF32 && t->type == kTypeBF16) ||
                                 (want == kAnyMat && kernels::native_mmvq_supported((int) t->type)));
     const uint32_t type = as_is ? t->type : want == kF32 ? kTypeF32 : kTypeBF16;
@@ -4039,6 +4042,7 @@ Dev Engine::upload_as(const TensorInfo* t, const std::string& name, int64_t n_in
 #if defined(STRATA_GPU_METAL)
     if (opt_.metal_balanced) drop_file_pages(home(*t).data(*t), bytes);
 #endif
+    if (adapt) lora_->add(t->name, f.data(), n_in, n_out);
     if (fix)
         for (float& v : f) v = fix(v);
     if (type == kTypeF32) {
@@ -6297,6 +6301,10 @@ void Engine::load(const Options& o) {
         std::fprintf(stderr, "strata-poly: STRATA_POLY_STREAM_STAGE: %s\n",
                      stream_stage_ ? "streaming CPU stores for expert staging" : "unsupported CPU build; stock copies");
     gg_ = std::make_unique<Shards>(opt_.model, opt_.shards, !opt_.ple_gguf.empty());
+    if (!opt_.lora_path.empty() && opt_.lora_scale > 0) {
+        if (split_) throw std::runtime_error("LoRA requires single-card mode");
+        lora_ = std::make_unique<DenseLora>(opt_.lora_path, opt_.lora_scale, gg_->get("general.architecture"));
+    }
     const auto is_external_draft = [](const std::string& p) {
         auto ends_ci = [&](const char* suf) {
             const size_t sl = std::strlen(suf);
@@ -6700,6 +6708,10 @@ void Engine::load(const Options& o) {
 #endif
     prepare_lm_head();
 
+    if (lora_) {
+        lora_->check_applied();
+        lora_.reset();
+    }
     // A guess needs the recurrent layers' state as it was before it.  Where that is a copy in VRAM for every
     // guess of a window, a window is four tokens: the copies come out of what the experts would have.  A model
     // without such layers pays nothing for a longer one, and one whose layers leave the state after a few of a

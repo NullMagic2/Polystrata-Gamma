@@ -14,7 +14,7 @@ import { navigate } from '../lib/router';
 
 /** What the host says about this PC's engine (GET /api/engine/first-run). */
 export interface FirstRunInfo {
-    status: 'offer' | 'none' | 'offline' | 'error' | 'installed' | 'wrong-make' | 'unavailable';
+    status: 'initial' | 'offer' | 'none' | 'offline' | 'error' | 'installed' | 'wrong-make' | 'unavailable';
     gpus: { name: string; vramGb: number | null }[];
     driver?: string | null;
     offer?: { version: string; bytes: number; variant: string; backend: string | null };
@@ -85,7 +85,7 @@ function gpuLine(info: FirstRunInfo) {
  * Nothing is downloaded before a button is pressed.
  */
 export function EngineFirstRun({ onDone }: { onDone: () => void }) {
-    const [info, setInfo] = useState<FirstRunInfo | null>(null);
+    const [info, setInfo] = useState<FirstRunInfo | null>({status: 'initial', gpus: []});
     const [job, setJob] = useState<NativeJob | null>(null);
     const [busy, setBusy] = useState(false), [problem, setProblem] = useState('');
     const [finished, setFinished] = useState(false);
@@ -97,7 +97,7 @@ export function EngineFirstRun({ onDone }: { onDone: () => void }) {
         setProblem('');
         api.get<FirstRunInfo>('/api/engine/first-run').then(setInfo, e => setInfo({ status: 'error', gpus: [], message: e instanceof Error ? e.message : String(e) }));
     }, []);
-    useEffect(() => { look(); }, [look]);
+
 
     // follow the download / install job
     useEffect(() => {
@@ -191,7 +191,11 @@ export function EngineFirstRun({ onDone }: { onDone: () => void }) {
             : <p>{tr("PolyStrata did not recognise a supported graphics card.")}</p>;
         let main, actions;
         const withoutEngine = <button type="button" className="onboard-continue-anyway" onClick={onDone}>{tr("Continue without an engine")}</button>;
-        if (info.status === 'offer' && info.offer) {
+        if (info.status === 'initial') {
+            main = <p>{tr("Choose an engine for this computer.")}</p>;
+            actions = <><button type="button" className="onboard-primary" onClick={look}>{tr("Find an engine")}</button>{withoutEngine}</>;
+        }
+        else if (info.status === 'offer' && info.offer) {
             main = <>{found}<p>{tr("To run models on it, PolyStrata needs one download:")}<br/><strong>{tr("The engine for this card")}: {mb(info.offer.bytes + (info.control?.bytes ?? 0))} MB{info.control ? tr(WITH_CONTROL) : null}</strong></p>
                 {info.freeBytes !== undefined && info.freeBytes < info.offer.bytes * 2.5 ? <p className="small inline-error">{tr("The engine needs about {0} GB of free space on this drive and only {1} GB is free. Free some space, then continue.", [Math.ceil(info.offer.bytes * 2.5 / 1e9), (info.freeBytes / 1e9).toFixed(1)])}</p> : null}
                 <p className="small muted">{tr("It comes from PolyStrata’s own update server and is checked before it is used. Your models and chats are never touched by it.")}</p></>;

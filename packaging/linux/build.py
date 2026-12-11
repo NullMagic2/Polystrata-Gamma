@@ -9,10 +9,14 @@ import shutil
 import subprocess
 import tempfile
 
+from sampling.platform_policy import apply as integrate_platform
 from sampling.integrate import integrate
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.12-16"
+VERSION = "0.2.28+poly.14~rc.1-17"
+POLY_COMMIT = "0903bdb96a62a24317eb1bc441ce70f952f44546"
+DESKTOP_SHA = "a021ae4b0d89a2fa677e1ffdea8eb56f4152ce4d8255186dfaae9b1a46370bc7"
+POLY_TAG = "v0.2.20-poly.14-rc.1"
 SEED = "560f0a72c65311e280c11359215faa073180accbc8a2727fc35b168af433811f"
 HERE = Path(__file__).resolve().parent
 ENGINES = {
@@ -52,17 +56,47 @@ def build(seed, output, ui_dist):
         app, data = Path(stage) / "app", Path(stage) / "data"
         subprocess.run(["dpkg-deb", "-R", seed, app], check=True)
         repo = HERE.parents[1]
+        lib = app / LIB
+        upstream = repo / "upstream/polystrata"
+        ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".git")
+        for name in ("engine", "docs"):
+            shutil.rmtree(lib / name)
+            shutil.copytree(upstream / name, lib / name, ignore=ignore)
+        terminal = lib / "terminal"
+        for item in (upstream / "terminal").iterdir():
+            if item.is_dir():
+                target = terminal / item.name
+                if target.is_dir():
+                    shutil.rmtree(target)
+                shutil.copytree(item, target, ignore=ignore)
+            elif item.is_file():
+                shutil.copy2(item, terminal / item.name)
+        for root in (lib, terminal):
+            (root / "COMMIT").write_text(POLY_COMMIT + "\n")
+        bundle_file = terminal / "BUNDLE.json"
+        bundle = json.loads(bundle_file.read_text())
+        save_json(bundle_file, {**bundle, "source_commit": POLY_COMMIT})
+        shutil.copy2(repo / "terminal/serve/frontend.py", lib / "control/serve/frontend.py")
+        desktop = lib / "polystrata-desktop"
+        shell = desktop.with_suffix(".new")
+        subprocess.run(["zstd", "-qd", f"--patch-from={desktop}", HERE / "desktop.zst", "-o", shell], check=True)
+        if digest(shell) != DESKTOP_SHA:
+            raise ValueError("Desktop shell checksum mismatch")
+        shell.chmod(0o755)
+        shell.replace(desktop)
         host = app / LIB / "host"
         if not (ui_dist / "index.html").is_file():
             raise ValueError("Build the desktop frontend before assembling the packages")
         shutil.rmtree(host / "dist")
         shutil.copytree(ui_dist, host / "dist")
         shutil.copy2(repo / "packaging/ubuntu/polystrata_bridge.py", app / LIB / "integrations/polystrata_bridge.py")
-        for name in ("lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "index.mjs", "inference.mjs", "agent/llm-shape.mjs"):
+        for name in ("lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "index.mjs", "inference.mjs", "agent/llm-shape.mjs", "engine-step.mjs", "updates.mjs", "app-ui.mjs", "window-bridge.mjs", "polystrata-bridge.mjs"):
             shutil.copy2(repo / "app/host/server" / name, host / "server" / name)
+        (host / "server/app-updater.mjs").unlink(missing_ok=True)
         for runtime in ("control", "terminal"):
             integrate(app / LIB / runtime / "serve")
             integrate_lifecycle(app / LIB / runtime)
+            integrate_platform(app / LIB / runtime)
         info_path = app / ENGINE_DIR / "BUILD.json"
         info = json.loads(info_path.read_text())
         for name, expected in ENGINES.items():
@@ -79,13 +113,22 @@ def build(seed, output, ui_dist):
             info[name + "_sha256"] = expected
         poly = info_path.parent / "strata-poly"
         subprocess.run(["zstd", "-qd", HERE / "strata-poly.zst", "-o", poly], check=True)
-        if digest(poly) != "8d97e7416d560cde46f88afedef1bb3b1ecccd02d7dc2337a181f41aa9955a5f":
+        if digest(poly) != "e8e1f92bf2184da94d489e8558f4386a161d129b3c8565ef9d853d77b188aadc":
             raise ValueError("Rebuilt engine checksum failed: strata-poly")
         poly.chmod(0o755)
         info["strata-poly_sha256"] = digest(poly)
+        info["strata-poly_source_commit"] = POLY_COMMIT
         save_json(info_path, info)
+        poly_home = terminal / "engine-poly"
+        shutil.copy2(poly, poly_home / "strata-poly")
+        source_hash = subprocess.check_output([terminal / "python/bin/python3", "-B", "-c",
+            "import setup; print(setup.source_hash(setup.ENGINE_SOURCES))"], cwd=terminal, text=True).strip()
+        stamp_file = poly_home / "BUILD.json"
+        stamp = json.loads(stamp_file.read_text())
+        save_json(stamp_file, {**stamp, "src": source_hash, "archs": ["gfx1100", "gfx1101", "gfx1102", "gfx1151"], "commit": POLY_COMMIT})
+
         provenance = json.loads((app / LIB / "PROVENANCE.json").read_text())
-        provenance.update(version=VERSION, dflash2=info, seed_package_sha256=SEED)
+        provenance.update(version=VERSION, tag=POLY_TAG, commit=POLY_COMMIT, engine_sha256=digest(poly), dflash2=info, seed_package_sha256=SEED)
         for path in (app / LIB / "PROVENANCE.json", app / DOC / "provenance.json"):
             save_json(path, provenance)
         (app / LIB / "PACKAGE_VERSION").write_text(VERSION + "\n")

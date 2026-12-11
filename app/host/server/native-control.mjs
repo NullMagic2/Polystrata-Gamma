@@ -32,7 +32,7 @@ import { componentsDirectory, installerEnvironment, controlEnvironment, sourceSe
 import { createEngineStep } from './engine-step.mjs';
 import { dataFolderFromPick, isDriveRoot, makeFolder, rememberDataFolder, syncDataFolder, terminalSettingsFile } from './model-folder.mjs';
 import { createAutoTune, withTuneConfig } from './native-autotune.mjs';
-import { plainError, PHASE_TEXT, UPDATE_WAITING_FOR_LOCK, APP_UPDATER_NOT_READY, APP_CHECK_FAILED, CONTROL_UPDATED } from './update-messages.mjs';
+import { plainError, PHASE_TEXT, UPDATE_WAITING_FOR_LOCK, CONTROL_UPDATED } from './update-messages.mjs';
 import { checkAndParseRunConfig, checkRunConfig, describeIssues } from './run-config-check.mjs';
 import { openTextFile } from './open-text-file.mjs';
 import { customLabel } from './local-models.mjs';
@@ -113,7 +113,7 @@ export function markLocalFilesOnDisk(catalog,folder){
 
 /** The plain words for "no usable engine": the model still downloads, but loading needs the engine (owner decision 2026-10-18). */
 export const ENGINE_NOT_RECOGNISED='PolyStrata didn’t recognise an engine for this computer. The model is downloaded, but it can’t run until the right engine is installed. Open Settings → About.';
-export function createNativeControl({directory,requests=()=>[],changed=()=>{},spawnProcess=spawn,fetcher=fetch,modelsDirectory,nativeDataDirectory=value=>value,beforeUpdate=async()=>{},afterUpdate=async()=>{},beforeLoad=async()=>{},hardwareProbe=()=>[],control=null,ready=null,appUpdater=null,lockWaitMs=60000,lockPollMs=2000,mcpIdleMs=Number(process.env.STRATA_MCP_IDLE_MS??60000),statfsImpl=statfsSync,defaultRepo=process.env.STRATA_NATIVE_REPO??resolve(ROOT,'../../Strata')}={}){
+export function createNativeControl({directory,requests=()=>[],changed=()=>{},spawnProcess=spawn,fetcher=fetch,modelsDirectory,nativeDataDirectory=value=>value,beforeLoad=async()=>{},hardwareProbe=()=>[],control=null,ready=null,lockWaitMs=60000,lockPollMs=2000,mcpIdleMs=Number(process.env.STRATA_MCP_IDLE_MS??60000),statfsImpl=statfsSync,defaultRepo=process.env.STRATA_NATIVE_REPO??resolve(ROOT,'../../Strata')}={}){
  mkdirSync(directory,{recursive:true});
  const settingsPath=join(directory,'native-host.json');
  const polyBridge=createPolyBridge(()=>installRoot(),{log:text=>console.warn(text)});let polyInstall=false;
@@ -676,15 +676,20 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
    cfg.env.STRATA_ARENA_LOCK ??= process.env.STRATA_ARENA_LOCK ?? '0';
    cfg.env.GPU_PINNED_MIN_XFER_SIZE ??= process.env.GPU_PINNED_MIN_XFER_SIZE ?? '1000000';
   }
+  const cards = (snapshot.hardware?.gpus ?? []).filter(card => card.vendor === 'amd' && card.usable !== false);
+  const roleMain = Object.entries(cfg.gpu_roles ?? {}).find(([, role]) => role === 'main')?.[0];
+  const main = roleMain ?? (Array.isArray(cfg.gpu) && cfg.gpu.length > 1 ? cfg.gpu.at(-1) : cfg.hip_ordinal ?? (Array.isArray(cfg.gpu) ? cfg.gpu[0] : cfg.gpu)) ?? (cards.length === 1 ? cards[0].index : undefined);
+  const driverReserve = cfg.backend === 'hip' && !cfg.gpu_none && main != null &&
+    cards.some(card => card.index === Number(main) && card.reservation_driver === 'slate_xtx_7900');
   const baseLaunch=hipMemoryGuard(withRamReserve(cfg,ramReserve().gib),snapshot.hardware);
   const launch=isQwen4(baseLaunch)?qwen4GgufResources(baseLaunch,args.resourceProfile,snapshot.hardware,ramReserve().gib):baseLaunch;
   /* Qwen4 (owner rule, 0.2.26): the RAM the system keeps by the Computer use choice (2 GiB / 20 %), the person's own reserve over both; strata-q4-lite's flag only, and only when its engine takes it (qwen4.mjs). */
   if(isQwen4(launch)&&Array.isArray(launch.args))launch.args=qwen4RamReserveArgs(launch,args.resourceProfile??launch.ui_resource_profile??'work',snapshot.hardware?.ram_gb,qwen4ConfigRamReserve(launch,ramReserve().gib),{strata:snapshot.catalog?.families?.find(f=>f.family==='qwen4-35b-a3b')?.sizes?.some(s=>s.qwen4?.ram_reserve_ready===true)===true});
   /* 0.2.28: the video-memory side of the same choice for Qwen4, and Ling's budgets (its engine has budgets, not reserves); Full performance passes nothing (today's defaults). */
   if(isQwen4(launch)&&Array.isArray(launch.args))launch.args=qwen4VramReserveArgs(launch,args.resourceProfile??launch.ui_resource_profile??'work',asked,snapshot.hardware);
-  if(isLing32(launch)&&Array.isArray(launch.args))launch.args=ling32ReserveArgs(launch,args.resourceProfile,snapshot.hardware);
+  if(!driverReserve&&isLing32(launch)&&Array.isArray(launch.args))launch.args=ling32ReserveArgs(launch,args.resourceProfile,snapshot.hardware);
   /* Apply the Work budget only to the launch copy, after the user's shared reserve. */
-  if(args.resourceProfile&&Array.isArray(launch.args))launch.args=launchBudgetArgs(launch,args.resourceProfile);
+  if(!driverReserve&&args.resourceProfile&&Array.isArray(launch.args))launch.args=launchBudgetArgs(launch,args.resourceProfile);
   /* #6469: keep prompt cache checkpoints spaced geometrically back through long agent chats on Flash-Next/Gyro models so compaction resumes near the cut. */
   if(!isNativeStrata(launch)&&Array.isArray(launch.args)){
    const spread=launch.prompt_cache_spread===false?false:launch.prompt_cache_spread===true?true:mine.includes('--prompt-cache-spread')?true:promptCacheSpread().enabled;
@@ -1106,71 +1111,14 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
  /* FIX-APP A7: a model whose load FAILED stays listed in state error (its engine process is gone or was stopped), and it made both Settings -> Updates jobs refuse with "Unload native models before changing engine files."
     for the person who went there to fix the failure. An instance in error holds no engine file open: it is unloaded here, so the update goes on. A model that is loading, ready or unloading still refuses. */
  async function dropFailedInstances(){for(const [id,instance] of [...instances]){if(instance.status!=='error')continue;try{await unload(id,true);}catch{instances.delete(id);processes.delete(id);}}}
- /* "Update PolyStrata" pauses the agent first (beforeUpdate), because an app install ends the app. Most updates end without one (a Control-only release, "already up to date", a failed or cancelled
-    job), and this app keeps running: the agent works again at once (afterUpdate), instead of staying paused until the next start (#7099). Only a finished app install (appInstalledFor) keeps the pause. */
- const appInstalledFor=new Set();
  async function program(job,args){
-  if(job.kind!=='update-strata')return programRun(job,args);
-  if(args?.seamless===true){
-   let paused=false;
-   const pauseAgentsOnce=async()=>{
-    if(paused)return;
-    await beforeUpdate();
-    paused=true;
-    if(closing||job.state!=='running')throw new Error('The PolyStrata update was cancelled.');
-   };
-   try{
-    return await programRun(job,{...args,pauseAgentsOnce});
-   }finally{
-    if(appInstalledFor.delete(job.id))updateLog('the app installer took over; agent work stays paused until the restart');
-    else if(paused){try{await afterUpdate();}catch(error){updateLog(`could not resume agent work after the update: ${String(error?.message??error).slice(0,200)}`);}}
-   }
-  }
-  try{
-   await beforeUpdate();
-   if(closing || job.state!=='running') throw new Error('The PolyStrata update was cancelled.');
-   return await programRun(job,args);
-  }finally{
-   if(appInstalledFor.delete(job.id))updateLog('the app installer took over; agent work stays paused until the restart');
-   else{try{await afterUpdate();}catch(error){updateLog(`could not resume agent work after the update: ${String(error?.message??error).slice(0,200)}`);}}
-  }
- }
- async function programRun(job,args){
   if(packaged)return componentProgram(job,args);
   if(externalRunning().length)throw new Error('Stop the native server running outside this UI before changing engine files.');
   await dropFailedInstances();
-  if(job.kind==='update-strata'&&args?.seamless===true){
-   const folder=repo();
-   const status=await execute('git',['status','--porcelain'],folder);
-   if(status.trim())throw new Error('This PolyStrata checkout has local edits. Save or commit them before updating.');
-   const remote=await execute('git',['remote','get-url','origin'],folder);
-   if(!/^https:\/\/github\.com\/Niko1221\/Strata(?:\.git)?\s*$/.test(remote))throw new Error('The native installation must use the official PolyStrata repository to update here.');
-   job.step='downloading';job.summary='Downloading update…';emit();
-   await execute('git',['fetch','origin'],folder);
-   job.step='applying';job.summary='Pausing model and applying update…';emit();
-   const savedResume=writeUpdateResume();
-   let unloaded=false;
-   try{
-    if(typeof args.pauseAgentsOnce==='function')await args.pauseAgentsOnce();
-    if(instances.size){unloaded=true;for(const id of [...instances.keys()])await unload(id,true);}
-    await execute('git',['pull','--ff-only'],folder);
-    const {command,args:prefix}=python();
-    await new Promise((resolve,reject)=>{const proc=spawnProcess(command,[...prefix,join(folder,'setup.py'),'--update'],{cwd:folder,windowsHide:true,detached:process.platform!=='win32',stdio:['ignore','pipe','pipe'],env:{...process.env,PYTHONUNBUFFERED:'1',PYTHONUTF8:'1',PYTHONIOENCODING:'utf-8'}});job.process=proc;for(const stream of [proc.stdout,proc.stderr])stream.on('data',chunk=>{chunk.toString().split('\n').filter(Boolean).forEach(line=>append(job.id,line));job.summary=chunk.toString().trim().slice(-500);emit();});proc.on('error',reject);proc.on('exit',code=>{delete job.process;code===0?resolve():reject(new Error(`Operation stopped (exit ${code}). Open diagnostics for details.`));});});
-    try{rmSync(resumePath,{force:true});}catch{}
-    lastRead=0;await refresh(true).catch(()=>{});
-    if(savedResume){job.summary='Reloading your model…';emit();await reloadFromResumeSnapshot(savedResume);}
-    return {summary:'PolyStrata is updated.',result:{reloadWindow:true}};
-   }catch(error){
-    try{rmSync(resumePath,{force:true});}catch{}
-    if(unloaded&&savedResume)await reloadFromResumeSnapshot(savedResume).catch(()=>{});
-    throw error;
-   }
-  }
   if(instances.size)throw new Error('Unload native models before changing engine files.');const folder=repo();let {command,args:prefix}=python(),argv;
   if(job.kind==='calibrate'||job.kind==='tune'){if(!state().capabilities.calibration)throw new Error('This installation calibrates NVIDIA GPUs only. Use the short benchmark on other devices.');const model=args.model??snapshot.installed?.models?.[0]?.model;const chosen=record(model);if(!chosen.entry.ready)throw new Error('Prepare this model before calibrating.');command=venvPython(folder);prefix=[];if(!existsSync(command))throw new Error('Prepare the Python environment first.');argv=['-c','import sys; from pathlib import Path; import setup; sys.exit(0 if setup.calibrate_config(Path(sys.argv[1])) else 1)',chosen.path];}
   else if(job.kind==='rollback'){if(!previousEngine())throw new Error('No saved previous engine is available.');argv=[join(folder,'setup.py'),'--rollback-engine'];}
   else if(job.kind==='update-engine'){if(!snapshot.installed?.models?.length)throw new Error('Prepare a model first. Its installer downloads the matching engine.');argv=[join(folder,'setup.py'),'--update'];}
-  else if(job.kind==='update-strata'){const status=await execute('git',['status','--porcelain'],folder);if(status.trim())throw new Error('This PolyStrata checkout has local edits. Save or commit them before updating.');const remote=await execute('git',['remote','get-url','origin'],folder);if(!/^https:\/\/github\.com\/Niko1221\/Strata(?:\.git)?\s*$/.test(remote))throw new Error('The native installation must use the official PolyStrata repository to update here.');await execute('git',['pull','--ff-only'],folder);argv=[join(folder,'setup.py'),'--update'];}
   else throw new Error('Unsupported native operation.');
   return new Promise((resolve,reject)=>{const proc=spawnProcess(command,[...prefix,...argv],{cwd:folder,windowsHide:true,detached:process.platform!=='win32',stdio:['ignore','pipe','pipe'],env:{...process.env,PYTHONUNBUFFERED:'1',PYTHONUTF8:'1',PYTHONIOENCODING:'utf-8'}});job.process=proc;for(const stream of [proc.stdout,proc.stderr])stream.on('data',chunk=>{chunk.toString().split('\n').filter(Boolean).forEach(line=>append(job.id,line));job.summary=chunk.toString().trim().slice(-500);emit();});proc.on('error',reject);proc.on('exit',code=>{delete job.process;code===0?resolve({summary:job.kind==='calibrate'?'Calibration complete. Native settings were saved.':'Native installation updated.'}):reject(new Error(`Operation stopped (exit ${code}). Open diagnostics for details.`));});});
  }
@@ -1181,9 +1129,9 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   if(!COMPONENT_KINDS.includes(job.kind)||typeof control.update!=='function')throw new Error(NO_INSTALL);
   repairAllControlPaths();
   await dropFailedInstances();
-  if(instances.size&&!(job.kind==='update-engine'&&args.stopModel===true)&&!(job.kind==='update-strata'&&args.seamless===true))throw new Error('Unload native models before changing engine files.');
+  if(instances.size&&!(job.kind==='update-engine'&&args.stopModel===true))throw new Error('Unload native models before changing engine files.');
   job.abort=new AbortController();
-  const subject=job.kind==='update-strata'?'PolyStrata':'engine';
+  const subject='engine';
   try{return await withUpdateLock(job,()=>componentSteps(job,subject,args));}catch(error){updateLog(`${job.kind} failed: ${String(error?.message??error).slice(0,400)}`);throw error?.details!==undefined&&error.message?error:plainError(error,subject,args?.firstRun===true?'Continue':undefined);}
  }
  /* Control's update lock is held by another update or a check (the app's own check at start holds it for a few seconds: QAGUI 0213 finding 3). The step waits for it, up to
@@ -1201,24 +1149,6 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
    }
   }
  }
- /* The first-run card's Download also brings a newer PolyStrata Control the feed offers (the engine first: a Control that cannot be had never costs the engine). Then the app
-    uses it at once instead of after the next start, but only while nothing else runs (no model, no other job, no call to Control in flight); anything that goes wrong
-    leaves today's behaviour: the new Control takes effect at the next start. Never fails the job. */
- async function firstRunControl(job,onEvent){
-  try{await control.update({engine:false,control:true,onEvent,signal:job.abort.signal});updateLog('first run: Control updated');}
-  catch(error){updateLog(`first run: the Control update did not finish: ${String(error?.message??error).slice(0,300)}`);return;}
-  switchControl();
- }
- function switchControl(){
-  try{
-   if(instances.size||pending.size||connecting||[...jobs.values()].some(j=>j.state==='running'&&!COMPONENT_KINDS.includes(j.kind))||typeof control.reload!=='function')return false;
-   const before=control.control.dir;
-   if(!control.reload())return false;
-   disconnect();sourceCache={path:'',time:-1,fields:null,responses:false};invalidateDiskSpace();lastRead=0;dflash2Served=null;
-   updateLog(`now using PolyStrata Control ${control.version??"?"} (${control.control.dir}, was ${before})`);
-   return true;
-  }catch(error){updateLog(`Control switch skipped: ${String(error?.message??error).slice(0,200)}`);return false;}
- }
  async function componentSteps(job,subject,args={}){
   const onEvent=event=>{
    if(event.event==='progress'){job.summary=`Downloading: ${event.percent}%`;job.result={install:{step:job.summary,download:{file:event.label,percent:event.percent}}};}
@@ -1233,136 +1163,10 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
    /* A model is loaded and the person said yes to stopping it (the dialog names it): Control downloads while it serves, stops it cleanly, updates, and leaves it stopped.
       Whatever the result, the models it stopped are kept so the app offers to start them again, on the new engine or, after a failed update, on the old one. */
    const gate=args.stopModel===true&&instances.size?updateGate(job):null;
-   try{/* force: the person pressed Update, so a version that failed its test start here earlier (held back for a day) is tried again (QAGUI-LIN 0213) */const done=await control.update({engine:true,control:false,force:true,stopModel:!!gate,onEvent:gate?e=>{onEvent(e);gate.event(e);}:onEvent,signal:job.abort.signal});gate?.finish(true);if(args.firstRun===true&&args.withControl===true&&!gate)await firstRunControl(job,onEvent);return {summary:updateSummary(done),result:done};}
+   try{/* force: the person pressed Update, so a version that failed its test start here earlier (held back for a day) is tried again (QAGUI-LIN 0213) */const done=await control.update({engine:true,control:false,force:true,stopModel:!!gate,onEvent:gate?e=>{onEvent(e);gate.event(e);}:onEvent,signal:job.abort.signal});gate?.finish(true);return {summary:updateSummary(done),result:done};}
    catch(error){gate?.finish(false);if(gate?.refusal)throw Object.assign(new Error(gate.refusal),{details:`Running outside this app: ${gate.outside.join(', ')}`});throw error;}
   }
-  if(job.kind==='update-strata'&&args.seamless===true){
-   job.step='downloading';job.summary='Downloading update…';emit();
-   const notes=[];
-   const engineWaiting=!!snapshot.engine?.updateAvailable?.engine;
-   let verdict={available:false};
-   let checkProblem=null;
-   if(appUpdater){
-    try{verdict=await appUpdater.check();}
-    catch(error){
-     if(job.abort.signal.aborted)throw error;
-     const unavailable=error?.code==='app-update-unavailable';
-     checkProblem=unavailable?'the app updater is not available':'the check did not work';
-     updateLog(`app check: ${checkProblem} (${String(error?.message??error).slice(0,300)})`);
-     if(unavailable&&appUpdater.unavailable)notes.push(appUpdater.unavailable);
-     else notes.push(unavailable?APP_UPDATER_NOT_READY:APP_CHECK_FAILED);
-    }
-    if(!checkProblem)updateLog(`app check: ${verdict.available?`version ${verdict.version} is available`:'no newer app version'}`);
-    if(verdict.available&&typeof appUpdater.download==='function'){
-     await appUpdater.download({
-      signal:job.abort.signal,
-      onProgress:p=>{
-       if(p.total){
-        const pct=Math.round(100*p.downloaded/p.total);
-        job.summary=`Downloading update: ${pct}%`;
-        job.result={install:{step:job.summary,download:{file:'PolyStrata app',percent:pct}}};
-        emit();
-       }
-      },
-     });
-    }
-   }
-   job.step='applying';job.summary='Pausing model and applying update…';emit();
-   const savedResume=writeUpdateResume();
-   let unloaded=false;
-   try{
-    if(typeof args.pauseAgentsOnce==='function')await args.pauseAgentsOnce();
-    if(instances.size){unloaded=true;for(const id of [...instances.keys()])await unload(id,true);}
-    /* The app update is already downloaded and verified here (appUpdater.download above). The Control step and the forced engine step come BEFORE the installer, and until now
-       a failure in either (the update lock, a Control archive that does not unpack, an engine whose test start fails) ended the whole job: the downloaded app update was dropped,
-       the card offered it again, and the same failure came back on every press ("it starts loading, stops, and does it again", 0.2.26 -> 0.2.27 reports). With an app update
-       waiting, those two steps are best effort: a failure is written to the update log and said in the summary, and the installer still runs. Without an app update the
-       Control or engine update is all that was asked for, and its failure is the job's error as before. */
-    const appWaiting=verdict.available&&!!appUpdater;
-    const sideFailures=[];
-    const bestEffort=async(label,run)=>{
-     try{return await run();}
-     catch(error){
-      if(!appWaiting||job.abort.signal.aborted||job.state!=='running')throw error;
-      const text=String(error?.message??error).slice(0,300);
-      sideFailures.push(`${label}: ${text}`);
-      updateLog(`${label} failed (${text}); the app update goes on`);
-      return null;
-     }
-    };
-    const done=(await bestEffort('Control step',()=>withUpdateLock(job,()=>control.update({engine:false,control:true,onEvent,signal:job.abort.signal}))))??{results:[]};
-    updateLog(`Control step finished (seamless): ${updateSummary(done)}`);
-    const controlChanged=(done.results??[]).some(x=>x.status==='updated');
-    if(controlChanged||!notes.length)notes.unshift(updateSummary(done));
-    if(engineWaiting){
-     const engDone=await bestEffort('Engine step',()=>withUpdateLock(job,()=>control.update({engine:true,control:false,force:true,onEvent,signal:job.abort.signal})));
-     if(engDone)done.results=[...(done.results??[]),...(engDone.results??[])];
-    }
-    const controlSwitched=switchControl();
-    if(verdict.available&&appUpdater){
-     job.appUpdateFrom=thisAppVersion();job.appUpdateTo=verdict.version??null;emit();
-     updateLog(`app update to ${verdict.version??'?'} applying; the installer will restart PolyStrata`);
-     const applyFn=typeof appUpdater.apply==='function'?appUpdater.apply:appUpdater.install;
-     try{await applyFn({signal:job.abort.signal,onProgress:p=>{if(p.total){const pct=Math.round(100*p.downloaded/p.total);job.summary=`Applying update: ${pct}%`;emit();}}});}
-     catch(error){
-      /* Say what else went wrong in this job: the person sees one error, and the Control or engine step that was skipped belongs to it. */
-      if(sideFailures.length&&error instanceof Error)error.message=`${error.message} (Before that: ${sideFailures.join('; ')})`;
-      throw error;
-     }
-     appInstalledFor.add(job.id);
-     if(notes[0]===CONTROL_UPDATED)notes[0]='PolyStrata is updated.';
-     notes.push('The app update is installed. PolyStrata will restart.');
-     if(sideFailures.length)notes.push(`Not everything was updated (${sideFailures.join('; ')}). Press Update again after the restart.`);
-     return {summary:notes.filter(Boolean).join(' '),result:done};
-    }
-    try{rmSync(resumePath,{force:true});}catch{}
-    lastRead=0;await refresh(true).catch(()=>{});
-    if(savedResume&&unloaded){job.summary='Reloading your model…';emit();await reloadFromResumeSnapshot(savedResume);}
-    if(!controlChanged&&!engineWaiting&&!verdict.available){
-     return {summary:notes.filter(Boolean).join(' '),result:done};
-    }
-    /* Control was changed and the host already moved to it (switchControl above): there is nothing to restart, so the line that asks for a restart is not said (APP-QA 0.2.27). */
-    const said=updateSummary(done)==='Everything is already up to date.'?notes.filter(Boolean).join(' '):(controlSwitched?updateSummary(done).replace(CONTROL_UPDATED,'PolyStrata is updated.'):updateSummary(done));
-    return {summary:said,result:{...done,reloadWindow:true}};
-   }catch(error){
-    if(!appInstalledFor.has(job.id)){
-     try{rmSync(resumePath,{force:true});}catch{}
-     if(unloaded&&savedResume)await reloadFromResumeSnapshot(savedResume).catch(()=>{});
-    }
-    throw error;
-   }
-  }
-  const done=await control.update({engine:false,control:true,onEvent,signal:job.abort.signal});
-  updateLog(`Control step finished: ${updateSummary(done)}`);
-  /* The plain job (Terminal-style callers, older pages) used to leave the running host on the Control it started with: active.json named the new one, the page said
-     "PolyStrata is updated", and the old Control served every call until the app was restarted (APP-QA, 0.2.27: Settings > Update installed Control 0.1.74.4 while the host
-     kept using 0.1.74.2). switchControl moves to the new one at once whenever nothing is running (it refuses itself while a model, a request or another job is). */
-  const controlSwitched=(done.results??[]).some(x=>x.status==='updated')&&switchControl();
-  const notes=[controlSwitched?'PolyStrata is updated.':updateSummary(done)];
-  if(appUpdater){
-   job.summary='Looking for a new version of the app…';emit();
-   let verdict;
-   /* The app's own step (the shell's signed updater) comes AFTER Control's update, which already worked. Whatever happens in the app's check, Control's result stays what it was:
-      the job stays done and its summary does not follow a success with a failure sentence (W-F1, 0.2.16 retest: "PolyStrata is updated... The app updater is not ready yet." read as a
-      failure after a success). "Not ready" (the window process has not handed over the shell's updater) and "did not work" (the feed could not be reached) go to the update log; the
-      Settings recheck that follows every finished update then says "couldn't check for a new version of the app itself", raw text behind Details. Only when Control changed
-      nothing is the app's side said in the summary, because then it is all the person asked for. Browser mode keeps its own plain sentence (it says what to do). */
-   const controlChanged=(done.results??[]).some(x=>x.status==='updated');
-   let checkProblem=null;
-   try{verdict=await appUpdater.check();}
-   catch(error){
-    if(job.abort.signal.aborted)throw error;
-    verdict={available:false};
-    const unavailable=error?.code==='app-update-unavailable';
-    checkProblem=unavailable?'the app updater is not available':'the check did not work';
-    updateLog(`app check: ${checkProblem} (${String(error?.message??error).slice(0,300)})`);
-    if(unavailable&&appUpdater.unavailable)notes.push(appUpdater.unavailable);
-    else if(!controlChanged){notes.length=0;notes.push(unavailable?APP_UPDATER_NOT_READY:APP_CHECK_FAILED);}
-   }
-   if(!checkProblem)updateLog(`app check: ${verdict.available?`version ${verdict.version} is available`:'no newer app version'}`);
-   if(verdict.available){job.appUpdateFrom=thisAppVersion();job.appUpdateTo=verdict.version??null;emit();updateLog(`app update to ${verdict.version??'?'} starting; the installer will end this app`);await appUpdater.install({signal:job.abort.signal,onProgress:p=>{if(p.total){job.summary=`Downloading the app update: ${Math.round(100*p.downloaded/p.total)}%`;job.result={install:{step:job.summary,download:{file:'PolyStrata app',percent:Math.round(100*p.downloaded/p.total)}}};emit();}}});appInstalledFor.add(job.id);if(notes[0]===CONTROL_UPDATED)notes[0]='PolyStrata is updated.';notes.push('The app update is installed. PolyStrata will restart.');}
-  }
-  return {summary:notes.filter(Boolean).join(' '),result:done};
+  throw new Error('Unsupported engine operation.');
  }
  /* The engine update with a model loaded (strata update --stop-model --output jsonl). The `models` events say what Control is doing to the models; this turns them into the app's own
     state: the model leaves the list when it is stopped, and a model the app did not start is never stopped (the update is ended before anything is downloaded). */
@@ -1455,7 +1259,7 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   const room=args.resourceProfile==='work';
   return withTuneConfig(directory,cfg,path=>autotuner.start(job,job.kind==='recheck'?'recheck':'tune',{configPath:path,presetId:args.presetId,mode:args.mode,use:args.use,goal:room?'room':'speed',leaveRam:room?20:0,allowSmallDifferences:args.allowSmallDifferences===true,name:args.name},{onProgress:p=>{job.summary=p.text??job.summary;emit();}}));
  }
- function operation(kind,args={}){if(!['install','load','pictures','benchmark','tune','autotune','recheck','calibrate','update-engine','update-strata','rollback','install-engine-file','remove','drafter','drafter-decline','restart-models'].includes(kind))throw new Error('Choose a supported native operation.');if(kind==='restart-models'&&!packaged)throw new Error('Choose a supported native operation.');if(!snapshot.available&&!(packaged&&(COMPONENT_KINDS.includes(kind)||kind==='restart-models')))throw new Error(snapshot.error??'Connect the native PolyStrata installation first.');if(kind==='install'||kind==='load'){const refusal=engineRefusal(snapshot.catalog,args.model,snapshot.engineInfo);if(refusal)throw new Error(refusal);}return begin(kind,job=>kind==='install'?install(job,args):kind==='load'?loadEngine(job,args).catch(async error=>{if(job.state==='cancelling')return;await dropFailedInstances().catch(()=>{});emit();throw error;}):kind==='pictures'?picturesOnly(job,args):kind==='benchmark'?benchmark(job,args):kind==='tune'?tune(job,args):kind==='autotune'||kind==='recheck'?autotune(job,args):kind==='remove'?removeModel(job,args):kind==='drafter'?drafterDownload(job,args):kind==='drafter-decline'?declineDrafter(job,args):kind==='restart-models'?restartStopped(job):program(job,args),{guided:args.guided===true,model:args.model,...(args.family?{family:args.family}:{})});}
+ function operation(kind,args={}){if(!['install','load','pictures','benchmark','tune','autotune','recheck','calibrate','update-engine','rollback','install-engine-file','remove','drafter','drafter-decline','restart-models'].includes(kind))throw new Error('Choose a supported native operation.');if(kind==='restart-models'&&!packaged)throw new Error('Choose a supported native operation.');if(!snapshot.available&&!(packaged&&(COMPONENT_KINDS.includes(kind)||kind==='restart-models')))throw new Error(snapshot.error??'Connect the native PolyStrata installation first.');if(kind==='install'||kind==='load'){const refusal=engineRefusal(snapshot.catalog,args.model,snapshot.engineInfo);if(refusal)throw new Error(refusal);}return begin(kind,job=>kind==='install'?install(job,args):kind==='load'?loadEngine(job,args).catch(async error=>{if(job.state==='cancelling')return;await dropFailedInstances().catch(()=>{});emit();throw error;}):kind==='pictures'?picturesOnly(job,args):kind==='benchmark'?benchmark(job,args):kind==='tune'?tune(job,args):kind==='autotune'||kind==='recheck'?autotune(job,args):kind==='remove'?removeModel(job,args):kind==='drafter'?drafterDownload(job,args):kind==='drafter-decline'?declineDrafter(job,args):kind==='restart-models'?restartStopped(job):program(job,args),{guided:args.guided===true,model:args.model,...(args.family?{family:args.family}:{})});}
  /* ---- The models folder card (0.2.2): what a picked folder means, and the three choices. The copying is Control's (strata models move). ---- */
  const currentModelsFolder=()=>preferences.downloadDirectory??(modelsDirectory?modelsDirectory():snapshot.installed?.data_folder)??null;
  const moveFile=()=>join(directory,'models-move.cancel');

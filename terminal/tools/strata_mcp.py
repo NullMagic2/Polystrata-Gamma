@@ -2834,7 +2834,7 @@ def kfd_gpus(sysfs: str = "/sys") -> list:
         except OSError:
             name = f"AMD Radeon ({arch})"
         ok = arch in KFD_SUPPORTED
-        out.append({"index": len(out), "name": name, "vram_gb": round(vram, 1), "arch": arch, "driver": "amdgpu", "vendor": "amd",
+        out.append({"index": len(out), "name": name, "vram_gb": round(vram, 1), "arch": arch, "driver": "amdgpu", "vendor": "amd", "reservation_driver": (dev / "driver").resolve().name if (dev / "driver").is_symlink() else None,
                     "usable": ok, "problem": None if ok else f"not supported - Strata's AMD backend does not list {arch}"})
     return out
 

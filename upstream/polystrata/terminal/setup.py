@@ -1568,7 +1568,26 @@ QWEN4_FAMILIES = {
 # Every model file PolyStrata downloads has a fixed size and SHA-256: (repository, file name) -> (bytes, sha256).  download()
 # checks the file against it as soon as it is whole (a wrong file is deleted and setup stops), and stops before the
 # download when the server's size is not the pinned one.  The files are fetched from the commits in HF_REVISIONS.
+# The publisher splits every ThinkingCap quant into three numbered GGUF files.
+# Its own MTP head and tokenizer are part of the GGUF. The projector is optional.
+THINKINGCAP = json.loads((Path(__file__).resolve().parent / "data/thinkingcap-qwen4.json").read_text())
+HF_REVISIONS[THINKINGCAP["repo"]] = THINKINGCAP["revision"]
+THINKINGCAP_FILES = {name: tuple(pin) for name, pin in THINKINGCAP["files"].items()}
+QWEN4_FAMILIES["thinkingcap-qwen4"] = {
+    "title": "ThinkingCap Qwen4-35B-A3B", "by": "bottlecapai",
+    "engine": "poly", "arch": "qwen4exp", "draft": "own",
+    "tag": "thinkingcap-qwen4-35b-a3b-", "name": "thinkingcap-qwen4-35b-a3b",
+    "about": "ThinkingCap reasoning fine-tune of Qwen4-35B-A3B with embedded MTP.",
+    "license": "Apache 2.0: " + THINKINGCAP["source"],
+    "hf": hf(THINKINGCAP["repo"]), "file": "ThinkingCap-Qwen4-35B-A3B-{q}-0000{i}-of-00003.gguf",
+    "shards": 3, "sha256": THINKINGCAP_FILES,
+    "vision": True, "mmproj_hf": hf(THINKINGCAP["repo"]),
+    "mmproj": "mmproj-ThinkingCap-Qwen4-35B-A3B-f16.gguf", "vision_gb": 0.9, "vision_vram_gb": 1.6,
+    "windows": True, "models": THINKINGCAP["sizes"], "rec": ("Q4_K_M", "IQ4_XS"),
+}
+
 REPO_PINS = {
+    THINKINGCAP["repo"]: THINKINGCAP_FILES,
     "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF": ISTA_FILES,
     "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF": SWIFT_FILES,
     "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF": CODER_FILES,
@@ -5838,7 +5857,7 @@ def amd_gpus(sysfs="/sys"):
             gtt = int((dev / "mem_info_gtt_total").read_text()) / 2 ** 30
         except (OSError, ValueError):
             gtt = 0.0
-        g = {"index": len(found), "name": name, "vram_gb": vram, "arch": arch, "driver": "amdgpu", "vendor": "amd"}
+        g = {"index": len(found), "name": name, "vram_gb": vram, "arch": arch, "driver": "amdgpu", "vendor": "amd", "reservation_driver": (dev / "driver").resolve().name if (dev / "driver").is_symlink() else None}
         try:
             g["pci_id"] = int((dev / "device").read_text().strip(), 16)
         except (OSError, ValueError):
@@ -13163,6 +13182,8 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
     draft_choice = poly_draft_on(a, [cfg_path, earlier])
     mtp_sidecar = None
     if drafter == "dflash2" and draft_choice:
+        if not fam.get("dflash2_files"):
+            fail(f"{title} has no matched DFlash2 drafter", "choose embedded MTP or turn drafting off")
         ok("drafter: DFlash2 (RadixArk/Qwen4-35B-A3B-Dflash2)")
     elif not draft_choice:
         ok("drafting: off (--no-draft; kept in the run config until --mtp on)")

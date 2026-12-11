@@ -746,6 +746,23 @@ def write_private(path: Path, data: dict) -> None:
             pass
 
 
+def refuse_other_models_launch(previous: dict | None, cfg: dict, path: Path) -> None:
+    """A run config is named from the model and the context alone, so two
+    different models can resolve to the same file: a Qwen3.8-Flash-Next build and
+    a Qwen4 build both at UD-IQ4_XS 256K are both `ud-iq4_xs-256k.json`. The
+    earlier file's settings are carried into the new one and it is written back,
+    which replaces the other model's saved launch without a word. Stop instead
+    and name the launch, so neither model loses its settings."""
+    if not isinstance(previous, dict):
+        return
+    was, want = previous.get("model_name"), cfg.get("model_name")
+    if was and want and was != want:
+        raise LaunchError(
+            f"The saved launch at {path} belongs to {was}, not {want}.",
+            f"The two models resolve to the same name from the model and the context. "
+            f"Run again with --name \"{want[:40]}\" (any name will do) to keep the two apart.")
+
+
 def launch_dir() -> Path:
     from strata_control import paths
     d = paths.state_base() / "launch"
@@ -982,14 +999,8 @@ class Runner:
                 return
         feed = self.feed or os.environ.get("STRATA_UPDATE_FEED")
         if stale:
-            blocked = self.stale_update_blocked(stale)
-            if blocked:                                      # an engine update is the person's choice, and never beside a loaded model
-                self.notices.append(blocked)
-                self.emit("engine", blocked, 100, level="warn")
-                return
-            self.emit("engine", stale + " Looking for a newer one…", 0, level="warn")
-        else:
-            self.emit("engine", "No engine is installed yet. Getting the one for your graphics card…", 0)
+            raise LaunchError(stale, "Install a compatible engine, then start the model again.")
+        self.emit("engine", "No engine is installed yet. Getting the one for your graphics card…", 0)
         argv = self._cli("update", "--no-control", "--output", "jsonl")
         if feed:
             argv += ["--feed", feed]
@@ -2065,6 +2076,7 @@ class Runner:
         if wait > 600 and not cfg.get("engine_ready_s"):     # the server's own wait for the engine (900 s) must not end before the start's
             cfg["engine_ready_s"] = wait + 60
         out = launch_dir() / f"{self.name}.json"
+        refuse_other_models_launch(previous, cfg, out)
         from strata_control import arg_layers
         arg_layers.stamp(cfg)                                # what this launch wrote: a later change to "args" is a hand edit (kept next time)
         write_private(out, cfg)

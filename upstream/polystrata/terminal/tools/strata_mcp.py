@@ -771,7 +771,7 @@ class Strata:
     def tables(self):
         s = self.setup_module()
         if s is not None:
-            return s.MODELS, {**s.FAMILIES, **self.own_families()}, list(s.CONTEXTS), "setup.py"
+            return s.MODELS, {**s.FAMILIES, **getattr(s, "QWEN4_FAMILIES", {}), **self.own_families()}, list(s.CONTEXTS), "setup.py"
         return FALLBACK_MODELS, FALLBACK_FAMILIES, FALLBACK_CONTEXTS, "built-in table (setup.py not importable)"
 
     def own_families(self) -> dict:
@@ -2237,7 +2237,7 @@ def kfd_gpus(sysfs: str = "/sys") -> list:
         except OSError:
             name = f"AMD Radeon ({arch})"
         ok = arch in KFD_SUPPORTED
-        out.append({"index": len(out), "name": name, "vram_gb": round(vram, 1), "arch": arch, "driver": "amdgpu", "vendor": "amd",
+        out.append({"index": len(out), "name": name, "vram_gb": round(vram, 1), "arch": arch, "driver": "amdgpu", "vendor": "amd", "reservation_driver": (dev / "driver").resolve().name if (dev / "driver").is_symlink() else None,
                     "usable": ok, "problem": None if ok else f"not supported - PolyStrata's AMD backend does not list {arch}"})
     return out
 

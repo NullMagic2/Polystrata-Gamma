@@ -3,7 +3,7 @@ import { api } from '../lib/client';
 import { useImeKeys } from '../lib/ime-keys';
 import { tr } from '../lib/i18n';
 import { askNotificationPermission, playDoneSound } from '../lib/attention';
-import { setApprovalNotify, setAutoChatTitle, setAutoUpdateCheck, setDoneSound, setHideFailedTools, setNumberQuotes, useStore } from '../lib/store';
+import { setApprovalNotify, setAutoChatTitle, setDoneSound, setHideFailedTools, setNumberQuotes, useStore } from '../lib/store';
 import { Btn } from './ui';
 
 /** What the host says about the desktop shell (GET /api/shell): null in a browser or while it loads. */
@@ -71,11 +71,7 @@ export function AutoStartSetting({ shell, save }: { shell: ShellState | null; sa
     return <button className="st-toggle" role="switch" aria-checked={on} disabled={!shell} aria-label={tr("Auto-run PolyStrata at startup")} onClick={() => void save({ autoStart: !on })}/>;
 }
 
-/** Check for updates once per day on startup without downloading anything (opt-in, off by default). */
-export function AutoUpdateCheckSetting() {
-    const on = useStore(s => s.autoUpdateCheck);
-    return <button className="st-toggle" role="switch" aria-checked={on} aria-label={tr("Check for updates automatically")} onClick={() => setAutoUpdateCheck(!on)}/>;
-}
+
 
 /** Load the last ready model automatically when PolyStrata starts (opt-in, off by default). */
 export function AutoLoadModelSetting() {

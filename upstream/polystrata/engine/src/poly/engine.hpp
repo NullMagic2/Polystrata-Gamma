@@ -13,6 +13,7 @@
 // the one the caller holds: it runs its layers, hands the rows of the residual on to the next one through host
 // memory, and the next one goes on from them.
 #pragma once
+#include "strata/artifact/dense_lora.hpp"
 
 #include "checkpoint_dtype.hpp"
 #include "cpu_experts.hpp"
@@ -200,6 +201,8 @@ struct Options {
     std::string draft_vocab_file; ///< opt-in curated draft vocabulary file (raw little-endian int32 token IDs, e.g.
                                   ///< terminal/data/draft_vocab.bin; qwen4exp); empty = off (byte-identical default)
     bool draft_head_q4 = false;   ///< opt-in 4-bit (Q4_0) draft LM head copy (qwen4exp, CUDA/HIP; target head untouched)
+    std::string lora_path;
+    float lora_scale = 1.f;
     std::string draft_model;      ///< a file of the same model to take that block from, when the model's has none;
                                   ///< for an architecture that guesses with a model of its own, that model's file
     int tail_skip = 0;            ///< a routed expert outside VRAM that every token of a call ranks this far down or
@@ -1627,6 +1630,7 @@ protected:
 
     Options opt_;
     std::unique_ptr<Shards> gg_;
+    std::unique_ptr<DenseLora> lora_;
     std::unique_ptr<Shards> dg_;      ///< Options::draft_model, while the draft block is read from it
     const Shards* block_ = nullptr;   ///< the file the draft block is in: gg_ or dg_
     std::shared_ptr<Workers> workers_;   ///< on several cards, one for all of them: they take turns

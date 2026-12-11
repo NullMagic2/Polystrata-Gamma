@@ -323,6 +323,9 @@ def run(a) -> int:
             print(f"strata: {message}", file=sys.stderr)
         return code
 
+    if getattr(a, "app", False) or (getattr(a, "no_engine", False) and not getattr(a, "check", False)):
+        return fail("Polystrata-Gamma is updated through its system package.", 2)
+    a.no_control = True  # The package owns Gamma Control.
     root = Path(a.components_dir) if a.components_dir else default_components_dir(ec)
     try:
         hardware = requested_hardware(a.backend) if a.backend else updater.detect_hardware()
