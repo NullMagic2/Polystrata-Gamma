@@ -4,33 +4,39 @@ Polystrata-Gamma is a fork of [PolyStrata](https://github.com/simplexai-labs/Pol
 
 - **Token drafting.** Choose a drafting mode in **Models** or **Expert settings**. Depending on the model, format and hardware, you can use DFlash2, MTP or DFly2. A drafter proposes several tokens at a time for the main model to verify, which can speed up generation.
 - **Integrated desktop and chat.** Gamma restores the graphical interface that upstream PolyStrata removed. You can open the app, choose a model from your existing Strata library, set aside memory for other apps, and chat in the same window. [Upstream release notes](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.1)
-- **LoRA adapters.** In **Models**, choose a GGUF adapter trained for your base model and set its strength. All 17 model families have an adapter selector. Compatible gfx1100 engines apply the adapter in memory, so you only need one copy of the model on disk. Support depends on the model format and the tensors the adapter changes.
+- **LoRA adapters.** In **Models**, choose a GGUF adapter trained for your base model and set its strength. The model manager provides an adapter selector across model families. Compatible gfx1100 engines apply the adapter in memory, so you only need one copy of the model on disk. Support depends on the model format and the tensors the adapter changes.
 - **Generation settings.** Adjust temperature and the DRY repetition penalty in **Models** or **Settings → Models**. Use the plus and minus buttons to change values by 0.1. The app shows how fractional token counts round to whole tokens. Save once to use the settings across local models.
 
 ![Polystrata-Gamma model manager showing model selection, GPU settings, and available memory](docs/images/polystrata-gamma-model-manager.png)
 
 ## Install on Linux
 
-Choose the release for your **amd64 (x86-64)** desktop.
+Choose the release for your **amd64 (x86-64)** desktop. The current Gamma prerelease includes PolyStrata **poly.14-rc.1**.
 
 | Distribution | Download |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-16-ubuntu) |
-| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-16-mint) |
-| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.12-16-debian) |
+| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-17-ubuntu) |
+| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-17-mint) |
+| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-17-debian) |
 
 Download the desktop package, the Qwen4 MTP data package, and `SHA256SUMS` from your release page. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.12-16_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.12-16_all.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.14~rc.1-17_amd64.deb ./polystrata-qwen4-mtp_0.2.28+poly.14~rc.1-17_all.deb
 ```
 
-The Qwen4 GPU extensions target AMD RDNA 3 cards with the **gfx1100** architecture, including the Radeon RX 7900 XTX. Install or select your base model in the app.
+The bundled PolyStrata engine supports **gfx1100, gfx1101, gfx1102 and gfx1151**. Gamma’s additional Qwen4 DFlash2, Loop and LoRA engine builds target **gfx1100**, including the Radeon RX 7900 XTX. Install or select your base model in the app.
 
 Open **PolyStrata** from Applications. In **Models**, choose a model and quantization that fit your computer, then select **Load model**. When the model is ready, open a chat. The model files section shows the library folder PolyStrata is using.
 
+## Choose a model
+
+Use **Models** to browse the available families, including **ThinkingCap Qwen4-35B-A3B** with IQ4_XS, Q4_K_M, Q6_K, Q8_0 and BF16 GGUF versions. ThinkingCap uses its embedded MTP head. The installer downloads and verifies all three shards of the version you choose. Model weights are downloaded separately from the application. [ThinkingCap model card](https://huggingface.co/bottlecapai/ThinkingCap-Qwen4-35B-A3B-GGUF)
+
+On a main GPU bound to the **Slate-XTX 7900** driver, the driver manages discretionary memory reservations. Other GPU configurations use Gamma’s memory settings. Gamma releases are installed through the system package manager.
+
 ## Explore the project
 
-The [desktop app](app/), [inference engine](engine/), and [Linux packaging sources](packaging/linux/) are available here. The [Gemini Neon GGUF LoRA patch](packaging/ubuntu/patches/gemini-neon-gguf-lora.patch) is already integrated into the source tree.
+The [desktop app](app/), [PolyStrata inference engine](upstream/polystrata/engine/), and [Linux packaging sources](packaging/linux/) are available here. The [Gemini Neon GGUF LoRA patch](packaging/ubuntu/patches/gemini-neon-gguf-lora.patch) is already integrated into the source tree.
 
-Polystrata-Gamma builds on [Strata](https://github.com/Niko1221/Strata) and [PolyStrata](https://github.com/simplexai-labs/PolyStrata). See the [license](LICENSE), [third-party notices](notices/), and [package provenance](packaging/ubuntu/provenance.json) for credits and component revisions.
+Polystrata-Gamma builds on [Strata](https://github.com/Niko1221/Strata) and [PolyStrata](https://github.com/simplexai-labs/PolyStrata). See the [license](LICENSE), [third-party notices](notices/), and [packaging guide](packaging/linux/) for credits and component revisions.

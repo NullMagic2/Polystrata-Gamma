@@ -12,14 +12,26 @@ assets = [*sorted(packages.glob("*.deb")), sums]
 expected = {name: "sha256:" + digest for digest, name in (line.split() for line in sums.read_text().splitlines())}
 if len(expected) != 2 or {path.name for path in assets[:-1]} != set(expected):
     raise ValueError("Expected both packages and their checksums")
+import hashlib
+for asset in assets[:-1]:
+    with asset.open("rb") as stream:
+        actual = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+    if actual != expected[asset.name]:
+        raise ValueError(f"Local package checksum mismatch: {asset.name}")
 repo = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("mint", "Linux Mint 22.3"), ("debian", "Debian 13"), ("ubuntu", "Ubuntu 24.04 and 26.04 LTS")):
     tag = f"v0.2.28-poly.14-rc.1-17-{distro}"
     notes = f"""Run **Polystrata-Gamma 0.2.28+poly.14~rc.1-17** on **{title} (amd64)**. This fork of PolyStrata brings the model manager and chat back to the Linux desktop.
 
-In **Models**, choose a GGUF LoRA adapter trained for your base model and set its strength. The selector is available for all 17 model families. The bundled AMD gfx1100 engines apply compatible adapters in memory, keeping a single copy of the model on disk. Support depends on the engine, model format and adapter tensors.
+This prerelease integrates **PolyStrata poly.14-rc.1** with Gamma’s desktop interface.
 
-**Models** and **Expert settings** show the drafting modes available for the selected model and hardware, including DFlash2, MTP and DFly2 where supported. If an earlier installation skipped a required draft file, selecting drafting again lets the model manager prepare it.
+- Choose **ThinkingCap Qwen4-35B-A3B** in Models, with IQ4_XS, Q4_K_M, Q6_K, Q8_0 and BF16 GGUF versions and its embedded MTP head. All three shards are pinned to a published revision and verified by size and SHA-256.
+- Browse Qwen4 GSQ-RCO builds in the graphical model picker.
+- Gamma’s automatic updates, background release checks and release notices have been removed. Install Gamma releases with your system package manager.
+- When the main HIP GPU is bound to **Slate-XTX 7900**, discretionary RAM and VRAM reservations are handled by the driver. Engine workspace requirements still apply.
+- Fix empty chat answers when the end of thinking meets a code fence, and prevent a saved launch from overwriting a different model’s settings.
+
+Compatible engines support in-memory LoRA. Drafting choices depend on the model, file format and hardware. The bundled PolyStrata engine covers gfx1100, gfx1101, gfx1102 and gfx1151. Gamma’s additional Qwen4 DFlash2 and Loop engine builds target gfx1100.
 
 Download both `.deb` files and `SHA256SUMS` from this page. Open a terminal in the download folder and run
 
@@ -29,7 +41,7 @@ sha256sum -c SHA256SUMS && sudo apt install ./polystrata_0.2.28+poly.14~rc.1-17_
 
 Open **PolyStrata** from Applications and choose your model under **Models**. The companion package contains the Unsloth Qwen4 MTP layer. Your base model and personal LoRA adapters are installed separately.
 
-The release checks cover apt installation, the desktop host self-test, engine startup and the MTP data checksums. GPU inference requires compatible hardware.
+Verified locally on Ubuntu with both packages installed, the desktop host self-test, the installed ThinkingCap catalog and download plans, native-control regressions, and package checksums. ThinkingCap inference was not benchmarked and its weights are not bundled. The same Debian packages are supplied for the listed distributions. This build has not been retested in Mint or Debian containers. The full repository check reports documentation link and release-manifest failures; several other steps could not run because the default environment lacks npm, Ninja and pytest. The packaged desktop self-test, TypeScript check, frontend build and targeted regressions were run separately.
 """
     def gh(*args):
         return subprocess.check_output(["gh", *args], text=True)
