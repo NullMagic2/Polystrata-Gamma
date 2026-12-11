@@ -41,6 +41,9 @@ def save_json(path, data):
 
 
 def pack(root, output):
+    launcher = root / "usr/bin/polystrata"
+    if launcher.exists():
+        launcher.chmod(0o755)
     control = root / "DEBIAN/control"
     size = subprocess.check_output(["du", "-sk", "--apparent-size", root / "usr"], text=True).split()[0]
     control.write_text(re.sub(r"(?m)^Installed-Size: .*", f"Installed-Size: {size}", control.read_text()))
