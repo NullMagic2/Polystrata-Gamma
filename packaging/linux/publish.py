@@ -55,8 +55,8 @@ Verified locally on Ubuntu with both packages installed, the desktop host self-t
         return subprocess.check_output(["gh", *args], text=True)
 
     def release():
-        release_id = gh("release", "view", tag, "--json", "databaseId", "--jq", ".databaseId").strip()
-        data = json.loads(gh("api", f"repos/{repo}/releases/{release_id}"))
+        api_url = gh("release", "view", tag, "--json", "apiUrl", "--jq", ".apiUrl").strip()
+        data = json.loads(gh("api", api_url))
         return {"assets": data["assets"], "isDraft": data["draft"]}
 
     existing = subprocess.run(["gh", "release", "view", tag], capture_output=True)
