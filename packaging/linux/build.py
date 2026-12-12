@@ -14,11 +14,11 @@ from sampling.platform_policy import apply as integrate_platform
 from sampling.integrate import integrate
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14~rc.1-29"
+VERSION = "0.2.28+poly.14-30"
 FILE_VERSION = VERSION.replace("~", ".")
-POLY_COMMIT = "0903bdb96a62a24317eb1bc441ce70f952f44546"
+POLY_COMMIT = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d"
 DESKTOP_SHA = "bcac6276f3f131f69cf163eb8ee229d5258c9926f98b6fdca1d380a474dbacf3"
-POLY_TAG = "v0.2.20-poly.14-rc.1"
+POLY_TAG = "v0.2.20-poly.14"
 SEED = "560f0a72c65311e280c11359215faa073180accbc8a2727fc35b168af433811f"
 HERE = Path(__file__).resolve().parent
 ENGINES = {
@@ -119,7 +119,7 @@ def build(seed, output, ui_dist):
             info[name + "_sha256"] = expected
         poly = info_path.parent / "strata-poly"
         subprocess.run(["zstd", "-qd", HERE / "strata-poly.zst", "-o", poly], check=True)
-        if digest(poly) != "e8e1f92bf2184da94d489e8558f4386a161d129b3c8565ef9d853d77b188aadc":
+        if digest(poly) != "59ea41d455e1f638301eeba80b1029c01d64fed7deb0865882ae119ba2ed0da7":
             raise ValueError("Rebuilt engine checksum failed: strata-poly")
         poly.chmod(0o755)
         info["strata-poly_sha256"] = digest(poly)

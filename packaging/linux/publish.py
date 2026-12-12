@@ -20,19 +20,19 @@ for asset in assets[:-1]:
         raise ValueError(f"Local package checksum mismatch: {asset.name}")
 with sums.open("rb") as stream:
     expected[sums.name] = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
-if assets[0].name != "polystrata-gamma_0.2.28+poly.14.rc.1-27_amd64.deb":
-    raise ValueError("Expected the revision 27 package")
+if assets[0].name != "polystrata-gamma_0.2.28+poly.14-30_amd64.deb":
+    raise ValueError("Expected the revision 30 package")
 os.environ["GH_REPO"] = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("debian", "Debian 13"), ("mint", "Linux Mint 22.3"), ("ubuntu", "Ubuntu 24.04 and 26.04 LTS")):
-    tag = f"v0.2.28-poly.14-rc.1-27-{distro}"
-    release_title = f"Polystrata-γ · Revision 27 for {title}"
-    notes = f"""Run local language models and chat on **{title} (amd64)** with Polystrata-γ. This release includes the Studio desktop interface and the PolyStrata poly.14-rc.1 engine.
+    tag = f"v0.2.28-poly.14-30-{distro}"
+    release_title = f"Polystrata-γ · Revision 30 for {title}"
+    notes = f"""Run local language models and chat on **{title} (amd64)** with Polystrata-γ. This release includes the Studio desktop interface and the PolyStrata poly.14 engine.
 
-## What’s new in revision 27
+## What’s new in revision 30
 
-Gamma recognizes the three-file ThinkingCap Qwen4 variants from Hugging Face. Select **Resume** to verify and install a completed download in place.
-
-When the main graphics card uses the Slate-XTX 7900 driver, Gamma hides the RAM and GPU memory reservation controls in Models, Expert mode, Settings and initial setup. Live memory readings stay visible. Your saved limits remain available if you switch to a different main GPU.
+- Resume three-part ThinkingCap Qwen4 downloads in place. Gamma reuses verification for unchanged files and keeps the model selectable after an empty session. The model manager now recognizes the download as soon as installation finishes.
+- On AMD, Gamma avoids repeating setup for an unavailable image reader. When Slate-XTX 7900 is the main driver, Gamma leaves desktop memory reservations to the driver. The engine keeps its own minimum working space.
+- This build integrates PolyStrata poly.14 engine and server fixes, including DFlash2 synchronization and reasoning-loop recovery. Gamma keeps the Studio chat interface, LoRA controls, drafting options and Loop support for compatible models.
 
 ## Install or upgrade
 

@@ -1299,6 +1299,11 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
      if(!id || (POLY_FAMILIES.has(values.family) && !snapshot.installed?.models?.some(m=>m.model===id && m.ready)))
        throw new Error('Could not identify the installed model.');
      hubLibrary.remember(id,download,values);
+     // install() read the library before the receipt existed. Publish ownership
+     // with job completion, even if the next device refresh is still pending.
+     const library=snapshot.installed;
+     if(library?.models) snapshot={...snapshot,installed:{...library,
+       models:library.models.map(m=>m.model===id ? {...m,hubManaged:true} : m)}};
      return result;
    }
    let completion;

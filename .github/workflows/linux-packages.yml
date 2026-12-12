@@ -26,6 +26,10 @@ jobs:
       - name: Test LoRA, drafting, sampling and cancellation
         run: |
           python3 packaging/ubuntu/test-model-resources.py
+          python3 packaging/ubuntu/test-poly-verification.py
+          PYTHONPATH=terminal python3 -m unittest discover -s terminal/tests/terminal -p test_poly_profile.py
+          PYTHONPATH=terminal python3 -m unittest serve.test_slate_memory
+          node --test --test-isolation=none app/host/tests/driver-reserve.test.mjs app/host/tests/computer-use-reserve.test.mjs
           PYTHONPATH=terminal python3 terminal/serve/test_global_sampling.py
           PYTHONPATH=terminal python3 terminal/serve/test_release_memory.py
           node --test app/host/tests/lora-adapters.test.mjs app/host/tests/drafting.test.mjs

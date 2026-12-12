@@ -6750,6 +6750,7 @@ class SilentEngine(unittest.TestCase):
             engine.proc.poll.return_value = -6
             self.assertIn("a hang it caught", engine.death_note())
 
+    @mock.patch("serve.server.rttime_limit_note", new=lambda: "")  # Ordinary session, independent of the host desktop limit.
     def test_death_note_names_a_crash_signal(self):
         # only SIGKILL is what Linux sends a program short of RAM; a crash must not be blamed on RAM
         import tempfile
@@ -6767,6 +6768,7 @@ class SilentEngine(unittest.TestCase):
             engine.proc.poll.return_value = -9
             self.assertIn("running out of RAM", engine.death_note())
 
+    @mock.patch("serve.server.rttime_limit_note", new=lambda: "")  # Ordinary session, independent of the host desktop limit.
     def test_death_note_names_a_full_graphics_card_on_an_abort(self):
         # #5078: exit -6 after "cudaMalloc ... out of memory" is the card, not RAM: no "check dmesg" for it; the same abort without that line keeps the RAM hint
         import tempfile
@@ -8644,3 +8646,35 @@ class StrataPinHttpAndPreemption(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+
+class ElasticVisionVramReset(unittest.TestCase):
+    """PR #611 regression: Service.vram(None) while vision_held=True keeps startup reserve + elastic_mib."""
+
+    def test_vram_none_while_vision_held_preserves_startup_reserve(self):
+        seen = []
+
+        class FakeEngine:
+            def alive(self):
+                return True
+
+            def vram(self, reserve_mib, device=None):
+                seen.append((reserve_mib, device))
+                return {"vram_free_mib": 2000, "expert_cache_mib": 4000,
+                        "expert_cache_full_mib": 4000, "expert_slots": 16}
+
+        svc = Service(FakeEngine(), ByteTokenizer(), ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        svc._engine_has_vram_command = lambda: True
+        svc._poly_startup_reserve = lambda: 512
+        svc.vision = SimpleNamespace(elastic_mib=900)
+        svc.vision_held = True
+
+        # Resetting to default (None) while vision is active must add startup reserve + elastic_mib.
+        svc.vram(None)
+        # Explicit 0 stays 0 + elastic_mib.
+        svc.vram(0)
+        # With vision not held, None passes through unchanged.
+        svc.vision_held = False
+        svc.vram(None)
+
+        self.assertEqual(seen, [(1412, None), (900, None), (None, None)])
