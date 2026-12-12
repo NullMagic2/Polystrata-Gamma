@@ -18,6 +18,11 @@ jobs:
       - name: Test model downloads and language preferences
         working-directory: app/host
         run: node --test --test-isolation=none tests/hugging-face.test.mjs tests/language-preferences.test.mjs tests/languages-and-catalog.test.mjs
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install the DFlash2 fixture dependency
+        run: python3 -m pip install --only-binary=:all: numpy==2.2.6
       - name: Test LoRA, drafting, sampling and cancellation
         run: |
           python3 packaging/ubuntu/test-model-resources.py
