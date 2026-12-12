@@ -1,0 +1,17 @@
+/* Only the software retry gets these styles. Keep scrolling and progress feedback. */
+:root {
+  --st-material-thin: none !important;
+  --st-material-regular: none !important;
+  --st-material-thick: none !important;
+  --st-material-tint: var(--st-surface) !important;
+  --st-material-tint-strong: var(--st-surface) !important;
+  --st-specular: transparent !important;
+  --st-specular-soft: transparent !important;
+}
+*, *::before, *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.checks[data-scanning="true"]::after, .ready__ring::after {
+  animation: none !important;
+}

@@ -390,8 +390,9 @@ pub fn restart_after_update() -> i32 {
 
 fn spawn_window(port: u16, token: &str) -> std::io::Result<Child> {
     let exe = std::env::current_exe()?;
-    Command::new(exe)
-        .arg("--window-child")
+    let mut cmd = Command::new(exe);
+    renderer_choice::configure_window(&mut cmd, false);
+    cmd.arg("--window-child")
         .env("STRATA_WINDOW_PORT", port.to_string())
         .env("STRATA_SHUTDOWN_TOKEN", token)
         .env(SHELL_PID_ENV, std::process::id().to_string())
@@ -502,7 +503,8 @@ pub fn run(opts: &Options) -> i32 {
     }
 
     let log = Log::open();
-    let (host_ring, window_ring) = (Ring::default(), Ring::default());
+    let host_ring = Ring::default();
+    let mut window_ring = Ring::default();
     let exe = std::env::current_exe().unwrap_or_default();
     let res = crate::packaged_resource_dir(&exe).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
     let port = match crate::pick_stable_port() {
@@ -545,27 +547,22 @@ pub fn run(opts: &Options) -> i32 {
     let me = std::process::id();
     write_session(&Session { pid: me, port, token: token.clone(), mode: mode.into() });
 
-    let start_window = |shared_memory: bool| {
+    let start_window = |software: bool, ring: &Ring| {
         let mut c = Command::new(std::env::current_exe()?);
         c.arg("--window-child").env("STRATA_WINDOW_PORT", port.to_string()).env("STRATA_SHUTDOWN_TOKEN", &token)
             .env(SHELL_PID_ENV, me.to_string()).stdin(Stdio::null());
-        if shared_memory {
-            // Keep WebKit's renderer enabled; change only its buffer transport.
-            c.env(renderer_choice::FORCE_SHM, "1");
-        }
-        spawn_logged(&mut c, "window", &window_ring, &log)
+        renderer_choice::configure_window(&mut c, software);
+        spawn_logged(&mut c, "window", ring, &log)
     };
     let mut window: Option<Child> = None;
-    let configured = renderer_choice::manually_configured(|name| std::env::var_os(name).is_some());
     let mut retried = false;
-    log.line("shell", if configured { "Window rendering: keeping explicit environment settings" }
-        else { "Window rendering: automatic WebKit EGL/GBM capability negotiation" });
-    let started_at = Instant::now();
+    let mut started_at = Instant::now();
     if opts.browser {
         say(&log, &browser_chosen_line(port));
         switch_host_to_browser(port, &token, "chosen", "");
     } else {
-        let started = start_window(false);
+        log.line("shell", "Window rendering: automatic WebKit selection");
+        let started = start_window(false, &window_ring);
         match started {
             Ok(c) => window = Some(c),
             Err(e) => {
@@ -592,10 +589,10 @@ pub fn run(opts: &Options) -> i32 {
         }
         let Some(w) = window.as_mut() else { continue };
         let window_pid = w.id();
-        let can_retry = renderer_choice::may_retry(started_at.elapsed(), retried, configured);
+        let starting = started_at.elapsed() < renderer_choice::STARTUP;
         let status = match w.try_wait() {
             Ok(Some(status)) => status,
-            Ok(None) if can_retry && renderer_choice::repeated_buffer_failure(&window_ring.tail(32)) => {
+            Ok(None) if starting && renderer_choice::repeated_buffer_failure(&window_ring.tail(32)) => {
                 if w.kill().is_err() { continue; }
                 match w.wait() { Ok(status) => status, Err(_) => continue }
             }
@@ -608,12 +605,14 @@ pub fn run(opts: &Options) -> i32 {
             crate::stop_host_child(&mut host, Some(port), Some(&token));
             break 0;
         }
-        if can_retry {
+        if starting && !retried {
             retried = true;
-            say(&log, &format!("Window startup failed ({}). Retrying once with WebKit shared-memory buffer transport.", describe_exit(&status)));
-            match start_window(true) {
+            say(&log, &format!("Window startup failed ({}). Retrying once with software rendering.", describe_exit(&status)));
+            window_ring = Ring::default();
+            started_at = Instant::now();
+            match start_window(true, &window_ring) {
                 Ok(child) => { window = Some(child); continue; }
-                Err(e) => say(&log, &format!("Could not start the shared-memory window: {e}")),
+                Err(e) => say(&log, &format!("Could not start the software window: {e}")),
             }
         }
         // The window stopped without being closed: keep PolyStrata running and move to the browser.

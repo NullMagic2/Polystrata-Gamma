@@ -1126,14 +1126,18 @@ fn open_window(app: &tauri::App, port: u16, shell_token: &str) -> Result<(), Box
     {
         use gtk::prelude::*;
         // A WebKit web process can crash during initialization while its GTK window survives.
-        let app_handle = app.handle().clone();
         let created = Instant::now();
         window.with_webview(move |platform| {
             use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
-            platform.inner().connect_web_process_terminated(move |_, reason| {
+            let view = platform.inner();
+            if std::env::var_os(renderer_choice::FORCE_SHM).is_some() {
+                renderer_choice::use_software(&view);
+            }
+            view.connect_web_process_terminated(move |_, reason| {
                 if created.elapsed() < renderer_choice::STARTUP && reason == WebProcessTerminationReason::Crashed {
                     eprintln!("WebKit web process crashed during window startup");
-                    app_handle.exit(1);
+                    // Only this child exits. A normal Tauri close would stop the host.
+                    std::process::exit(1);
                 }
             });
         })?;

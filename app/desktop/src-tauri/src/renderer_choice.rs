@@ -1,23 +1,41 @@
-//! Let WebKit negotiate DMA-BUF on the current display. The supervisor can retry the window once
-//! with shared-memory transport if negotiation repeatedly fails or the window dies during startup.
-//! GPU names and kernel module names do not describe EGL/GBM capabilities; WebKit checks those itself.
+//! Linux window rendering is automatic on every fresh start. Only the replacement
+//! window gets software rendering. The host and inference engine keep their environment.
+use std::process::Command;
 use std::time::Duration;
 
-pub const FORCE_SHM: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
-pub const OVERRIDES: &[&str] = &[
-    "WEBKIT_DISABLE_DMABUF_RENDERER", FORCE_SHM, "WEBKIT_DISABLE_COMPOSITING_MODE",
-    "LIBGL_ALWAYS_SOFTWARE", "__NV_DISABLE_EXPLICIT_SYNC",
-];
-
-/// Even an explicit "0" is a choice. Automatic recovery must not override it.
-pub fn manually_configured(mut present: impl FnMut(&str) -> bool) -> bool {
-    OVERRIDES.iter().any(|name| present(name))
-}
-
-pub fn may_retry(elapsed: Duration, attempted: bool, configured: bool) -> bool {
-    !attempted && !configured && elapsed < STARTUP
-}
 pub const STARTUP: Duration = Duration::from_secs(10);
+pub const FORCE_SHM: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
+
+pub fn configure_window(cmd: &mut Command, software: bool) {
+    // An inherited desktop workaround must neither disable negotiation nor veto recovery.
+    for name in [
+        "WEBKIT_DISABLE_DMABUF_RENDERER", FORCE_SHM, "WEBKIT_DISABLE_COMPOSITING_MODE",
+        "LIBGL_ALWAYS_SOFTWARE", "__NV_DISABLE_EXPLICIT_SYNC",
+    ] {
+        cmd.env_remove(name);
+    }
+    if software {
+        // Set both before GTK starts. Shared transport alone still permits GPU rendering.
+        cmd.env("LIBGL_ALWAYS_SOFTWARE", "true").env(FORCE_SHM, "1");
+    }
+}
+
+pub fn use_software(view: &webkit2gtk::WebView) {
+    use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, UserContentInjectedFrames,
+        UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebViewExt};
+    if let Some(settings) = view.settings() {
+        settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+        settings.set_enable_smooth_scrolling(true);
+        eprintln!("Software window: WebKit acceleration {:?}, smooth scrolling {}",
+            settings.hardware_acceleration_policy(), settings.enables_smooth_scrolling());
+    }
+    if let Some(manager) = view.user_content_manager() {
+        manager.add_style_sheet(&UserStyleSheet::new(
+            include_str!("software-window.css"), UserContentInjectedFrames::TopFrame,
+            UserStyleLevel::User, &[], &[],
+        ));
+    }
+}
 
 /// WebKitGTK can keep the native window alive while failing to produce buffers. A single failure
 /// may be recoverable (for example, WebKit tries another format).
@@ -34,15 +52,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manual_renderer_choices_and_a_completed_retry_are_respected() {
-        assert!(!manually_configured(|_| false));
-        for name in OVERRIDES {
-            assert!(manually_configured(|candidate| candidate == *name));
+    fn stale_overrides_cannot_disable_automatic_selection_or_recovery() {
+        for software in [false, true] {
+            let mut cmd = Command::new("window");
+            cmd.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1").env(FORCE_SHM, "0")
+                .env("LIBGL_ALWAYS_SOFTWARE", "0").env("STRATA_WINDOW_PORT", "47831");
+            configure_window(&mut cmd, software);
+            let values: std::collections::HashMap<_, _> = cmd.get_envs()
+                .map(|(k, v)| (k.to_str().unwrap(), v.and_then(|v| v.to_str()))).collect();
+            assert_eq!(values["WEBKIT_DISABLE_DMABUF_RENDERER"], None);
+            assert_eq!(values["LIBGL_ALWAYS_SOFTWARE"], software.then_some("true"));
+            assert_eq!(values[FORCE_SHM], software.then_some("1"));
+            assert_eq!(values["STRATA_WINDOW_PORT"], Some("47831"));
         }
-        assert!(may_retry(Duration::ZERO, false, false));
-        assert!(!may_retry(STARTUP, false, false));
-        assert!(!may_retry(Duration::ZERO, true, false));
-        assert!(!may_retry(Duration::ZERO, false, true));
     }
 
     #[test]

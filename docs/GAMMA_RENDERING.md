@@ -1,13 +1,13 @@
 # Desktop rendering on Linux
 
-Gamma lets the system WebKitGTK renderer negotiate EGL, GBM and DMA-BUF support. It does not classify graphics cards by kernel driver name. Mesa-supported hardware, including the Slate-XTX 7900 driver, can use the accelerated path when the display stack supports it. Gamma does not force a Mesa library or GPU, so the system’s normal graphics selection still applies.
+Gamma asks WebKitGTK to choose how to draw the window each time you open the app. WebKit checks which graphics features are available on your display. This works with custom kernel driver names such as Slate-XTX 7900.
 
-During the first ten seconds, a crashed window or repeated buffer allocation/import failures can trigger one retry with `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`. This changes buffer transport while keeping WebKit’s renderer enabled. If that retry fails, Gamma keeps the host running and opens its browser interface. A normal window close does not retry. Recovery does not unload or reload the model.
+If the window or web process crashes during the first ten seconds, or WebKit repeatedly fails to create or import display buffers, Gamma retries once using the CPU. The second window keeps smooth scrolling enabled and removes backdrop blur and decorative scanning animations. Your saved appearance preferences stay intact. Scrolling speed depends on your CPU, display resolution and page content.
 
-Explicit environment settings take precedence, including `WEBKIT_DISABLE_DMABUF_RENDERER`, `WEBKIT_DMABUF_RENDERER_FORCE_SHM`, `WEBKIT_DISABLE_COMPOSITING_MODE`, `LIBGL_ALWAYS_SOFTWARE` and `__NV_DISABLE_EXPLICIT_SYNC`. Even a value of `0` counts as an explicit choice. Gamma does not persist automatic fallback settings between launches.
+The retry replaces only the window. The host keeps running with the same model and session. If the retry fails, Gamma opens the browser interface. Closing the window normally ends the session as usual. Recovery requires a responsive operating system.
 
-The desktop startup log records automatic negotiation, explicit settings or a shared-memory retry. **Save logs** in diagnostics includes the rendering environment. Setting an explicit software-rendering override may still reduce performance.
+Gamma clears the five previous WebKit, Mesa and NVIDIA rendering overrides for its own window at launch. This keeps old workarounds from blocking automatic selection or recovery. Gamma leaves the system environment, host and inference engine alone.
 
-This removes Gamma’s blanket fallback for unknown drivers. It cannot guarantee accelerated rendering when WebKit, Mesa, the display server or the kernel driver cannot provide it. Frame-rate gains depend on the system and workload.
+The startup log records when the window retries and which WebKit acceleration policy it used. You can collect it with **Save logs** in diagnostics.
 
-WebKit documents its [hardware acceleration policy](https://webkitgtk.org/reference/webkit2gtk/stable/property.Settings.hardware-acceleration-policy.html). Its [buffer transport implementation](https://sources.debian.org/src/webkit2gtk/2.52.6-1/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp/) checks EGL/GBM capabilities and provides the shared-memory transport setting.
+See [WebKit’s hardware acceleration policy](https://webkitgtk.org/reference/webkit2gtk/stable/property.Settings.hardware-acceleration-policy.html) and [Mesa’s software rendering setting](https://docs.mesa3d.org/envvars.html#envvar-LIBGL_ALWAYS_SOFTWARE).
