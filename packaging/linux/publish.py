@@ -22,13 +22,14 @@ with sums.open("rb") as stream:
     expected[sums.name] = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 repo = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("ubuntu", "Ubuntu 24.04 and 26.04 LTS"), ("mint", "Linux Mint 22.3"), ("debian", "Debian 13")):
-    tag = f"v0.2.28-poly.14-rc.1-18-{distro}"
-    download_base = f"https://github.com/{repo}/releases/download/v0.2.28-poly.14-rc.1-18-ubuntu"
+    tag = f"v0.2.28-poly.14-rc.1-19-{distro}"
+    download_base = f"https://github.com/{repo}/releases/download/v0.2.28-poly.14-rc.1-19-ubuntu"
     links = "\n".join(f"- [{asset.name}]({download_base}/{asset.name})" for asset in assets)
-    notes = f"""Run **Polystrata-gamma 0.2.28+poly.14~rc.1-18** on **{title} (amd64)**. This fork of PolyStrata brings the model manager and chat back to the Linux desktop.
+    notes = f"""Run **Polystrata-gamma 0.2.28+poly.14~rc.1-19** on **{title} (amd64)**. This fork of PolyStrata brings the model manager and chat back to the Linux desktop.
 
 This release integrates **PolyStrata poly.14-rc.1** with Gamma’s desktop interface.
 
+- Let WebKit and Mesa negotiate desktop rendering from EGL/GBM capabilities, including custom kernel drivers such as Slate-XTX 7900. A startup buffer failure can retry once with shared-memory transport. Explicit rendering overrides are preserved.
 - Choose **ThinkingCap Qwen4-35B-A3B** in Models, with IQ4_XS, Q4_K_M, Q6_K, Q8_0 and BF16 GGUF versions and its embedded MTP head. All three shards are pinned to a published revision and verified by size and SHA-256.
 - Browse Qwen4 GSQ-RCO builds in the graphical model picker.
 - Gamma’s automatic updates, background release checks and release notices have been removed. Install Gamma releases with your system package manager.
@@ -44,14 +45,14 @@ The same packages support Ubuntu, Mint and Debian. Download the shared assets ho
 Download the desktop `.deb` file and `SHA256SUMS`. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-18_amd64.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-19_amd64.deb
 ```
 
 The **polystrata-gamma** installer contains PolyStrata, the GUI and their required software runtimes. It bundles no model weights or adapters. Python has one shared runtime. The hardware-specific AMD runtime is fetched separately on first use and cached. The installer replaces the older `polystrata` package and removes its mandatory `polystrata-qwen4-mtp` companion.
 
 Choosing DFlash2, Loop or explicit Qwen4 MTP prepares only the corresponding checksum-pinned resources in `$XDG_DATA_HOME/polystrata/model-resources`. Preparation is cached and cancellation stops the converter before another load proceeds. The first download may include the original checkpoint used to generate the smaller runtime file.
 
-Verified locally on Ubuntu with the desktop package installed, the desktop host self-test, the installed ThinkingCap catalog and download plans, native-control regressions, and package checksums. ThinkingCap inference was not benchmarked and its weights are not bundled. The same Debian package is supplied for the listed distributions. This build has not been retested in Mint or Debian containers. The full repository check reports documentation link and release-manifest failures; several other steps could not run because the default environment lacks npm, Ninja and pytest. The packaged desktop self-test, TypeScript check, frontend build and targeted regressions were run separately.
+Validation for this build: all 56 Rust desktop tests passed, the isolated offline packaged-host self-test passed, and the desktop patch and package checksums were verified. Accelerated window rendering and frame-rate improvements have not been verified on the custom Slate driver. No model inference benchmark was run. The same Debian package is supplied for the listed distributions; Mint and Debian container tests were not rerun. The full repository check reports existing documentation link and release-manifest failures; ten other steps could not run because the default environment lacks npm, Ninja or pytest. The frontend and inference binaries are unchanged from Gamma -18.
 """
     def gh(*args):
         return subprocess.check_output(["gh", *args], text=True)
@@ -67,7 +68,7 @@ Verified locally on Ubuntu with the desktop package installed, the desktop host 
             file.write(notes)
             file.flush()
             gh("release", "create", tag, "--draft", "--target", os.environ["GITHUB_SHA"],
-               "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-18 for {title}", "--notes-file", file.name)
+               "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-19 for {title}", "--notes-file", file.name)
     info = release()
     if distro == "ubuntu":
         remote = {a["name"]: a["digest"] for a in info["assets"]}
@@ -85,5 +86,5 @@ Verified locally on Ubuntu with the desktop package installed, the desktop host 
         gh("release", "edit", tag, "--notes-file", file.name)
     gh("release", "edit", tag, "--draft=false", "--prerelease=false",
        "--latest=" + str(distro == "ubuntu").lower(),
-       "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-18 for {title}")
+       "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-19 for {title}")
     print(f"https://github.com/{repo}/releases/tag/{tag}", flush=True)

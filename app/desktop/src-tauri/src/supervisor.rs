@@ -23,6 +23,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::desktoplog::{self, say, Log, Ring};
+use crate::renderer_choice;
 
 pub const BROWSER_NOTICE: &str = "PolyStrata opened in your browser because the app window couldn't start on this computer.";
 
@@ -544,16 +545,27 @@ pub fn run(opts: &Options) -> i32 {
     let me = std::process::id();
     write_session(&Session { pid: me, port, token: token.clone(), mode: mode.into() });
 
+    let start_window = |shared_memory: bool| {
+        let mut c = Command::new(std::env::current_exe()?);
+        c.arg("--window-child").env("STRATA_WINDOW_PORT", port.to_string()).env("STRATA_SHUTDOWN_TOKEN", &token)
+            .env(SHELL_PID_ENV, me.to_string()).stdin(Stdio::null());
+        if shared_memory {
+            // Keep WebKit's renderer enabled; change only its buffer transport.
+            c.env(renderer_choice::FORCE_SHM, "1");
+        }
+        spawn_logged(&mut c, "window", &window_ring, &log)
+    };
     let mut window: Option<Child> = None;
+    let configured = renderer_choice::manually_configured(|name| std::env::var_os(name).is_some());
+    let mut retried = false;
+    log.line("shell", if configured { "Window rendering: keeping explicit environment settings" }
+        else { "Window rendering: automatic WebKit EGL/GBM capability negotiation" });
+    let started_at = Instant::now();
     if opts.browser {
         say(&log, &browser_chosen_line(port));
         switch_host_to_browser(port, &token, "chosen", "");
     } else {
-        let started = std::env::current_exe().and_then(|exe| {
-            let mut c = Command::new(exe);
-            c.arg("--window-child").env("STRATA_WINDOW_PORT", port.to_string()).env("STRATA_SHUTDOWN_TOKEN", &token).env(SHELL_PID_ENV, me.to_string()).stdin(Stdio::null());
-            spawn_logged(&mut c, "window", &window_ring, &log)
-        });
+        let started = start_window(false);
         match started {
             Ok(c) => window = Some(c),
             Err(e) => {
@@ -580,13 +592,29 @@ pub fn run(opts: &Options) -> i32 {
         }
         let Some(w) = window.as_mut() else { continue };
         let window_pid = w.id();
-        let Ok(Some(status)) = w.try_wait() else { continue };
+        let can_retry = renderer_choice::may_retry(started_at.elapsed(), retried, configured);
+        let status = match w.try_wait() {
+            Ok(Some(status)) => status,
+            Ok(None) if can_retry && renderer_choice::repeated_buffer_failure(&window_ring.tail(32)) => {
+                if w.kill().is_err() { continue; }
+                match w.wait() { Ok(status) => status, Err(_) => continue }
+            }
+            _ => continue,
+        };
         window = None;
         if status.success() {
             // the person closed the window: stop the host and the engines this app started, as before
             log.line("shell", "the window was closed: stopping the host");
             crate::stop_host_child(&mut host, Some(port), Some(&token));
             break 0;
+        }
+        if can_retry {
+            retried = true;
+            say(&log, &format!("Window startup failed ({}). Retrying once with WebKit shared-memory buffer transport.", describe_exit(&status)));
+            match start_window(true) {
+                Ok(child) => { window = Some(child); continue; }
+                Err(e) => say(&log, &format!("Could not start the shared-memory window: {e}")),
+            }
         }
         // The window stopped without being closed: keep PolyStrata running and move to the browser.
         window_failed(&describe_exit(&status), window_pid, &window_ring, &host_ring, &log, port, &token);

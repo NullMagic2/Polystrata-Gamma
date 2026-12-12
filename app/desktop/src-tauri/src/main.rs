@@ -45,7 +45,7 @@ mod shell;
 // Plain std, built on every platform so its decisions are tested everywhere; only the Linux window process uses it.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod fontguard;
-// The same for the DMA-BUF renderer choice (#5417).
+#[cfg(target_os = "linux")]
 mod renderer_choice;
 #[cfg(target_os = "linux")]
 mod supervisor;
@@ -990,15 +990,6 @@ fn main() {
     #[cfg(not(target_os = "linux"))]
     desktoplog::init_startup(self_test_path(&args).is_none());
     contain_app();
-    #[cfg(target_os = "linux")]
-    {
-        // WebKitGTK's DMA-BUF renderer shows a blank window on several NVIDIA + Wayland desktops (and some virtual GPUs); the plain
-        // renderer always works but paints on the CPU, which made typing and scrolling crawl on a 4K Radeon desktop (#5417). It
-        // is chosen only where it is needed (renderer_choice.rs). Anyone who set the variable themselves keeps their choice.
-        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() && renderer_choice::disable_dmabuf_here(std::path::Path::new("/sys")) {
-            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-        }
-    }
     if let Some(path) = self_test_path(&args) {
         let code = run_self_test(&path);
         std::process::exit(code);
@@ -1134,6 +1125,18 @@ fn open_window(app: &tauri::App, port: u16, shell_token: &str) -> Result<(), Box
     #[cfg(target_os = "linux")]
     {
         use gtk::prelude::*;
+        // A WebKit web process can crash during initialization while its GTK window survives.
+        let app_handle = app.handle().clone();
+        let created = Instant::now();
+        window.with_webview(move |platform| {
+            use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
+            platform.inner().connect_web_process_terminated(move |_, reason| {
+                if created.elapsed() < renderer_choice::STARTUP && reason == WebProcessTerminationReason::Crashed {
+                    eprintln!("WebKit web process crashed during window startup");
+                    app_handle.exit(1);
+                }
+            });
+        })?;
         let gtk_window = window.gtk_window()?;
         gtk_window.set_icon_name(Some("polystrata"));
         let icon = gtk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(

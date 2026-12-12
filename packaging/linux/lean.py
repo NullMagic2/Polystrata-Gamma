@@ -56,6 +56,7 @@ def compact(lib, repo):
         source = repo / 'upstream/polystrata/docs' / name
         if source.exists():
             shutil.copy2(source, lib / 'docs' / name)
+    shutil.copy2(repo / 'docs/GAMMA_RENDERING.md', lib / 'docs/GAMMA_RENDERING.md')
     for name in ('gamma_model_resources.py', 'model-resources.json'):
         shutil.copy2(repo / 'packaging/ubuntu' / name, lib / 'integrations' / name)
     # The native Qwen4 converter is used only after MTP is selected.

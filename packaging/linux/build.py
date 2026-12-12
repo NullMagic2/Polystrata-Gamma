@@ -14,10 +14,10 @@ from sampling.platform_policy import apply as integrate_platform
 from sampling.integrate import integrate
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14~rc.1-18"
+VERSION = "0.2.28+poly.14~rc.1-19"
 FILE_VERSION = VERSION.replace("~", ".")
 POLY_COMMIT = "0903bdb96a62a24317eb1bc441ce70f952f44546"
-DESKTOP_SHA = "52b6bf9b1bbc0f99f1bc36f0ca5d03f89a145eb9c721c736abfa828d9fe6fc2f"
+DESKTOP_SHA = "f0c8049ebfd274b45f51b8d1be9c50ebec95b6dbad76925bcd363cb9e8e8f476"
 POLY_TAG = "v0.2.20-poly.14-rc.1"
 SEED = "560f0a72c65311e280c11359215faa073180accbc8a2727fc35b168af433811f"
 HERE = Path(__file__).resolve().parent
@@ -133,7 +133,7 @@ def build(seed, output, ui_dist):
         save_json(stamp_file, {**stamp, "src": source_hash, "archs": ["gfx1100", "gfx1101", "gfx1102", "gfx1151"], "commit": POLY_COMMIT})
 
         provenance = json.loads((app / LIB / "PROVENANCE.json").read_text())
-        provenance.update(package="polystrata-gamma", draft_model_bundled=False, model_resources_bundled=False, gpu_runtime_bundled=False, version=VERSION, tag=POLY_TAG, commit=POLY_COMMIT, engine_sha256=digest(poly), dflash2=info, seed_package_sha256=SEED)
+        provenance.update(package="polystrata-gamma", draft_model_bundled=False, model_resources_bundled=False, gpu_runtime_bundled=False, version=VERSION, desktop_sha256=DESKTOP_SHA, tag=POLY_TAG, commit=POLY_COMMIT, engine_sha256=digest(poly), dflash2=info, seed_package_sha256=SEED)
         for path in (app / LIB / "PROVENANCE.json", app / DOC / "provenance.json"):
             save_json(path, provenance)
         (app / LIB / "PACKAGE_VERSION").write_text(VERSION + "\n")
