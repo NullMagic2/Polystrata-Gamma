@@ -6,7 +6,7 @@ import {completedPolyTransfer,inspectHub, downloadHub, hubSelection} from './hug
 
 // One transfer at a time. Network and file I/O never take the engine lock.
 // A restart leaves a paused transfer, with no bearer token on disk.
-export function createHubTransfer({directory,root,control,catalog,installed=()=>[],fetcher=fetch,emit,idle,prepare}) {
+export function createHubTransfer({directory,root,installRoot,control,catalog,installed=()=>[],fetcher=fetch,emit,idle,prepare}) {
   const journal=join(directory,'hub-transfer.json');
   let preparing=false,record=null, task=null, abort=null, phase='paused', error='', bytes=0, file='';
   try {
@@ -81,6 +81,7 @@ export function createHubTransfer({directory,root,control,catalog,installed=()=>
       if(Date.now()-last>350 || done===total){last=Date.now();emit();}
     },fetcher,{
       dir:record.dir,extra:info.extra,checked,
+      marks:info.status==='verified' && installRoot ? join(installRoot(),'marks') : null,
       start(dir,set){
         const parts=set.parts.map(p=>basename(p.path));
         const identities=record.identities??{};

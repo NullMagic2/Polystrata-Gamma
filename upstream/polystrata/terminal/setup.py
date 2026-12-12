@@ -1920,6 +1920,11 @@ def _kept_mark(path: Path) -> Path | None:
     try:
         st = path.stat()
         key = f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}"
+        if CONTROL:
+            # Also used by Gamma's Hub receiver. A replacement or an in-place
+            # rewrite with the original size and mtime must miss the cache.
+            key += f"|{st.st_dev}|{st.st_ino}|{_change_time_ns(path, st)}"
+            return home() / "marks" / (hashlib.sha256(key.encode()).hexdigest() + ".done")
     except OSError:
         return None
     return ROOT / "marks" / (hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:24] + ".done")
@@ -1970,7 +1975,7 @@ def _alt_reader_mark(path: Path) -> Path | None:
         key = f"alt-reader|{real}|{st.st_size}|{st.st_mtime_ns}|{_change_time_ns(real, st)}"
     except OSError:
         return None
-    return ROOT / "marks" / (hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:24] + ".done")
+    return home() / "marks" / (hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:24] + ".done")
 
 
 _OWN_DIRS: list = []                                   # --gguf-dir: folders of the person's own model files (a Hugging Face cache, a share)
@@ -1998,7 +2003,9 @@ def _is_own_file(path: Path) -> bool:
 
 def mark_text(path: Path) -> str | None:
     """The text of the finish mark of `path` (beside it, else the kept one), or None when it has none."""
-    for m in (path.with_name(path.name + ".done"), _kept_mark(path)):
+    kept = _kept_mark(path)
+    candidates = (kept,) if CONTROL and _is_own_file(path) else (path.with_name(path.name + ".done"), kept)
+    for m in candidates:
         try:
             if m is not None and m.exists():
                 return m.read_text(encoding="utf-8", errors="replace")
@@ -4605,7 +4612,10 @@ def verify_sha256(s: Path, size: int, sha: str, own: bool = False, repair=None, 
                  "it may be cut short or another version; your file was left as it is. Copy the whole published file into the folder")
         fail(f"{s.name} is {have:,} bytes, not {size:,}", "delete it and run setup again (the download restarts)")
     say(f"  checking {s.name} (SHA-256, {size / 1e9:.1f} GB) ...")
+    before = _kept_mark(s) if CONTROL and own else None
     digest = _hash_file(s, size)
+    if before is not None and _kept_mark(s) != before:
+        fail(f"{s.name} changed during verification", "wait for the file to finish changing and try again")
     server_same = False                                # the repair read the whole file from the server and found no block that differs
     if digest != sha and repair is not None and not own:
         say(f"  Some parts of {s.name} were damaged; downloading only those parts again.")
@@ -4643,13 +4653,15 @@ def sha256_matches(s: Path, size: int, sha: str) -> bool:
     """Whether a shard is the pinned file: its size, then its SHA-256 (the minutes of hashing are spent once: a match
     is kept in its finish mark).  Nothing is deleted or renamed: verify_poly_own() asks this of a file in the user's
     own folder."""
-    m = s.with_name(s.name + ".done")
-    if m.exists() and f"sha256 {sha}" in m.read_text(encoding="utf-8", errors="replace"):
-        return True
     if (s.stat().st_size if s.exists() else -1) != size:
         return False
+    if mark_text(s) == f"sha256 {sha}":
+        return True
+    before = _kept_mark(s)
     if _hash_file(s, size) != sha:
         return False
+    if before is None or _kept_mark(s) != before:
+        fail(f"{s.name} changed during verification", "wait for the file to finish changing and try again")
     mark(s, f"sha256 {sha}")
     return True
 
@@ -4691,8 +4703,7 @@ def verify_poly_own(s: Path, size: int, sha: str, family: str) -> None:
     """--gguf-dir's file for a strata-poly family: the pinned file, or another GGUF of the family's architecture (a
     fine-tune, another quantization: docs/FAQ.md), which the engine reads as it is.  Nothing in that folder is
     deleted."""
-    m = s.with_name(s.name + ".done")
-    if m.exists() and "own file" in m.read_text(encoding="utf-8", errors="replace"):
+    if mark_text(s) == "own file":
         return
     if sha256_matches(s, size, sha):
         return
@@ -13335,13 +13346,6 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
         run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(shards[0]), "--out", str(pack)],
             env=dict(os.environ, **gguf_py_env()))
     profile = pack / "expert-profile.txt"
-    # Control requires each referenced file to be nonempty before the first
-    # start. A zero count is neutral in strata-poly's text profile reader.
-    # Append mode preserves learned counts when reusing an existing pack.
-    if CONTROL:
-        with profile.open("a", encoding="ascii") as counts:
-            if counts.tell() == 0:
-                counts.write("0 0 0\n")
     ok(f"model prepared: {pack}")
 
     step(7, "writing the start script")

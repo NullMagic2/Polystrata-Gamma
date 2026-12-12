@@ -55,13 +55,20 @@ try:
                     families = s.tables()[1]
                     for family in result['families']:
                         spec = families.get(family['family'], {})
+                        # The Poly Qwen4 installer has a CUDA-only image reader.
+                        # Offering it on HIP forces a fresh setup on every Load.
+                        text_only = spec.get('arch') == 'qwen4exp' and s.hardware().get('engine_vendor') == 'amd'
+                        if text_only:
+                            family['images'] = False
                         for size in family['sizes']:
+                            if text_only:
+                                size.update(images=False, images_reader=None)
                             build = spec.get('models', {}).get(size['model'], {})
                             size['polyEngine'] = True
                             shards = hub_shards(spec, size['model'])
                             if shards:
                                 size['polyHub'] = shards
-                            if build.get('draft_model') or (spec.get('draft') and build.get('draft') != 'own'):
+                            if build.get('draft_model') or (spec.get('draft') not in (None, 'own', False) and build.get('draft') != 'own'):
                                 size['polyDraftExternal'] = True
                             if build.get('draft_model') or build.get('draft') == 'own' or spec.get('draft'):
                                 size['polyDraft'] = 'dflash2' if str(build.get('draft_model', '')).endswith('.safetensors') else 'mtp'

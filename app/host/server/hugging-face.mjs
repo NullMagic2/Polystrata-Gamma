@@ -171,7 +171,7 @@ function polyMatch(catalog, repo, path, file) {
 }
 
 // An interrupted handoff can finish offline. The journal supplies no trusted
-// digests. receive() will hash every byte against the bundled manifest again.
+// digests. receive() checks the file identity and the bundled digest.
 export function completedPolyTransfer(record,catalog) {
   if (!record.dir || record.restricted) return;
   const match=polyMatch(catalog,record.repo,record.path);
@@ -243,12 +243,25 @@ const statPart = async path=>{
 };
 
 // Recover the verified prefix hash without mapping weights or duplicating the file.
-async function receive(part,path,url,token,fetcher,signal,progress) {
+// Match setup.py's per-user _kept_mark. Changing a file invalidates its
+// verification even if a replacement preserved its size and modification time.
+function verificationMark(marks,path,st) {
+  const key=[path,st.size,st.mtimeNs,st.dev,st.ino,st.ctimeNs].join('|');
+  return join(marks,createHash('sha256').update(key).digest('hex')+'.done');
+}
+
+async function receive(part,path,url,token,fetcher,signal,progress,marks) {
   const complete=(await statPart(path))===part.bytes;
   const out=await open(path,(complete?constants.O_RDONLY:constants.O_RDWR|constants.O_CREAT)|constants.O_NOFOLLOW,0o600);
   try {
     const st=await out.stat();
     check(st.isFile() && st.nlink===1 && (complete ? st.size===part.bytes : st.size<=part.bytes),integrity);
+    const verified='sha256 '+part.hash.toLowerCase();
+    const prior=marks && complete && verificationMark(marks,path,await out.stat({bigint:true}));
+    if (prior) {
+      try { if (readFileSync(prior,'utf8')===verified) return; }
+      catch { /* Missing marks are a cache miss. */ }
+    }
     let offset=st.size,hash=createHash('sha256');
     if(offset) {
       for await(const chunk of out.createReadStream({autoClose:false,start:0,end:offset-1,highWaterMark:1024*1024})){
@@ -294,6 +307,16 @@ async function receive(part,path,url,token,fetcher,signal,progress) {
       if (!complete) await out.truncate(0);
       throw new Error(integrity);
     }
+    if (marks) {
+      const end=await out.stat({bigint:true});
+      const mark=verificationMark(marks,path,end);
+      check(end.size===BigInt(part.bytes) && (!prior || prior===mark) &&
+        mark===verificationMark(marks,path,await lstat(path,{bigint:true})),integrity);
+      try {
+        await mkdir(marks,{recursive:true,mode:0o700});
+        writeFileSync(mark,verified,{flag:'wx',mode:0o600});
+      } catch { /* Setup can independently verify if caching is unavailable. */ }
+    }
   } finally {await out.close();}
 }
 
@@ -328,7 +351,7 @@ export async function downloadHub(args, root, signal, progress, fetcher=fetch, s
       report(sizes[i]);
       for(let attempt=0;;attempt++){
         try {
-          await receive(part,paths[i],remote(repo,sha,part),token,fetcher,signal,report);
+          await receive(part,paths[i],remote(repo,sha,part),token,fetcher,signal,report,saved?.marks);
           break;
         } catch(e) {
           if(!saved || signal.aborted || !canRetry(e) || attempt>=3)throw e;

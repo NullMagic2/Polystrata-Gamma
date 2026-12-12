@@ -14,7 +14,7 @@ from sampling.platform_policy import apply as integrate_platform
 from sampling.integrate import integrate
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14~rc.1-27"
+VERSION = "0.2.28+poly.14~rc.1-29"
 FILE_VERSION = VERSION.replace("~", ".")
 POLY_COMMIT = "0903bdb96a62a24317eb1bc441ce70f952f44546"
 DESKTOP_SHA = "bcac6276f3f131f69cf163eb8ee229d5258c9926f98b6fdca1d380a474dbacf3"
@@ -82,6 +82,7 @@ def build(seed, output, ui_dist):
         bundle = json.loads(bundle_file.read_text())
         save_json(bundle_file, {**bundle, "source_commit": POLY_COMMIT})
         shutil.copy2(repo / "terminal/serve/frontend.py", lib / "control/serve/frontend.py")
+        shutil.copy2(repo / "terminal/strata_control/doctor.py", lib / "control/strata_control/doctor.py")
         desktop = lib / "polystrata-desktop"
         shell = desktop.with_suffix(".new")
         subprocess.run(["zstd", "-qd", f"--patch-from={desktop}", HERE / "desktop.zst", "-o", shell], check=True)

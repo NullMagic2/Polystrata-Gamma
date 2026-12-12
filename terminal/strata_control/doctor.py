@@ -352,7 +352,19 @@ def inspect(config_path: Path | None, *, profile_id: str | None = None, live: bo
         components.append(_item(f"tokenizer/{child}", tokenizer / child, "file"))
 
     args = cfg["args"]
+    poly = exe.name.lower() in ("strata-poly", "strata-poly.exe")
     for index, arg in enumerate(args):
+        if poly and arg == "--model" and index + 1 < len(args):
+            # Poly reads the numbered set in place. Check the weights themselves
+            # without reading the payload or relying on a usage profile.
+            first = _location(args[index + 1], cfg, config_path, active_engine_dir=active_engine_dir)
+            components.append(_item("model", first, "file"))
+            split = re.fullmatch(r"(.+)-00001-of-([0-9]{5})[.]gguf", first.name)
+            if split and "--ple-gguf" not in args and 1 < int(split[2]) <= 1024:
+                for n in range(2, int(split[2]) + 1):
+                    shard = first.with_name(f"{split[1]}-{n:05d}-of-{split[2]}.gguf")
+                    components.append(_item(f"model/{n}", shard, "file"))
+            continue
         kind = PATH_FLAGS.get(arg)
         if kind is None:
             continue
@@ -374,7 +386,11 @@ def inspect(config_path: Path | None, *, profile_id: str | None = None, live: bo
             kind = "file"
         # The MTP layer is one of two drafters, never both: a model whose drafter is DFlash2, or Off, has no layer on disk, and the run config keeps `--mtp <folder>`
         # for a later switch to the MTP. Its absence then does not make the model unusable (strata_control/drafting.py loads the drafter that is there).
-        components.append(_item(arg.lstrip("-"), _location(raw, cfg, config_path, active_engine_dir=active_engine_dir), kind, required=not (arg == "--mtp" and not _drafter_needs_mtp(cfg))))
+        # strata-poly writes its own usage counts on shutdown. A session with
+        # no tokens legitimately produces a zero-byte file. Other engines can
+        # require a prebuilt binary expert profile, so keep their checks.
+        optional = (poly and arg == "--expert-profile") or (arg == "--mtp" and not _drafter_needs_mtp(cfg))
+        components.append(_item(arg.lstrip("-"), _location(raw, cfg, config_path, active_engine_dir=active_engine_dir), kind, required=not optional))
 
     vision = cfg.get("vision")
     if isinstance(vision, dict):

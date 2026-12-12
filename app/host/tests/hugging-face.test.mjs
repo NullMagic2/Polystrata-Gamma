@@ -278,7 +278,7 @@ test('ThinkingCap keeps all three GGUFs on setup failure, rehashes offline and r
  const root=await sandbox(t);
  const {args,catalog,siblings,content}=thinkingCap();
  let network=0,attempts=0,dir;
- const make=()=>createHubTransfer({directory:root,root:()=>root,catalog:()=>catalog,emit:()=>{},idle:()=>true,
+ const make=()=>createHubTransfer({directory:root,root:()=>root,installRoot:()=>root,catalog:()=>catalog,emit:()=>{},idle:()=>true,
   control:{scan(){assert.fail('a verified Poly set must not use the Strata-only scanner');}},
   fetcher:async url=>{
    network++;
@@ -298,6 +298,7 @@ test('ThinkingCap keeps all three GGUFs on setup failure, rehashes offline and r
  await until(()=>initial.state()?.error==='setup interrupted');
  assert.equal(network,4);
  assert.equal(attempts,1);
+ assert.equal((await readdir(join(root,'marks'))).length,3);
  const third=join(dir,siblings[2].rfilename);
  const corrupt=Buffer.from(content);
  corrupt[corrupt.length-1]^=1;
