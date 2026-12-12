@@ -252,3 +252,65 @@ test('pinned resume can proceed after a new main revision is published',async()=
  },undefined,'resume');
  assert.equal(info.status,'likely');
 });
+
+function thinkingCap() {
+ const content=header();
+ const siblings=[1,2,3].map(i=>entry('ThinkingCap-Q4_K_M-0000'+i+'-of-00003.gguf',content));
+ const version={id:'thinkingcap-q4_k_m',model:'Q4_K_M',polyEngine:true,polyHub:{repo,revision,siblings}};
+ const catalog={families:[{family:'thinkingcap-qwen4',sizes:[version]}]};
+ const args={repo,revision,path:siblings[0].rfilename};
+ return {content,siblings,version,catalog,args};
+}
+
+test('Poly catalog recognition requires the exact set and an available build',async()=>{
+ const {args,catalog,version,siblings,content}=thinkingCap();
+ const check=async rows=>(await inspectHub(args,catalog,async url=>url.includes('/api/')?
+  Response.json({sha:revision,siblings:rows}):rangeResponse(content,0,65535),undefined,true)).info;
+ assert.equal((await check(siblings)).status,'verified');
+ version.offered=false;
+ assert.equal((await check(siblings)).status,'unsupported');
+ version.offered=true;
+ assert.notEqual((await check([...siblings.slice(0,2),{...siblings[2],lfs:{sha256:'f'.repeat(64)}}])).status,'verified');
+ await assert.rejects(check(siblings.slice(0,2)),/changed/);
+});
+
+test('ThinkingCap keeps all three GGUFs on setup failure, rehashes offline and resumes in place',async t=>{
+ const root=await sandbox(t);
+ const {args,catalog,siblings,content}=thinkingCap();
+ let network=0,attempts=0,dir;
+ const make=()=>createHubTransfer({directory:root,root:()=>root,catalog:()=>catalog,emit:()=>{},idle:()=>true,
+  control:{scan(){assert.fail('a verified Poly set must not use the Strata-only scanner');}},
+  fetcher:async url=>{
+   network++;
+   return url.includes('/api/')?Response.json({sha:revision,siblings}):new Response(content);
+  },
+  async prepare(download,values){
+   attempts++;
+   assert.equal(values.family,'thinkingcap-qwen4');
+   assert.equal(values.model,'Q4_K_M');
+   assert.equal(values.loadAfter,false);
+   assert.equal(values.gguf_dir,download.dir);
+   assert.equal(download.paths.length,3);
+   if(attempts===1){dir=download.dir;throw Error('setup interrupted');}
+   assert.equal(download.dir,dir);
+  }});
+ const initial=make(),{id}=initial.start(args);
+ await until(()=>initial.state()?.error==='setup interrupted');
+ assert.equal(network,4);
+ assert.equal(attempts,1);
+ const third=join(dir,siblings[2].rfilename);
+ const corrupt=Buffer.from(content);
+ corrupt[corrupt.length-1]^=1;
+ await writeFile(third,corrupt);
+ const restarted=make();
+ restarted.start({id},true);
+ await until(()=>restarted.state()?.error==='File integrity check failed.');
+ assert.equal(attempts,1);
+ assert.deepEqual(await readFile(third),corrupt);
+ await writeFile(third,content);
+ restarted.start({id},true);
+ await until(()=>attempts===2 && !restarted.state());
+ assert.equal(network,4);
+ assert.deepEqual((await readdir(dir)).sort(),siblings.map(f=>f.rfilename));
+ await assert.rejects(readFile(join(root,'hub-transfer.json')), {code:'ENOENT'});
+});

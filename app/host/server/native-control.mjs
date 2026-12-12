@@ -502,7 +502,10 @@ export function createNativeControl({directory,requests=()=>[],changed=()=>{},sp
    for(;;){
     if(job.state!=='running')return;
     await new Promise(resolve=>setTimeout(resolve,1500));
-    result=await tool('strata_install');
+    // A status refresh may already have seen the completed Poly job and
+    // reset polyInstall. Read the result from the installer that started it.
+    result=polyBridge.available && POLY_FAMILIES.has(args.family)
+      ? await polyBridge.call('strata_install') : await tool('strata_install');
     publish(result);
     if(result.install&&!result.install.running){
      if(result.install.exit_code!==0)throw new Error(result.install.error??result.summary);
@@ -1286,22 +1289,21 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
    const installed=snapshot.installed?.models??[];
    if(installed.some(m=>values.custom_label ? m.custom && m.display_name===values.custom_label : m.ready && m.model===version.id))
     throw new Error('This model is already installed.');
-   const refusal=engineRefusal(snapshot.catalog,values.model,snapshot.engineInfo);
+   const refusal=engineRefusal(snapshot.catalog,version?.id??values.model,snapshot.engineInfo);
    if(refusal)throw new Error(refusal);
-   begin('install',async job=>{
-    try {
+   async function setup(job){
      const result=await install(job,values);
-     if(job.state!=='running')return;
+     if(job.state!=='running')throw new Error('Preparation did not finish. Retry to reuse completed files.');
      const id=result?.install?.run_id || (values.custom_label ?
       snapshot.installed?.models?.find(m=>m.custom && m.display_name===values.custom_label)?.model : version.id);
-     if(!id)throw new Error('Could not identify the installed model.');
+     if(!id || (POLY_FAMILIES.has(values.family) && !snapshot.installed?.models?.some(m=>m.model===id && m.ready)))
+       throw new Error('Could not identify the installed model.');
      hubLibrary.remember(id,download,values);
-     download=null;
      return result;
-    } finally {
-     if(download && !hubReferenced(download.dir))await download.cleanup();
-    }
-   },{family:values.family,model:values.model,library:true});
+   }
+   let completion;
+   begin('install',job=>{completion=setup(job);return completion;},{family:values.family,model:values.model,library:true});
+   return completion;
  }
  function operation(kind,args={}){
   if(kind==='install')args=hubLibrary.restore(args);

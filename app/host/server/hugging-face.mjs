@@ -153,6 +153,35 @@ async function probe(repo,sha,part,token,fetcher,signal) {
   return buffer;
 }
 
+// The Poly bridge gets these manifests from the installer's own catalog.
+// Never promote a filename, header, or size-only match to a trusted build.
+function polyMatch(catalog, repo, path, file) {
+  for (const family of catalog?.families ?? []) {
+    for (const version of family.sizes ?? []) {
+      const source=version.polyHub;
+      if (!version.polyEngine || !source || source.repo.toLowerCase()!==repo.toLowerCase()) continue;
+      const [expected]=modelFiles(source.siblings);
+      if (!expected || expected.count!==source.siblings.length || expected.path!==path) continue;
+      if (file && (file.count!==expected.count || !expected.parts.every((p,i)=>
+        p.path===file.parts[i].path && p.bytes===file.parts[i].bytes && p.hash===file.parts[i].hash.toLowerCase()))) continue;
+      const status=family.available===false || version.needsNewerEngine || version.offered===false ? 'unsupported':'verified';
+      return {file:expected,revision:source.revision,info:{status,family:family.family,model:version.model,extra:0,arch:'qwen4exp'}};
+    }
+  }
+}
+
+// An interrupted handoff can finish offline. The journal supplies no trusted
+// digests. receive() will hash every byte against the bundled manifest again.
+export function completedPolyTransfer(record,catalog) {
+  if (!record.dir || record.restricted) return;
+  const match=polyMatch(catalog,record.repo,record.path);
+  if (!match || record.revision!==match.revision || record.parts.length!==match.file.count) return;
+  if (match.file.parts.every((p,i)=>record.parts[i]===p.path &&
+      lstatSync(join(record.dir,p.path),{throwIfNoEntry:false})?.size===p.bytes)) {
+    return {...match,restricted:false};
+  }
+}
+
 export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSignal.timeout(18000), fresh=false) {
   const {repo,revision:sha,path,token}=args;
   check(safeRepo(repo) && typeof sha==='string' && revision.test(sha));
@@ -165,6 +194,8 @@ export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSigna
   }
   const file=listing.files.find(f=>f.path===path);
   check(file && sha===listing.revision,changed);
+  const poly=polyMatch(catalog,repo,path,file);
+  if (poly) return {file,restricted:listing.restricted,info:poly.info};
   const pin=pins.find(row=>row.parts.length===file.count &&
     row.parts.every(([hash,size],i)=>file.parts[i].hash===hash && file.parts[i].bytes===size));
   const layout=pins.find(row=>row.parts.length===file.count && row.parts.every(([,size],i)=>file.parts[i].bytes===size));
@@ -213,10 +244,11 @@ const statPart = async path=>{
 
 // Recover the verified prefix hash without mapping weights or duplicating the file.
 async function receive(part,path,url,token,fetcher,signal,progress) {
-  const out=await open(path,constants.O_RDWR|constants.O_CREAT|constants.O_NOFOLLOW,0o600);
+  const complete=(await statPart(path))===part.bytes;
+  const out=await open(path,(complete?constants.O_RDONLY:constants.O_RDWR|constants.O_CREAT)|constants.O_NOFOLLOW,0o600);
   try {
     const st=await out.stat();
-    check(st.isFile() && st.nlink===1 && st.size<=part.bytes,integrity);
+    check(st.isFile() && st.nlink===1 && (complete ? st.size===part.bytes : st.size<=part.bytes),integrity);
     let offset=st.size,hash=createHash('sha256');
     if(offset) {
       for await(const chunk of out.createReadStream({autoClose:false,start:0,end:offset-1,highWaterMark:1024*1024})){
@@ -259,7 +291,7 @@ async function receive(part,path,url,token,fetcher,signal,progress) {
       } finally {clearTimeout(timer);}
     }
     if(hash.digest('hex')!==part.hash.toLowerCase()) {
-      await out.truncate(0);
+      if (!complete) await out.truncate(0);
       throw new Error(integrity);
     }
   } finally {await out.close();}
@@ -306,19 +338,27 @@ export async function downloadHub(args, root, signal, progress, fetcher=fetch, s
       done+=part.bytes;
     }
     signal.throwIfAborted();
-    return {dir,paths,cleanup,name:file.name};
+    return {dir,paths,cleanup,name:file.name,repo,file};
   } catch(err) {
     if(!saved)await cleanup();
     throw err;
   }
 }
 
-export async function hubSelection(control, download, signal) {
-  const {dir,paths,name} = download;
+export async function hubSelection(control, download, signal, catalog) {
+  const {dir,paths,name,repo,file} = download;
+  signal.throwIfAborted();
+  const options = {vision:'no',context:131072,kv:'int8',drafting:'off',loadAfter:false};
+  const match=file && polyMatch(catalog,repo,file.path,file);
+  if (match) {
+    const {status,family,model}=match.info;
+    check(status==='verified',incompatible);
+    check(paths.length===file.count && match.file.parts.every((p,i)=>paths[i]===join(dir,p.path)),integrity);
+    return {...options,family,model,gguf_dir:dir};
+  }
   const scan = await control.scan(dir,{pictures:false,draft:false,signal});
   signal.throwIfAborted();
   const build = scan.builds?.find(b => b.can_start && !b.custom && b.family && b.files?.some(f=>paths.includes(f.path)));
-  const options = {vision:'no',context:131072,kv:'int8',drafting:'off',loadAfter:false};
   if (build && build.files.every(f=>paths.includes(f.path) && ['size','yes'].includes(f.verified))) {
     const roles = Object.fromEntries(build.files.filter(f=>/^shard[12]$/.test(f.role)).map(f=>[f.role,f.path]));
     const q4 = build.family === 'qwen4-35b-a3b' && roles.shard1;

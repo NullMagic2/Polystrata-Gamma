@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 
 root, install = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(root))
@@ -12,6 +13,23 @@ os.environ['STRATA_CONTROL_INSTALL'] = '1'
 os.environ['STRATA_INSTALL_DIR'] = str(install)
 os.environ['STRATA_NO_HANDOVER'] = '1'
 from tools.strata_mcp import Strata, Tools
+
+def hub_shards(spec, model):
+    """Expose only complete numbered GGUF sets the Poly installer can use in place."""
+    if spec.get("engine") != "poly" or spec.get("arch") != "qwen4exp" or spec.get("shard2_file"):
+        return None
+    repo, sep, revision = urlsplit(spec.get("hf", "")).path.strip("/").partition("/resolve/")
+    if not sep or not spec.get("shards") or not spec.get("file"):
+        return None
+    files = []
+    for i in range(1, spec["shards"] + 1):
+        name = spec["file"].format(q=model, i=i)
+        pin = spec.get("sha256", {}).get(name)
+        if not pin:
+            return None
+        files.append({"rfilename": name, "size": pin[0], "lfs": {"sha256": pin[1]}})
+    return {"repo": repo, "revision": revision, "siblings": files}
+
 
 s = Strata(root=install, src=root)
 tools = Tools(s)
@@ -40,6 +58,9 @@ try:
                         for size in family['sizes']:
                             build = spec.get('models', {}).get(size['model'], {})
                             size['polyEngine'] = True
+                            shards = hub_shards(spec, size['model'])
+                            if shards:
+                                size['polyHub'] = shards
                             if build.get('draft_model') or (spec.get('draft') and build.get('draft') != 'own'):
                                 size['polyDraftExternal'] = True
                             if build.get('draft_model') or build.get('draft') == 'own' or spec.get('draft'):

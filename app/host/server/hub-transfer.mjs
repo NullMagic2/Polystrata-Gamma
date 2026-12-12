@@ -2,13 +2,13 @@ import {randomUUID} from 'node:crypto';
 import {openSync, closeSync, readFileSync, writeFileSync, renameSync, unlinkSync, realpathSync, lstatSync, rmdirSync} from 'node:fs';
 import {basename, dirname, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {inspectHub, downloadHub, hubSelection} from './hugging-face.mjs';
+import {completedPolyTransfer,inspectHub, downloadHub, hubSelection} from './hugging-face.mjs';
 
 // One transfer at a time. Network and file I/O never take the engine lock.
 // A restart leaves a paused transfer, with no bearer token on disk.
 export function createHubTransfer({directory,root,control,catalog,installed=()=>[],fetcher=fetch,emit,idle,prepare}) {
   const journal=join(directory,'hub-transfer.json');
-  let record=null, task=null, abort=null, phase='paused', error='', bytes=0, file='';
+  let preparing=false,record=null, task=null, abort=null, phase='paused', error='', bytes=0, file='';
   try {
     const saved=JSON.parse(readFileSync(journal,'utf8'));
     if(saved.dir && Array.isArray(saved.parts)){
@@ -28,7 +28,7 @@ export function createHubTransfer({directory,root,control,catalog,installed=()=>
     return st.isFile() && st.nlink===1n ? String(st.dev)+':'+String(st.ino)+':'+String(st.birthtimeNs) : null;
   }
   function state(){
-    if(!record)return null;
+    if(!record || preparing)return null;
     const {id,repo,path,total,restricted}=record;
     return {id,repo,path,phase,error,bytes,total,file,restricted};
   }
@@ -67,7 +67,8 @@ export function createHubTransfer({directory,root,control,catalog,installed=()=>
     return state();
   }
   async function run(args,signal) {
-    const {info,file:checked,restricted}=await inspectHub(args,catalog(),fetcher,signal,record.dir?'resume':true);
+    const {info,file:checked,restricted}=completedPolyTransfer(record,catalog()) ??
+      await inspectHub(args,catalog(),fetcher,signal,record.dir?'resume':true);
     record.restricted=restricted;
     if(['unsupported','companion'].includes(info.status))throw new Error('This model is not supported by the installed engine.');
     if(info.model) {
@@ -98,16 +99,20 @@ export function createHubTransfer({directory,root,control,catalog,installed=()=>
     });
     args.token=undefined;
     phase='checking';emit();
-    const values=await hubSelection(control,download,signal);
+    const values=await hubSelection(control,download,signal,catalog());
     signal.throwIfAborted();
     while(!idle()){
       if(phase!=='waiting'){phase='waiting';emit();}
       await delay(1000,undefined,{signal});
     }
     signal.throwIfAborted();
-    // Native setup takes ownership synchronously before another engine action can begin.
-    prepare(download,values);
-    clear();
+    // Only retire the journal after setup has saved a receipt. While the
+    // install job owns progress, the user cannot discard files under it.
+    preparing=true;
+    try {
+      await prepare(download,values);
+      clear();
+    } finally {preparing=false;}
   }
   async function pause(id){
     if(!record || id!==record.id)throw new Error('This operation is no longer running.');

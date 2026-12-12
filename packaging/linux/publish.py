@@ -20,20 +20,19 @@ for asset in assets[:-1]:
         raise ValueError(f"Local package checksum mismatch: {asset.name}")
 with sums.open("rb") as stream:
     expected[sums.name] = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
-if assets[0].name != "polystrata-gamma_0.2.28+poly.14.rc.1-25_amd64.deb":
-    raise ValueError("Expected the revision 25 package")
+if assets[0].name != "polystrata-gamma_0.2.28+poly.14.rc.1-27_amd64.deb":
+    raise ValueError("Expected the revision 27 package")
 os.environ["GH_REPO"] = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("debian", "Debian 13"), ("mint", "Linux Mint 22.3"), ("ubuntu", "Ubuntu 24.04 and 26.04 LTS")):
-    tag = f"v0.2.28-poly.14-rc.1-25-{distro}"
-    release_title = f"Polystrata-γ · Revision 25 for {title}"
+    tag = f"v0.2.28-poly.14-rc.1-27-{distro}"
+    release_title = f"Polystrata-γ · Revision 27 for {title}"
     notes = f"""Run local language models and chat on **{title} (amd64)** with Polystrata-γ. This release includes the Studio desktop interface and the PolyStrata poly.14-rc.1 engine.
 
-## What’s new in revision 25
+## What’s new in revision 27
 
-- **Models** shows installed models and versions. Open **Manage models** to add local files, browse the catalog or remove models.
-- **Hugging Face** lets you search repositories, compare GGUF variants and check estimated memory use before downloading. Downloads can be paused and resumed.
-- **Language** is in **More → Settings → Appearance**. Choose from 11 options, including Brazilian and European Portuguese. Gamma remembers your choice and keeps the sidebar clear.
-- Search the model and version menus by typing part of a name.
+Gamma recognizes the three-file ThinkingCap Qwen4 variants from Hugging Face. Select **Resume** to verify and install a completed download in place.
+
+When the main graphics card uses the Slate-XTX 7900 driver, Gamma hides the RAM and GPU memory reservation controls in Models, Expert mode, Settings and initial setup. Live memory readings stay visible. Your saved limits remain available if you switch to a different main GPU.
 
 ## Install or upgrade
 

@@ -13170,7 +13170,7 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
                                    str(POLY_CONTEXTS.index(32768) + 1), a.yes)) - 1]
     ok(f"context: {ctx} tokens")
 
-    cfg_path = ROOT / f"strata-{tag.lower()}.json"
+    cfg_path = home() / f"strata-{tag.lower()}.json"
     earlier = adopted if adopted is not None and adopted.name == cfg_path.name else None
     kv = a.kv or poly_saved_kv([cfg_path, earlier])
     if kv in ("nvfp4", "fp4"):
@@ -13335,6 +13335,13 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
         run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(shards[0]), "--out", str(pack)],
             env=dict(os.environ, **gguf_py_env()))
     profile = pack / "expert-profile.txt"
+    # Control requires each referenced file to be nonempty before the first
+    # start. A zero count is neutral in strata-poly's text profile reader.
+    # Append mode preserves learned counts when reusing an existing pack.
+    if CONTROL:
+        with profile.open("a", encoding="ascii") as counts:
+            if counts.tell() == 0:
+                counts.write("0 0 0\n")
     ok(f"model prepared: {pack}")
 
     step(7, "writing the start script")
@@ -13384,7 +13391,7 @@ def install_qwen4(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, por
            "model_name": base.lower() if base else f"{fam['name']}-{model.lower()}",
            "display_name": base if base else f"{title} {model}",
            "arch": fam["arch"],
-           "log": str(ROOT / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port}
+           "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port}
     if not draft_choice:
         cfg["mtp"] = False
     elif dflash2_dir is not None:

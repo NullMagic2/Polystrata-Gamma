@@ -78,7 +78,8 @@ test('Ling: Work turns the reserve into the engine\'s budgets (the card less 2 G
 test('the Load applies them to the launch copy of the run config only', () => {
   const control = read('server/native-control.mjs');
   assert.match(control, /if\(isQwen4\(launch\)&&Array\.isArray\(launch\.args\)\)launch\.args=qwen4VramReserveArgs\(launch,args\.resourceProfile\?\?launch\.ui_resource_profile\?\?\x27work\x27,asked,snapshot\.hardware\);/);
-  assert.match(control, /if\(isLing32\(launch\)&&Array\.isArray\(launch\.args\)\)launch\.args=ling32ReserveArgs\(launch,args\.resourceProfile,snapshot\.hardware\);/);
+  assert.match(control, /if\(!driverReserve&&isLing32\(launch\)&&Array\.isArray\(launch\.args\)\)launch\.args=ling32ReserveArgs\(launch,args\.resourceProfile,snapshot\.hardware\);/);
+  assert.match(control, /if\(!driverReserve&&args\.resourceProfile&&Array\.isArray\(launch\.args\)\)launch\.args=launchBudgetArgs/);
   assert.match(control, /qwen4RamReserveArgs\(launch,args\.resourceProfile/);
 });
 
