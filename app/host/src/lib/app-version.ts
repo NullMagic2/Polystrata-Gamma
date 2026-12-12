@@ -1,6 +1,6 @@
 /**
- * The version the person sees as "PolyStrata". It is the DESKTOP APP's version (0.2.3), not that of PolyStrata Control, the tools the app runs
- * (0.1.45, the version of the Terminal). Showing Control's number as "PolyStrata" made a tester report "PolyStrata 0.1.45" for the 0.2.3 app.
+ * The version the person sees as "Polystrata-γ". It is the DESKTOP APP's version (0.2.3), not that of Polystrata-γ Control, the tools the app runs
+ * (0.1.45, the version of the Terminal). Showing Control's number as "Polystrata-γ" made a tester report "Polystrata-γ 0.1.45" for the 0.2.3 app.
  * Without a real app version (a source checkout reports 'dev') the other number is the best there is.
  */
 export function appVersionLabel(app: string | null | undefined, control?: string | null): string | undefined {
@@ -15,10 +15,10 @@ export function releaseVersionBadge(version: string | null | undefined): string 
   return /^\d/.test(v) ? `v${v}` : v;
 }
 
-/** Build the window / tab title showing PolyStrata's app and engine versions without cluttering the sidebar. */
+/** Build the window / tab title showing Polystrata-γ's app and engine versions without cluttering the sidebar. */
 export function formatWindowTitle(appVersion: string | null | undefined, engineVersion?: string | null): string {
   const app = releaseVersionBadge(appVersion);
   const engine = typeof engineVersion === 'string' && engineVersion.trim() && engineVersion.trim().toLowerCase() !== 'not installed' ? engineVersion.trim() : '';
-  if (!app && !engine) return 'PolyStrata';
-  return [app ? `PolyStrata ${app}` : 'PolyStrata', engine ? `Engine ${engine}` : ''].filter(Boolean).join(' · ');
+  if (!app && !engine) return 'Polystrata-γ';
+  return [app ? `Polystrata-γ ${app}` : 'Polystrata-γ', engine ? `Engine ${engine}` : ''].filter(Boolean).join(' · ');
 }

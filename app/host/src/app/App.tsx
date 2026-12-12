@@ -1,4 +1,4 @@
-import { tr } from '../lib/i18n';
+import { productText, tr } from '../lib/i18n';
 /** App shell: routes, setup takeover, palette, toasts. */
 import { useNative } from '../lib/native';
 import { Component, Suspense, useDeferredValue, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -6,6 +6,7 @@ import { useSurfaceFocus } from '../lib/focus';
 import { closeSettings, useLocation } from '../lib/router';
 import { bootOnce, bootstrap, getState, setNavOpen, setFocus, useStore, } from '../lib/store';
 import { failedRetriesAfter, hostSeemsStopped } from '../lib/connection-retry';
+import { StudioHeader } from '../components/Studio';
 import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
 import { ShortcutsDialog } from './Shortcuts';
@@ -61,7 +62,8 @@ function AppShell() {
         window.addEventListener('keydown', handleAppShortcut);
         return () => window.removeEventListener('keydown', handleAppShortcut);
     }, []);
-    const compact = useMedia('(max-width: 1279px)');
+    const studio = location.route === 'models' || location.route === 'tuning';
+    const compact = useMedia('(max-width: 1279px)') || studio;
     const mobile = useMedia('(max-width: 767px)');
     const navOpen = useStore(s => s.navOpen);
     const navRef = useRef<HTMLElement>(null);
@@ -79,10 +81,11 @@ function AppShell() {
     const settingsWanted = location.query.get('settings') === '1';
     const settingsCode = useLoadedModule(loadSettings, settingsWanted);
     const routeShown = useDeferredValue(location.route);
-    return (<div className="app" data-rail={compact ? !navOpen : rail} data-layout={mobile ? 'mobile' : compact ? 'compact' : 'desktop'} data-nav-open={navOpen || undefined} data-focus={focus && location.route === 'chat' || undefined}>
+    return (<div className="app" data-studio={studio || undefined} data-rail={compact ? !navOpen : rail} data-layout={mobile ? 'mobile' : compact ? 'compact' : 'desktop'} data-nav-open={navOpen || undefined} data-focus={focus && location.route === 'chat' || undefined}>
       <Sidebar containerRef={navRef}/>
       {tr(navOpen && compact ? <button className="nav-scrim" tabIndex={-1} aria-hidden="true" aria-label={tr("Close navigation")} onClick={() => setNavOpen(false)}/> : null)}
       <main className="main">
+        {studio && <StudioHeader/>}
         <div className="mobile-bar">
           <IconBtn name="panel" title={tr("Open navigation")} onClick={() => setNavOpen(true)}/>
           <Brand variant="lockup" height={24}/>
@@ -97,7 +100,7 @@ function AppShell() {
       <Dialog open={settingsWanted && !!settingsCode} title={tr("Settings")} className="settings-dialog" onClose={closeSettings}>{settingsCode ? <settingsCode.SettingsScreen /> : null}</Dialog>
       <ShortcutsDialog />
       <FolderPathDialog />
-      {tr(setupShown ? (<div className="setupmodal" role="dialog" aria-modal="true" aria-label={tr("Set up PolyStrata")}>
+      {tr(setupShown ? (<div className="setupmodal" role="dialog" aria-modal="true" aria-label={productText("Set up PolyStrata")}>
           <div className="scrim" data-open="true" aria-hidden="true"/>
           <div className="setupmodal__surface" ref={setupRef}>
             {setupCode ? <setupCode.SetupScreen /> : null}
@@ -135,7 +138,7 @@ function ConnectionBar() {
       <span className="connbar__dot"/>
       <span className="connbar__text">
         {tr(offline ? (<>
-            <strong>{tr("PolyStrata isn\u2019t connected to its engine.")}</strong>{tr(" Your conversation and drafts are kept while it reconnects.")}</>) : (<>{tr("Connecting to the local engine\u2026")}</>))}
+            <strong>{productText("PolyStrata isn\u2019t connected to its engine.")}</strong>{tr(" Your conversation and drafts are kept while it reconnects.")}</>) : (<>{tr("Connecting to the local engine\u2026")}</>))}
       </span>
       {tr(offline ? (<Btn variant="secondary" size="sm" icon="refresh" disabled={retrying} onClick={() => {
                 setRetrying(true);
@@ -143,7 +146,7 @@ function ConnectionBar() {
             }}>
           {tr(retrying ? 'Retrying…' : 'Retry')}
         </Btn>) : null)}
-      {tr(offline && hostSeemsStopped(failedRetries) ? <p className="connbar__stopped" role="alert">{tr("PolyStrata’s background part has stopped. Close PolyStrata and open it again.")}</p> : null)}
+      {tr(offline && hostSeemsStopped(failedRetries) ? <p className="connbar__stopped" role="alert">{productText("PolyStrata’s background part has stopped. Close PolyStrata and open it again.")}</p> : null)}
       {tr(offline ? <details className="connection-details"><summary>{tr("Connection details")}</summary><p className="xs">{tr("App host: ")}{tr(window.location.origin)}{tr(". Retained readings may be stale. Start the configured engine host, then retry.")}</p></details> : null)}
     </div>);
 }
@@ -242,7 +245,7 @@ class AppBoundary extends Component<{
     render() {
         if (!this.state.failed)
             return this.props.children;
-        return <div className="app-recovery"><h1 className="h2">{tr("PolyStrata couldn\u2019t show this screen")}</h1><p>{tr("Your saved conversations and settings are still available.")}</p><Btn variant="primary" onClick={() => { void bootstrap().then(() => this.setState({ failed: false })); }}>{tr("Retry")}</Btn></div>;
+        return <div className="app-recovery"><h1 className="h2">{productText("PolyStrata couldn\u2019t show this screen")}</h1><p>{tr("Your saved conversations and settings are still available.")}</p><Btn variant="primary" onClick={() => { void bootstrap().then(() => this.setState({ failed: false })); }}>{tr("Retry")}</Btn></div>;
     }
 }
 

@@ -1,5 +1,5 @@
 import {localeTag} from '../lib/i18n';
-import { tr } from '../lib/i18n';
+import { productText, tr } from '../lib/i18n';
 import { sessionTitle } from '../lib/session-title';
 import { pauseForUpdate, resumeAfterUpdate } from '../lib/agent-pause';
 import { UsageDashboard } from '../components/UsageDashboard';
@@ -635,7 +635,7 @@ export function ChatScreen() {
         return (<>
         <ChatToolbar onPauseForUpdate={pauseForUpdate} onResumeAfterUpdate={resumeAfterUpdate} previewWidth={paneWidth} extraTabs={extraTabs} session={session} items={previews} onCloseTab={closeTab} selected={setupVisible ? null : resolvedPreview} onSelect={selectPreview} onClose={() => { setSelectedPreview(null); setExpanded(false); closePreviewPanel(); }} inline={inlinePreview} expanded={expanded} onExpand={() => setExpanded(v => !v)}/>
         <div className="chatsplit" style={splitStyle} data-timeskip={!!selectedRun || undefined} ref={splitRef} data-preview={!!resolvedPreview && inlinePreview || undefined} data-expanded={expanded && !!resolvedPreview && inlinePreview || undefined}>
-         <DropZone className="chatcol">
+         <DropZone className="chatcol studio-welcome">
           <div className="main__body chat" ref={scroller}>
             {tr(awayFromBottom ? (<button type="button" className="jumplatest" data-finished={justFinished || undefined} aria-label={tr("Scroll to the latest message")} title={tr("Scroll to the latest message")} onClick={() => scrollToLatest()}>
                 <Icon name="chevron" size={18}/></button>) : null)}
@@ -975,7 +975,7 @@ function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, on
           <div className="st-composer" data-awaiting-answer={awaitingQuestion || undefined}>
           {tr(attachedFiles.length ? <div className="composer-attachments">{tr(attachedFiles.map(a => <div key={a.id} className="composer-att">{a.content ? <button type="button" className="composer-att__btn" onClick={() => onPreview({ id: a.id, kind: 'markdown', title: a.name, content: a.content! })}><Icon name="file" size={14}/><span>{a.name}</span></button> : <span className="composer-att__btn"><Icon name="file" size={14}/><span>{a.name}</span></span>}<IconBtn name="x" size={12} title={tr("Remove {0}", [a.name])} onClick={() => setAttachedFiles(prev => prev.filter(x => x.id !== a.id))}/></div>))}</div> : null)}
           {tr(photos.length ? <ChatPhotos photos={photos} onRemove={id => removeChatPhoto(id, session?.id)}/> : null)}
-          <textarea ref={textareaRef} rows={1} value={draft} disabled={awaitingQuestion} aria-label={tr("Message PolyStrata")} placeholder={tr(awaitingQuestion ? 'Answer the question above to continue…' : canChat ? 'Message PolyStrata…' : 'Load a model to start chatting…')} onFocus={() => setSlashDismissed(false)} onBlur={() => { ime.current.reset(); if (draftRef.current && !draftRef.current.trim()) setDraft(''); }} onCompositionStart={() => ime.current.compositionStart()} onCompositionEnd={(e) => ime.current.compositionEnd(e.timeStamp)} onPaste={(e) => {
+          <textarea ref={textareaRef} rows={1} value={draft} disabled={awaitingQuestion} aria-label={productText("Message PolyStrata")} placeholder={productText(awaitingQuestion ? 'Answer the question above to continue…' : canChat ? 'Message PolyStrata…' : 'Load a model to start chatting…')} onFocus={() => setSlashDismissed(false)} onBlur={() => { ime.current.reset(); if (draftRef.current && !draftRef.current.trim()) setDraft(''); }} onCompositionStart={() => ime.current.compositionStart()} onCompositionEnd={(e) => ime.current.compositionEnd(e.timeStamp)} onPaste={(e) => {
             // A picture on the clipboard (a screenshot, a copied image) is attached like a dropped file; text pastes as usual.
             const files = pastedFiles(e.clipboardData);
             if (!files.length)

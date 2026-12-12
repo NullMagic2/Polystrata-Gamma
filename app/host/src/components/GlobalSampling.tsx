@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { api } from '../lib/client';
 import { tr } from '../lib/i18n';
+import { StudioSection } from './Studio';
 import { Btn } from './ui';
 
 const fields = [
@@ -53,7 +54,7 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
         edit(key, String(Math.max(min, next)));
     }
     const dirty = saved && fields.some(([key]) => draft[key] !== '' && Number(draft[key]) !== saved[key]);
-    return <section className={inline ? "native-sampling stack stack--sm" : "st-card stack stack--sm"}>
+    const form = <section className={inline ? "native-sampling stack stack--sm" : "st-card stack stack--sm"}>
         <h3 className={inline ? "native-choice__label" : undefined}>{tr('Generation settings')}</h3>
         <p className="small muted">{tr('These settings apply to new requests across local models. DRY reduces the probability of continuing a repeated token sequence.')}</p>
         {saved && <form className={inline ? "native-sampling__fields" : "stack stack--sm"} onSubmit={async e => {
@@ -99,4 +100,9 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
         </form>}
         {error && <p role="alert">{error}</p>}
     </section>;
+    if (!inline) return form;
+    return <StudioSection icon="sliders" label={tr('Generation settings')}
+        value={saved ? `Temp ${saved.temperature} · DRY ${saved.dry_multiplier}` : undefined}>
+        {form}
+    </StudioSection>;
 }

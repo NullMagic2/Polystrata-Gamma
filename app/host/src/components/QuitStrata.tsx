@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { tr } from '../lib/i18n';
+import { productText, tr } from '../lib/i18n';
 import { Btn, Dialog } from './ui';
 
 /**
@@ -18,9 +18,9 @@ export function QuitStrataDialog({ open, onClose }: { open: boolean; onClose: ()
     } catch { setState('failed'); }
   }
   const stopped = state === 'stopped';
-  return <Dialog open={open} compact title={tr(stopped ? "PolyStrata has stopped" : "Quit PolyStrata?")} onClose={state === 'stopping' ? () => {} : onClose}
+  return <Dialog open={open} compact title={productText(stopped ? "PolyStrata has stopped" : "Quit PolyStrata?")} onClose={state === 'stopping' ? () => {} : onClose}
     actions={stopped ? undefined : <><Btn onClick={onClose} disabled={state === 'stopping'}>{tr("Cancel")}</Btn><Btn variant="primary" disabled={state === 'stopping'} onClick={() => void quit()}>{tr(state === 'stopping' ? "Quitting…" : "Quit PolyStrata")}</Btn></>}>
-    <p className="small" role="status">{tr(stopped
+    <p className="small" role="status">{productText(stopped
       ? "PolyStrata has stopped. You can close this tab. To use it again, start PolyStrata from its icon."
       : state === 'failed'
         ? "PolyStrata could not be stopped from here. Run the app with --quit in a terminal, or try again."

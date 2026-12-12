@@ -8,16 +8,16 @@ const root = resolve(import.meta.dirname, '..');
 const read = (p) => readFileSync(resolve(root, p), 'utf8');
 
 test('formatWindowTitle shows app and engine versions cleanly', () => {
-  assert.equal(formatWindowTitle(null, null), 'PolyStrata');
-  assert.equal(formatWindowTitle('0.2.23', null), 'PolyStrata v0.2.23');
-  assert.equal(formatWindowTitle('0.2.23', 'Not installed'), 'PolyStrata v0.2.23');
-  assert.equal(formatWindowTitle('0.2.23', '0.1.70'), 'PolyStrata v0.2.23 · Engine 0.1.70');
+  assert.equal(formatWindowTitle(null, null), 'Polystrata-γ');
+  assert.equal(formatWindowTitle('0.2.23', null), 'Polystrata-γ v0.2.23');
+  assert.equal(formatWindowTitle('0.2.23', 'Not installed'), 'Polystrata-γ v0.2.23');
+  assert.equal(formatWindowTitle('0.2.23', '0.1.70'), 'Polystrata-γ v0.2.23 · Engine 0.1.70');
 });
 
-test('the static HTML shell starts with PolyStrata and only App.tsx syncs document.title', () => {
-  assert.match(read('index.html'), /<title>PolyStrata<\/title>/);
-  assert.match(read('server/index.mjs'), /<title>PolyStrata<\/title>/);
-  assert.match(read('../desktop/src-tauri/src/main.rs'), /WebviewWindowBuilder::new\(app, "main"[^\n]*\.title\("PolyStrata"\)/);
+test('the static HTML shell starts with Polystrata-γ and only App.tsx syncs document.title', () => {
+  assert.match(read('index.html'), /<title>Polystrata-γ<\/title>/);
+  assert.match(read('server/index.mjs'), /<title>Polystrata-γ<\/title>/);
+  assert.match(read('../desktop/src-tauri/src/main.rs'), /WebviewWindowBuilder::new\(app, "main"[^\n]*\.title\("Polystrata-γ"\)/);
   const hits = [];
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {

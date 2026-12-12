@@ -22,10 +22,10 @@ with sums.open("rb") as stream:
     expected[sums.name] = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 repo = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("ubuntu", "Ubuntu 24.04 and 26.04 LTS"), ("mint", "Linux Mint 22.3"), ("debian", "Debian 13")):
-    tag = f"v0.2.28-poly.14-rc.1-20-{distro}"
-    download_base = f"https://github.com/{repo}/releases/download/v0.2.28-poly.14-rc.1-20-ubuntu"
+    tag = f"v0.2.28-poly.14-rc.1-21-{distro}"
+    download_base = f"https://github.com/{repo}/releases/download/v0.2.28-poly.14-rc.1-21-ubuntu"
     links = "\n".join(f"- [{asset.name}]({download_base}/{asset.name})" for asset in assets)
-    notes = f"""Run **Polystrata-gamma 0.2.28+poly.14~rc.1-20** on **{title} (amd64)**. This fork of PolyStrata brings the model manager and chat back to the Linux desktop.
+    notes = f"""Run **Polystrata-gamma 0.2.28+poly.14~rc.1-21** on **{title} (amd64)**. This fork of PolyStrata brings the model manager and chat back to the Linux desktop.
 
 This release integrates **PolyStrata poly.14-rc.1** with Gamma’s desktop interface.
 
@@ -45,7 +45,7 @@ The same packages support Ubuntu, Mint and Debian. Download the shared assets ho
 Download the desktop `.deb` file and `SHA256SUMS`. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-20_amd64.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-21_amd64.deb
 ```
 
 The **polystrata-gamma** installer contains PolyStrata, the GUI and their required software runtimes. It bundles no model weights or adapters. Python has one shared runtime. The hardware-specific AMD runtime is fetched separately on first use and cached. The installer replaces the older `polystrata` package and removes its mandatory `polystrata-qwen4-mtp` companion.
@@ -68,7 +68,7 @@ All 56 Rust desktop tests passed. In a 3840 × 2160 virtual display test, Gamma 
             file.write(notes)
             file.flush()
             gh("release", "create", tag, "--draft", "--target", os.environ["GITHUB_SHA"],
-               "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-20 for {title}", "--notes-file", file.name)
+               "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-21 for {title}", "--notes-file", file.name)
     info = release()
     if distro == "ubuntu":
         remote = {a["name"]: a["digest"] for a in info["assets"]}
@@ -86,5 +86,5 @@ All 56 Rust desktop tests passed. In a 3840 × 2160 virtual display test, Gamma 
         gh("release", "edit", tag, "--notes-file", file.name)
     gh("release", "edit", tag, "--draft=false", "--prerelease=false",
        "--latest=" + str(distro == "ubuntu").lower(),
-       "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-20 for {title}")
+       "--title", f"Polystrata-gamma 0.2.28+poly.14~rc.1-21 for {title}")
     print(f"https://github.com/{repo}/releases/tag/{tag}", flush=True)

@@ -1,3 +1,5 @@
+import { Icon } from './ui';
+import { tr } from '../lib/i18n';
 import { useEffect } from 'react';
 import {reserveFit} from '../lib/native-fit';
 import { api } from '../lib/client';
@@ -14,6 +16,23 @@ const bytesGb = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n
  * so the Models page itself does not redraw on every reading.
  */
 export function PcComputer(props: Omit<React.ComponentProps<typeof PcFitCard>, 'live'> & { vramAllGb?: number; memoryReserve?:{ramGiB:number;gpuMiB:number} }) {
+  useMonitorRefresh();
+  const live = useReadings(props);
+  const fit = props.memoryReserve ? reserveFit(props.fit,{ramGb:live.freeRamGb??props.ramGb,gpuGb:live.freeVramGb??props.vramGb},props.memoryReserve) : props.fit;
+  return <PcFitCard {...props} fit={fit} live={live}/>;
+}
+
+function useMonitorRefresh() {
+  useEffect(() => {
+    const ask = () => { if (typeof document === 'undefined' || document.visibilityState !== 'hidden') void api.get('/api/monitor').catch(() => undefined); };
+    ask();
+    const timer = setInterval(ask, 10000);
+    return () => clearInterval(timer);
+  }, []);
+}
+
+type Memory = { vramAllGb?: number; vramGb: number; ramGb: number | null };
+function useReadings(props: Memory) {
   const native = useNative();
   const nativeHw = native?.instances.find(i => i.metrics?.hardware)?.metrics?.hardware;
   const hostVramUsed = useStore(s => tenth(s.monitor?.hardware?.vramUsedGb));
@@ -21,12 +40,6 @@ export function PcComputer(props: Omit<React.ComponentProps<typeof PcFitCard>, '
   const vramUsed = bytesGb(nativeHw?.gpu_mem_used) ?? hostVramUsed;
   const ramUsed = bytesGb(nativeHw?.ram_used) ?? hostRamUsed;
   const diskRead = useStore(s => tenth(s.monitor?.hardware?.diskReadGbs));
-  useEffect(() => {
-    const ask = () => { if (typeof document === 'undefined' || document.visibilityState !== 'hidden') void api.get('/api/monitor').catch(() => undefined); };
-    ask();
-    const timer = setInterval(ask, 10000);
-    return () => clearInterval(timer);
-  }, []);
   const vramTotal = bytesGb(nativeHw?.gpu_mem_total) ?? props.vramAllGb ?? props.vramGb;
   const live: PcLive = {
     vramTotalGb: vramTotal,
@@ -34,6 +47,31 @@ export function PcComputer(props: Omit<React.ComponentProps<typeof PcFitCard>, '
     freeRamGb: ramUsed !== null && props.ramGb ? Math.max(0, Math.round((props.ramGb - ramUsed) * 10) / 10) : null,
     diskReadGbs: diskRead,
   };
-  const fit = props.memoryReserve ? reserveFit(props.fit,{ramGb:live.freeRamGb??props.ramGb,gpuGb:live.freeVramGb??props.vramGb},props.memoryReserve) : props.fit;
-  return <PcFitCard {...props} fit={fit} live={live}/>;
+  return live;
+}
+
+export function ChatMemory() {
+  const hw = useNative()?.hardware;
+  useMonitorRefresh();
+  if (!hw) return null;
+  const total = (hw.gpus ?? []).filter(g => g.usable !== false).reduce((sum, g) => sum + g.vram_gb, 0);
+  return <LiveMemory vramGb={total} ramGb={hw.ram_gb ?? null}/>;
+}
+
+export function LiveMemory(props: Memory) {
+  const live = useReadings(props);
+  return <div className="studio-memory">
+    <Meter label="VRAM" free={live.freeVramGb} total={live.vramTotalGb}/>
+    <Meter label="RAM" free={live.freeRamGb} total={props.ramGb}/>
+  </div>;
+}
+
+function Meter({ label, free, total }: { label: string; free: number | null; total?: number | null }) {
+  if (!total) return null;
+  const title = tr('{0} free', [label]);
+  const text = (free ?? '—') + ' / ' + tenth(total) + ' GB';
+  return <div className="studio-meter" role="group" aria-label={title + ' ' + text} title={title + ' · ' + text} data-low={free !== null && free < total * .1 || undefined}>
+    <div><Icon name={label === 'VRAM' ? 'gpu' : 'memory'} size={15}/><span>{title}</span><b>{text}</b></div>
+    <div className="studio-track"><i style={{ transform: `scaleX(${Math.min(1, (free ?? 0) / total)})` }}/></div>
+  </div>;
 }

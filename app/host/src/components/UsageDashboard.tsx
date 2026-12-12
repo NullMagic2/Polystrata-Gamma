@@ -1,7 +1,7 @@
 import {localeTag} from '../lib/i18n';
 import { tr } from '../lib/i18n';
 import { useMemo, useState } from 'react';
-import { Btn } from './ui';
+import { Btn, Dialog } from './ui';
 import { useNative } from '../lib/native';
 import { go, useStore } from '../lib/store';
 import { tokens } from '../lib/format';
@@ -12,6 +12,7 @@ export function UsageDashboard({ loaded }: {
     onPickPrompt?: (prompt: string) => void;
 }) {
     const native = useNative(), remoteModel = useStore(s => s.remoteModel);
+    const [showUsage, setShowUsage] = useState(false);
     const canChat = loaded || !!remoteModel || !!native?.instances.some(i => i.id === native.defaultId && i.status === 'ready');
     const sessions = useStore(s => s.sessions), library = useStore(s => s.library);
     const [tab, setTab] = useState<'overview' | 'models'>('overview'), [period, setPeriod] = useState<UsagePeriod>('all'), [expanded, setExpanded] = useState(false);
@@ -49,6 +50,8 @@ export function UsageDashboard({ loaded }: {
     const peak = usage.peakHour === null ? '—' : new Date(2026, 0, 1, usage.peakHour).toLocaleTimeString(localeTag(), { hour: 'numeric', minute: '2-digit' });
     return <section className="usage-home" aria-label={tr("Usage dashboard")}>
     <div className="usage-home__head"><h2>{tr("What do we start with?")}</h2></div>
+    <Btn variant="ghost" size="sm" icon="activity" onClick={() => setShowUsage(true)}>{tr("Usage dashboard")}</Btn>
+    <Dialog open={showUsage} title={tr("Usage dashboard")} onClose={() => setShowUsage(false)}>
     <div className="usage-card">
       <div className="usage-card__toolbar"><div role="tablist" aria-label={tr("Usage view")}>{tr((['overview', 'models'] as const).map(v => <button key={v} role="tab" id={`usage-tab-${v}`} aria-controls="usage-content" aria-selected={tab === v} tabIndex={tab === v ? 0 : -1} onKeyDown={e => {
                 if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
@@ -72,6 +75,7 @@ export function UsageDashboard({ loaded }: {
         </>)}
       </div>
     </div>
-    {tr(!canChat ? <Btn variant="primary" onClick={() => go('models')}>{tr("Choose a model")}</Btn> : null)}
+    </Dialog>
+    {tr(!canChat ? <Btn variant="ghost" size="sm" icon="models" onClick={() => go('models')}>{tr("Choose a model")}</Btn> : null)}
   </section>;
 }

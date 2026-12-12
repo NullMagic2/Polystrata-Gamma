@@ -1,4 +1,4 @@
-import { tr } from '../lib/i18n';
+import { productText, tr } from '../lib/i18n';
 /** Settings panels share the existing preference controls. */
 import { useRef, useState, type ReactNode } from 'react';
 import { Btn, Field, Icon, Select, type IconName } from '../components/ui';
@@ -75,7 +75,7 @@ export function SettingsScreen() {
         scrollRef.current?.scrollTo({ top: 0 });
     }
     const needle = search.trim().toLowerCase();
-    const matchedFields = needle ? fields.filter(f => `${f.label} ${tr(f.label)} ${f.hint} ${tr(f.hint)} ${f.aliases ?? ''} ${f.section} ${tr(f.section)}`.toLowerCase().includes(needle)) : [];
+    const matchedFields = needle ? fields.filter(f => `${f.label} ${productText(f.label)} ${f.hint} ${productText(f.hint)} ${f.aliases ?? ''} ${f.section} ${tr(f.section)}`.toLowerCase().includes(needle)) : [];
     const matchedPanels = needle ? PANELS.filter(p => `${p.name} ${tr(p.name)}`.toLowerCase().includes(needle)) : [];
     return <div className="settings-layout">
     <nav className="settingsindex" role="tablist" aria-label={tr("Settings sections")} onKeyDown={e => {
@@ -100,7 +100,7 @@ export function SettingsScreen() {
       <div className="settings-scroll" ref={scrollRef}>
       {tr(needle ? <div className="stack stack--lg settings-body">
         {tr(matchedPanels.length ? <section className="settings-section"><h2 className="h4" style={{ marginBottom: 10 }}>{tr("Sections")}</h2><div className="st-card settings-search-sections">{tr(matchedPanels.map(p => <Btn key={p.name} size="sm" variant="secondary" icon={p.icon as IconName} onClick={() => { setSearch(''); activate(p.name); }}>{tr(p.name)}</Btn>))}</div></section> : null)}
-        {tr(matchedFields.length ? <section className="settings-section"><h2 className="h4" style={{ marginBottom: 10 }}>{tr("Matching settings")}</h2><div className="st-card st-card--flush">{tr(matchedFields.map(f => <Field key={`${f.section}:${f.label}`} label={tr(f.label)} hint={tr(f.hint)}>{tr(f.control)}</Field>))}</div></section> : null)}
+        {tr(matchedFields.length ? <section className="settings-section"><h2 className="h4" style={{ marginBottom: 10 }}>{tr("Matching settings")}</h2><div className="st-card st-card--flush">{tr(matchedFields.map(f => <Field key={`${f.section}:${f.label}`} label={productText(f.label)} hint={productText(f.hint)}>{tr(f.control)}</Field>))}</div></section> : null)}
         {tr(!matchedFields.length && !matchedPanels.length ? <p className="small muted settings-search-empty">{tr("No settings match your search.")}</p> : null)}
       </div> : PANELS.map(panel => <div key={panel.name} role="tabpanel" tabIndex={0} id={`settings-panel-${panelId(panel.name)}`} aria-labelledby={`settings-tab-${panelId(panel.name)}`} hidden={active !== panel.name}>
         {tr(panel.name === 'Models' ? <SettingsModels /> : panel.name === 'Tools' ? (active === panel.name ? <SettingsTools /> : null) : active === panel.name ? <div className="stack stack--lg settings-body">
@@ -109,10 +109,10 @@ export function SettingsScreen() {
             {tr(section === 'Privacy' ? <PrivacyNotes /> : <div className="st-card st-card--flush">
               {tr(section === 'About' ? <div className="settings-about-brand"><Brand variant="lockup" height={28}/><AboutVersions/></div> : null)}
               {tr(section === 'Storage' ? <SettingsStorage /> : null)}
-              {tr(fields.filter(f => f.section === section && !f.advanced).map(f => <Field key={f.label} label={tr(f.label)} hint={tr(f.hint)}>{tr(f.control)}</Field>))}
+              {tr(fields.filter(f => f.section === section && !f.advanced).map(f => <Field key={f.label} label={productText(f.label)} hint={productText(f.hint)}>{tr(f.control)}</Field>))}
             </div>)}
             {tr(section === 'About' ? <details className="disclosure settings-engine-disclosure" style={{ marginTop: 12 }}><summary>{tr("Installed engines")} · {tr("Diagnostics")}</summary><div className="settings-engine-disclosure__body"><NativeOperations /></div></details> : null)}
-            {tr(fields.some(f => f.section === section && f.advanced) ? <details className="disclosure" style={{ marginTop: 12 }}><summary>{tr("Advanced")}</summary><div className="st-card st-card--flush">{tr(fields.filter(f => f.section === section && f.advanced).map(f => <Field key={f.label} label={tr(f.label)} hint={tr(f.hint)}>{tr(f.control)}</Field>))}</div></details> : null)}
+            {tr(fields.some(f => f.section === section && f.advanced) ? <details className="disclosure" style={{ marginTop: 12 }}><summary>{tr("Advanced")}</summary><div className="st-card st-card--flush">{tr(fields.filter(f => f.section === section && f.advanced).map(f => <Field key={f.label} label={productText(f.label)} hint={productText(f.hint)}>{tr(f.control)}</Field>))}</div></details> : null)}
           </section>))}
         </div> : null)}
       </div>))}

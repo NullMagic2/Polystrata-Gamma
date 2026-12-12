@@ -3355,7 +3355,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 
 [[package]]
 name = "strata-desktop"
-version = "0.2.28-poly.14.rc.1.20"
+version = "0.2.28-poly.14.rc.1.21"
 dependencies = [
  "gtk",
  "serde",

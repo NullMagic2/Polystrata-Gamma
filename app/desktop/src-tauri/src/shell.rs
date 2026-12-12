@@ -168,16 +168,16 @@ pub fn clean_text(text: &str, max: usize) -> String {
 /// The tray menu: (open, quit, tooltip), in the app's language.
 pub fn tray_labels(language: &str) -> (&'static str, &'static str, &'static str) {
     match language {
-        "zh" => ("打开 PolyStrata", "退出 PolyStrata", "PolyStrata"),
-        "ja" => ("PolyStrata を開く", "PolyStrata を終了", "PolyStrata"),
-        "de" => ("PolyStrata öffnen", "PolyStrata beenden", "PolyStrata"),
-        "fr" => ("Ouvrir PolyStrata", "Quitter PolyStrata", "PolyStrata"),
-        "es" => ("Abrir PolyStrata", "Salir de PolyStrata", "PolyStrata"),
-        "ru" => ("Открыть PolyStrata", "Выйти из PolyStrata", "PolyStrata"),
-        "pt" => ("Abrir o PolyStrata", "Sair do PolyStrata", "PolyStrata"),
-        "ko" => ("PolyStrata 열기", "PolyStrata 종료", "PolyStrata"),
-        "he" => ("פתיחת PolyStrata", "יציאה מ-PolyStrata", "PolyStrata"),
-        _ => ("Open PolyStrata", "Quit PolyStrata", "PolyStrata"),
+        "zh" => ("打开 Polystrata-γ", "退出 Polystrata-γ", "Polystrata-γ"),
+        "ja" => ("Polystrata-γ を開く", "Polystrata-γ を終了", "Polystrata-γ"),
+        "de" => ("Polystrata-γ öffnen", "Polystrata-γ beenden", "Polystrata-γ"),
+        "fr" => ("Ouvrir Polystrata-γ", "Quitter Polystrata-γ", "Polystrata-γ"),
+        "es" => ("Abrir Polystrata-γ", "Salir de Polystrata-γ", "Polystrata-γ"),
+        "ru" => ("Открыть Polystrata-γ", "Выйти из Polystrata-γ", "Polystrata-γ"),
+        "pt" => ("Abrir o Polystrata-γ", "Sair do Polystrata-γ", "Polystrata-γ"),
+        "ko" => ("Polystrata-γ 열기", "Polystrata-γ 종료", "Polystrata-γ"),
+        "he" => ("פתיחת Polystrata-γ", "יציאה מ-Polystrata-γ", "Polystrata-γ"),
+        _ => ("Open Polystrata-γ", "Quit Polystrata-γ", "Polystrata-γ"),
     }
 }
 
@@ -315,7 +315,7 @@ pub fn macos_launchagent_plist(exe: &str) -> String {
 }
 
 pub fn linux_desktop_entry(exe: &str) -> String {
-    format!("[Desktop Entry]\nType=Application\nName=PolyStrata\nExec=\"{exe}\"\nX-GNOME-Autostart-enabled=true\n")
+    format!("[Desktop Entry]\nType=Application\nName=Polystrata-γ\nExec=\"{exe}\"\nX-GNOME-Autostart-enabled=true\n")
 }
 
 /// Register or unregister PolyStrata to start when the user logs in.

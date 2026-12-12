@@ -67,7 +67,7 @@ fn open_helper_window(app: &tauri::AppHandle, port: u16, session_id: &str, helpe
         let _ = window.unminimize(); let _ = window.show(); let _ = window.set_focus();
         return Ok(());
     }
-    let title = if name.trim().is_empty() { "PolyStrata helper" } else { name.trim() };
+    let title = if name.trim().is_empty() { "Polystrata-γ helper" } else { name.trim() };
     let mut url: tauri::Url = format!("http://127.0.0.1:{port}/").parse().map_err(|_| "The helper window address is invalid.")?;
     url.query_pairs_mut()
         .append_pair("helperWindow", "1")
@@ -1102,7 +1102,7 @@ fn devtools_wanted(value: Option<&str>) -> bool {
 fn open_window(app: &tauri::App, port: u16, shell_token: &str) -> Result<(), Box<dyn std::error::Error>> {
     let origin = format!("http://127.0.0.1:{port}");
     let url = origin.parse().expect("a valid loopback URL");
-    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url)).title("PolyStrata").inner_size(1440.0, 920.0).min_inner_size(900.0, 600.0)
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url)).title("Polystrata-γ").inner_size(1440.0, 920.0).min_inner_size(900.0, 600.0)
         .devtools(devtools_wanted(std::env::var("STRATA_DEVTOOLS").ok().as_deref()));
     #[cfg(target_os = "linux")]
     let builder = builder.icon(tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?)?;
@@ -1392,7 +1392,7 @@ fn hand_over_drop(window: tauri::WebviewWindow, port: u16, token: String, paths:
 fn run_window_process() -> ! {
     // Stable identity connects Wayland windows and X11 WM_CLASS to the launcher.
     gtk::glib::set_prgname(Some("ai.polystrata.desktop"));
-    gtk::glib::set_application_name("PolyStrata");
+    gtk::glib::set_application_name("Polystrata-γ");
     let port: u16 = std::env::var("STRATA_WINDOW_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(PREFERRED_PORT);
     let token = std::env::var("STRATA_SHUTDOWN_TOKEN").unwrap_or_default();
     // A way to prove the safety net on a computer where the window works (tests only): this process dies the way a WebKit crash does.

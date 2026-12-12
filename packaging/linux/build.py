@@ -14,10 +14,10 @@ from sampling.platform_policy import apply as integrate_platform
 from sampling.integrate import integrate
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14~rc.1-20"
+VERSION = "0.2.28+poly.14~rc.1-21"
 FILE_VERSION = VERSION.replace("~", ".")
 POLY_COMMIT = "0903bdb96a62a24317eb1bc441ce70f952f44546"
-DESKTOP_SHA = "954ad253276b575a41d9d98fbf2c6ab1e13ff0161554fc53f3b32222165bf80f"
+DESKTOP_SHA = "9f7528a0805470baa75b3f818a6c060436b528ba86a16b6491711bd2f31f3172"
 POLY_TAG = "v0.2.20-poly.14-rc.1"
 SEED = "560f0a72c65311e280c11359215faa073180accbc8a2727fc35b168af433811f"
 HERE = Path(__file__).resolve().parent
@@ -139,10 +139,12 @@ def build(seed, output, ui_dist):
         (app / LIB / "PACKAGE_VERSION").write_text(VERSION + "\n")
         readme = app / DOC / "README.Ubuntu"
         lines = readme.read_text().splitlines()
-        (app / DOC / "README.Debian").write_text("\n".join([f"PolyStrata Gamma {VERSION} (amd64).", *lines[1:]]) + "\n")
+        (app / DOC / "README.Debian").write_text("\n".join([f"Polystrata-γ {VERSION} (amd64).", *lines[1:]]) + "\n")
         readme.unlink()
         control = app / "DEBIAN/control"
-        fields = control.read_text().replace("0.2.28+poly.12-11", VERSION)
+        for entry in (app / "usr/share/applications").glob("*.desktop"):
+            entry.write_text(entry.read_text().replace("Name=PolyStrata\n", "Name=Polystrata-γ\n"))
+        fields = control.read_text().replace("Description: PolyStrata ", "Description: Polystrata-γ ").replace("0.2.28+poly.12-11", VERSION)
         fields = fields.replace("Package: polystrata\n", "Package: polystrata-gamma\n")
         fields = re.sub(r"(?m)^Conflicts:.*", "Conflicts: strata-desktop, polystrata, polystrata-qwen4-mtp", fields)
         fields += f"Replaces: polystrata (<< {VERSION})\nProvides: polystrata (= {VERSION})\n"

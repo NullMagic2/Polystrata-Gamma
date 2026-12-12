@@ -86,3 +86,9 @@ export function tr<T>(value:T,values?:readonly unknown[]):T{
  if(!id&&!values)return decode(value) as T;
  return (leading+text+trailing) as T;
 }
+
+/** Look up the original translation key before branding application copy.
+ * Never rewrite model names, file paths, user messages or interpolation arguments. */
+export function productText(key: string): string {
+ return tr(key).replaceAll('PolyStrata', 'Polystrata-γ');
+}

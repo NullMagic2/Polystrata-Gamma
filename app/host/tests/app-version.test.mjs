@@ -29,14 +29,13 @@ test('in a checkout the same file the shell is built from is read, so there is o
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('App window title and updates view format and display the release version badge (#6602)', async () => {
+test('App window title displays the release version badge (#6602)', async () => {
   const app = await readFile(new URL('../src/app/App.tsx', import.meta.url), 'utf8');
   const sidebar = await readFile(new URL('../src/app/Sidebar.tsx', import.meta.url), 'utf8');
-  const updates = await readFile(new URL('../src/components/SettingsUpdates.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(app, /SettingsUpdates/);
   const helper = await readFile(new URL('../src/lib/app-version.ts', import.meta.url), 'utf8');
   assert.match(helper, /export function releaseVersionBadge\(/);
   assert.match(helper, /export function formatWindowTitle\(/);
   assert.match(app, /formatWindowTitle\(/);
   assert.doesNotMatch(sidebar, /nav__version/);
-  assert.match(updates, /releaseVersionBadge\(/);
 });

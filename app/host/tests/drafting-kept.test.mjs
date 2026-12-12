@@ -9,14 +9,14 @@ import { fileURLToPath } from 'node:url';
 const source = readFileSync(fileURLToPath(new URL('../server/native-control.mjs', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
 
 test('the Load saves the Drafting choice before the engine starts', () => {
-  const load = source.slice(source.indexOf('async function loadEngine'), source.indexOf('const fingerprint=createHash'));
+  const load = source.slice(source.indexOf('function loadEngine('), source.indexOf('const fingerprint=createHash'));
   assert.match(load, /await prepareDrafter\(job,args,cfg,configFile,drafts,\{noSplit\}\)/);
   const prepare = source.slice(source.indexOf('async function prepareDrafter'), source.indexOf('function rememberSetting'));
   assert.match(prepare, /rememberSetting\(configFile,'drafting',asked===null\|\|asked==='auto'\?null:asked\)/);
 });
 
 test('the run-config write at ready starts from the file as it is now, so the saved choice is kept', () => {
-  const at = source.indexOf("instance.status='ready';instance.phase='idle';await noteDrafting(job,instance,key);");
+  const at = source.indexOf("instance.status='ready';instance.phase='idle';const rolePatch=");
   assert.ok(at > 0, 'the ready branch of loadEngine');
   const ready = source.slice(at, source.indexOf('emit();ensurePoll();', at));
   assert.match(ready, /writeModelConfig\(record\(args\.model\)\.path,\{\.\.\.savedNow\(record\(args\.model\)\.path,config\),/,

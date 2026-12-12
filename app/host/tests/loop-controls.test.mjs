@@ -10,7 +10,7 @@ const hw={ram_gb:121,gpus:[{index:0,arch:'gfx1100',usable:true}]};
 function fixture(fn){
  const root=mkdtempSync(join(tmpdir(),'poly-loop-')),old=process.env.POLYSTRATA_QWEN4_DFLASH2_DIR;
  mkdirSync(join(root,'flash-next-loop'));
- for(const f of ['strata','strata-flash-next','qwen4-dflash2.pack','Qwen4-35B-A3B-Loop.safetensors','loop-supported.json','flash-next-loop/ckpt_final.safetensors','flash-next-loop/ckpt_final.json','flash-next-loop/dflash2.pack','flash-next-loop/supported.json'])writeFileSync(join(root,f),'fixture');
+ for(const f of ['strata','BUILD.json','strata-flash-next','qwen4-dflash2.pack','Qwen4-35B-A3B-Loop.safetensors','loop-supported.json','flash-next-loop/ckpt_final.safetensors','flash-next-loop/ckpt_final.json','flash-next-loop/dflash2.pack','flash-next-loop/supported.json'])writeFileSync(join(root,f),'fixture');
  process.env.POLYSTRATA_QWEN4_DFLASH2_DIR=root;
  try{fn(root);}finally{if(old===undefined)delete process.env.POLYSTRATA_QWEN4_DFLASH2_DIR;else process.env.POLYSTRATA_QWEN4_DFLASH2_DIR=old;rmSync(root,{recursive:true});}
 }
