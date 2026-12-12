@@ -15,6 +15,9 @@ jobs:
       - name: Build the packaged interface
         working-directory: app/host
         run: npm ci && npm run typecheck && npm run build
+      - name: Test model downloads and language preferences
+        working-directory: app/host
+        run: node --test --test-isolation=none tests/hugging-face.test.mjs tests/language-preferences.test.mjs tests/languages-and-catalog.test.mjs
       - name: Test LoRA, drafting, sampling and cancellation
         run: |
           python3 packaging/ubuntu/test-model-resources.py

@@ -17,10 +17,10 @@ export function NativeDeleteDialog({ id, onClose }: { id: string | null; onClose
     const label = entry ? installedModelTitle(entry, family?.title, family?.sizes.find(v => v.id === id)) : id ?? '';
     const running = !!native?.instances.some(i => i.model === id);
     const busy = !!native?.jobs.some(j => j.state === 'running');
-    const size = entry?.diskGb ?? 0, gb = entry?.removableGb ?? size;
+    const size = entry?.diskGb ?? 0, gb = entry?.hubManaged ? size : entry?.removableGb ?? size;
     // Files in the person's own folder (an adopted GGUF) stay where they are: only the entry is removed.
-    const custom = entry?.custom === true;      // a custom build: only PolyStrata's own entry for it is removed, never the person's model files
-    const keepsFiles = custom || (entry?.removableGb === 0 && size > 0);
+    const custom = entry?.custom === true && !entry.hubManaged;      // a custom build: only PolyStrata's own entry for it is removed, never the person's model files
+    const keepsFiles = custom || (!entry?.hubManaged && entry?.removableGb === 0 && size > 0);
     function close() { if (!pending) { onClose(); setError(''); } }
     async function remove() {
         setPending(true);

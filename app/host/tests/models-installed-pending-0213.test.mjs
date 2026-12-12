@@ -19,16 +19,17 @@ test('the list is pending only while the engine answered and the installed list 
   assert.equal(installedListPending(null), false, 'nothing read yet: the buttons are already off (engine not available)');
   assert.equal(installedListPending({ available: false, installed: null, error: null }), false);
   assert.equal(installedListPending({ available: true, installed: null, error: null }), true, 'the flash: engine up, list not here');
-  assert.equal(installedListPending({ available: true, installed: { models: [] }, error: null }), false, 'an empty list is an answer: Download & load is right');
+  assert.equal(installedListPending({ available: true, installed: { models: [] }, error: null }), false, 'an empty list shows the manager shortcut');
   assert.equal(installedListPending({ available: true, installed: { models: [{ model: 'a', ready: true }] }, error: null }), false);
   assert.equal(installedListPending({ available: true, installed: null, error: 'boom' }), false, 'a failed read does not hold the buttons for ever');
 });
 
-test('the Models page waits on it for the download size, Tune model and the primary button, and uses the existing Checking label', () => {
+test('the Models page waits on it for the empty library, Tune model and the primary button, and uses the existing Checking label', () => {
   const src = readFileSync(here('../src/components/NativeModels.tsx'), 'utf8');
   assert.match(src, /listPending = installedListPending\(native\)/);
-  assert.match(src, /!loadedSelected && !listPending && !installed\?\.ready && selectedSize\?\.download_gb/);
+  assert.match(src, /listPending \? <p role="status">/);
+  assert.doesNotMatch(src, /Download & load/);
   assert.match(src, /<Btn icon="gauge" disabled=\{listPending \|\|/);
   assert.match(src, /<Btn variant="primary" [^>]*disabled=\{pending \|\| listPending \|\|/);
-  assert.match(src, /tr\(pending \|\| listPending \? 'Checking…' : installed\?\.ready \? 'Load model' : 'Download & load'\)/);
+  assert.match(src, /tr\(pending \|\| listPending \? 'Checking…' : 'Load model'\)/);
 });

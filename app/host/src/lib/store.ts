@@ -40,7 +40,7 @@ import { mcpToolsPatch } from './mcp-tools-switch';
 import { createSessionWriter, exportSessions, purgeMigratedBrowserSessions, readBrowserSessions, HOST_FLAG_KEY, PENDING_KEY, type SaveResult, type StorageLike } from './session-persist';
 import { createHttpTransport, hydrateChats, keepLastMomentCopy, WINDOW_ID } from './chat-sync';
 import { copyText } from './clipboard';
-import { catalogLoaded, loadCatalog, setTranslationLanguage, tr, validLanguage, type Language } from './i18n';
+import { catalogLoaded, loadCatalog, localeTag, setTranslationLanguage, tr, validLanguage, type Language } from './i18n';
 /**
  * PolyStrata app store.
  *
@@ -327,7 +327,7 @@ function loadPrefs(): Prefs {
       return {
         ...PREFS_DEFAULTS,
         ...parsed,
-        language: validLanguage(parsed.language) ? parsed.language : 'en',
+        language: validLanguage(parsed.language) ? parsed.language : parsed.language === 'pt-BR' ? 'pt' : 'en',
         fontFamily: typeof parsed.fontFamily === 'string' ? parsed.fontFamily.slice(0,128).replace(/[\x00-\x1f]/g,'') : '',
         ...savedSizes(parsed, CONTENT_FS_MIN, CONTENT_FS_MAX),
         sizeDefaults: SIZE_DEFAULTS_VERSION,
@@ -586,7 +586,7 @@ function applyPrefs() {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   void setTranslationLanguage(state.language);
-  root.lang = state.language === 'zh' ? 'zh-CN' : state.language;
+  root.lang = localeTag();
   root.dir = state.language === 'he' ? 'rtl' : 'ltr';             // #6060: Hebrew reads right to left
   if(state.fontFamily)root.style.setProperty('--st-font',`${JSON.stringify(state.fontFamily)},system-ui,-apple-system,"Segoe UI",sans-serif`);
   else root.style.removeProperty('--st-font');
@@ -668,7 +668,10 @@ export function setLanguage(language:Language){
 }
 let shellAnnounced = false;
 /** The desktop shell's tray menu follows the app's language; it reads it from a small file the host keeps (no effect in a browser). */
-function rememberShellLanguage(language:Language){api.post('/api/shell/prefs',{language}).catch(()=>undefined);}
+function rememberShellLanguage(language: Language) {
+  // Both variants share the same native tray labels, including on older shells.
+  api.post('/api/shell/prefs', {language: language === 'pt-PT' ? 'pt' : language}).catch(() => undefined);
+}
 /** The shell started on another port than it wanted: the chats and settings saved on that port are not here, so say so once (#3402). */
 async function announcePortNotice(){
   try{

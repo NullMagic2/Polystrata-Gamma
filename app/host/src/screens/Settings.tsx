@@ -19,8 +19,8 @@ import { ContextOptimizerSetting } from '../components/ContextOptimizerSetting';
 import { RamReserveSetting } from '../components/RamReserveSetting';
 import { HelperLimitSetting } from '../components/HelperLimitSetting';
 import { ChatDefaultsSetting } from '../components/ChatDefaultsSetting';
-import { LANGUAGES } from '../lib/i18n';
-import { setLanguage, setWhileBusy } from '../lib/store';
+import { LanguagePicker } from '../components/LanguagePicker';
+import { setWhileBusy } from '../lib/store';
 import { UserRulesSetting } from '../components/UserRules';
 import { CONTENT_FONT_RANGE, setContentFontSize, setDensity, setReplyWidth, setFocus, setMotion, setShortcuts, setTheme, setTransparency, setUiScale, UI_SCALES, useStore, setSettingsSection } from '../lib/store';
 const PANELS = [{ name: 'Appearance', icon: 'sun', sections: ['General', 'Reading & focus'] }, { name: 'Models', icon: 'models', sections: [] }, { name: 'Context and memory', icon: 'memory', sections: ['Chat context', 'System RAM'] }, { name: 'Tools', icon: 'tool', sections: [] }, { name: 'Storage', icon: 'disk', sections: ['Storage'] }, { name: 'About', icon: 'info', sections: ['About', 'Privacy'] }] as const;
@@ -39,7 +39,7 @@ export function SettingsScreen() {
         advanced?: boolean;
         control: ReactNode;
     }[] = [
-        { section: 'General', label: 'Language', hint: 'Choose the language used throughout PolyStrata.', control: <Select translateLabels={false} ariaLabel={tr("Language")} value={prefs.language} options={[...LANGUAGES]} onChange={value => setLanguage(value as typeof prefs.language)}/> },
+        { section: 'General', label: 'Language', hint: 'Choose the language used throughout PolyStrata.', control: <LanguagePicker/> },
         { section: 'General', label: 'While an answer is being written', hint: 'What Enter does when you send a message while the assistant is still answering.', aliases: 'interrupt wait queue interject busy send after stop enter', control: <Select value={prefs.whileBusy} ariaLabel={tr("While an answer is being written")} options={[{ value: 'wait', label: 'Wait for the answer' }, { value: 'queue', label: 'Send after the answer' }, { value: 'interject', label: 'Send a live message' }]} onChange={value => setWhileBusy(value as typeof prefs.whileBusy)}/> },
         { section: 'General', label: 'Sound when work finishes', hint: 'Plays a short sound when an answer or task that took a while is finished, or when PolyStrata is in the background.', aliases: 'audio chime done complete notification', control: <DoneSoundSetting /> },
         { section: 'General', label: 'Notify me when PolyStrata needs an answer', hint: 'In Manual mode, shows a desktop notification when the assistant waits for your approval and PolyStrata is in the background.', aliases: 'approval permission alert notification manual', control: <ApprovalNotifySetting /> },

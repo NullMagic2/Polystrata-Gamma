@@ -88,6 +88,7 @@ import { createAppUi } from './app-ui.mjs';
 import { appVersionFrom } from './app-version.mjs';
 import { createImageModels } from './image-models.mjs';
 import { createRuntimeModels } from './runtime-models.mjs';
+import { searchHub, hubFiles, inspectHub } from './hugging-face.mjs';
 import { createNativeControl } from './native-control.mjs';
 import { createDownloads } from './downloads.mjs';
 import { nativeUnloadPlan } from './storage-check.mjs';
@@ -1431,6 +1432,18 @@ async function api(req, res, path, method, url) {
   if(path==='/api/native/models-folder/resume'&&method==='POST'){const body=await readBody(req);return json(res,202,await native.finishInterruptedMove({stopRunning:body.stopRunning===true}));}
   if(path==='/api/native/models-folder/leave'&&method==='POST')return json(res,200,await native.leaveInterruptedMove());
   if(path==='/api/native/plan'&&method==='POST')return json(res,200,await native.plan(await readBody(req)));
+  if(method==='POST' && path.startsWith('/api/native/hub/')){
+   const body=await readBody(req);
+   res.setHeader('Cache-Control','no-store');
+   if(path.endsWith('/search'))return json(res,200,await searchHub(body.query,fetch,body.token));
+   if(path.endsWith('/files'))return json(res,200,await hubFiles(body.repo,fetch,undefined,body.token));
+   if(path.endsWith('/check'))return json(res,200,(await inspectHub(body,native.state().catalog)).info);
+   if(path.endsWith('/pause'))await native.hubTransfer.pause(body.id);
+   else if(path.endsWith('/discard'))native.hubTransfer.discard(body.id);
+   else if(path.endsWith('/resume')&&!storageChanging)native.hubTransfer.start(body,true);
+   else return error(res,409,'Choose a supported native operation.');
+   return json(res,200,{ok:true});
+  }
   if(path==='/api/native/operations'&&method==='POST'){if(storageChanging)return error(res,409,'Wait for the model folder check to finish.');const body=await readBody(req);return json(res,202,native.operation(body.kind,body.args));}
   if(path==='/api/native/engine-restart/dismiss'&&method==='POST')return json(res,200,native.dismissRestart());
   if(path==='/api/native/logs'&&method==='GET')return json(res,200,{logs:native.logs()});
@@ -1889,7 +1902,7 @@ async function api(req, res, path, method, url) {
     catch (err) { return error(res, 400, err.message); }
     const changed = directory !== store.MODELS_DIR;
     const instances = runtimeState().instances;
-    if (storageChanging || modelOperations || models.directoryBusy() || imageModels.busy()||native.state().jobs.some(j=>j.state==='running')) return error(res, 409, 'Finish or cancel model downloads and loading before changing the folder.');
+    if (storageChanging || native.hubTransfer.state() || modelOperations || models.directoryBusy() || imageModels.busy()||native.state().jobs.some(j=>j.state==='running')) return error(res, 409, 'Finish or cancel model downloads and loading before changing the folder.');
     if (serving.state().requests.some(r => ['queued', 'generating'].includes(r.state))) return error(res, 409, 'Finish or cancel model requests before changing the folder.');
     if (changed && instances.length && body.unload !== true) return error(res, 409, 'Unload the current models before changing the folder.');
     const nativePlan=nativeUnloadPlan({changed,unload:body.unload,instances:native.state().instances});

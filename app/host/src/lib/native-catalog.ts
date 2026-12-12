@@ -74,3 +74,8 @@ export function startingChoice(families:CatalogModel[],readyIds:string[],pick?:{
  const have=recommended.find(r=>ready.has(r.size))??families.flatMap(f=>f.sizes.filter(s=>ready.has(s.id)).map(s=>({family:f.family,size:s.id})))[0];
  return have??recommended[0]??null;
 }
+
+/** Only prepared versions are loadable. Keep the full catalog intact for the manager. */
+export function installedCatalog(catalog:CatalogModel[], ready:ReadonlySet<string>):CatalogModel[] {
+ return catalog.map(f=>({...f,sizes:f.sizes.filter(v=>ready.has(v.id))})).filter(f=>f.sizes.length>0);
+}

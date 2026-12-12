@@ -1,0 +1,290 @@
+[
+  {
+    "family": "qwen4-35b-a3b",
+    "model": "Compact",
+    "parts": [
+      [
+        "57bd0ebba1813cbbc0677803fe63ea35a09bb6131273da765a8a2dde979a4829",
+        11489329152
+      ]
+    ],
+    "extra": 0,
+    "companion": true
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "model": "Balanced",
+    "parts": [
+      [
+        "8f2ee55fe78b42653909e2d21caa8a120e7e9cf055b4af30506b2beca1340be7",
+        22636199936
+      ]
+    ],
+    "extra": 0,
+    "companion": true
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "model": "Ultra",
+    "parts": [
+      [
+        "63c6473c4e561457590e9b209ad6b0366011a60fdec12f6d74781e2bb2205438",
+        28078309376
+      ]
+    ],
+    "extra": 0,
+    "companion": true
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "model": "UD-Q4_K_XL",
+    "parts": [
+      [
+        "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
+        24719106144
+      ],
+      [
+        "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+        11520258240
+      ]
+    ],
+    "extra": 24125308056,
+    "companion": false
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "model": "UD-IQ4_XS",
+    "parts": [
+      [
+        "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c",
+        20516282464
+      ],
+      [
+        "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+        11520258240
+      ]
+    ],
+    "extra": 20000081944,
+    "companion": false
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "model": "UD-IQ3_XXS",
+    "parts": [
+      [
+        "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb",
+        17214963808
+      ],
+      [
+        "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+        11520258240
+      ]
+    ],
+    "extra": 16728259736,
+    "companion": false
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "model": "UD-Q5_K_XL",
+    "parts": [
+      [
+        "763bd7a23d043d632ed6b98554fd29d9dfd9d2e89634c6bb805ddf1a3a4c954a",
+        27838636640
+      ],
+      [
+        "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e",
+        15360344256
+      ]
+    ],
+    "extra": 27131051160,
+    "companion": false
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "model": "UD-Q6_K_XL",
+    "parts": [
+      [
+        "078773c03d4bbedf5461189204de507bb064c3b6e4cfab6b5b3a24a6d53e7b8d",
+        30450999392
+      ],
+      [
+        "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e",
+        21760487616
+      ]
+    ],
+    "extra": 29535919256,
+    "companion": false
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "model": "UD-Q8_K_XL",
+    "parts": [
+      [
+        "fd55f4db710a8b485d1cbc9fdf251e3e66291c23b97c7215cd97f327687fa9c7",
+        40530169952
+      ],
+      [
+        "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e",
+        21760487616
+      ]
+    ],
+    "extra": 38811884696,
+    "companion": false
+  },
+  {
+    "family": "ling-3.2-air",
+    "model": "SQ-96",
+    "parts": [
+      [
+        "856c29768eda280d7a2b29e593e8c74188d6e4b34aab73bc698a47e14fb06be1",
+        86845456384
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "inkling-2-mini",
+    "model": "SQ-20",
+    "parts": [
+      [
+        "429671f8eb5b50e593856e6eb82ebb7da9d1f07e99b553438b196f72cc86a6d6",
+        19374768128
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "inkling-2-mini",
+    "model": "SQ-15",
+    "parts": [
+      [
+        "2ea32eed533afba257e2cbee7b073dc2c3da80fe55d1d2d794779b5498e30737",
+        14348316672
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "inkling-2-mini",
+    "model": "SQ-10",
+    "parts": [
+      [
+        "ac4d452ad03e4930abd9d46f9c5eec22b2f75a1da45a1e49bd24ccd58b065934",
+        10471526400
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "inkling-2-mini",
+    "model": "GSQ-RCO-IQ3_S",
+    "parts": [
+      [
+        "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb",
+        11425259648
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "inkling-2-mini",
+    "model": "UD-Q4_K_XL",
+    "parts": [
+      [
+        "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3",
+        17629760736
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "qwen36",
+    "model": "UD-Q4_K_XL",
+    "parts": [
+      [
+        "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1",
+        22853663008
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "qwen36",
+    "model": "UD-Q6_K_XL",
+    "parts": [
+      [
+        "35fce994cd36104a7dc1bd8a4bdf13778145664c00fdef6773aebc9246e5019c",
+        32611711264
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "qwen36",
+    "model": "Q8_0",
+    "parts": [
+      [
+        "c1283d8b80c3e38b2735ddbc9766d3b3126f44d6c484be419d4e101d09a76131",
+        37801097504
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "ornith",
+    "model": "Q4_K_M",
+    "parts": [
+      [
+        "42739874cc2ccfdb8523b23fbe52e29b2a7555c8176737ca9ca0b5d59859d41f",
+        21713463040
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "ornith",
+    "model": "Q5_K_M",
+    "parts": [
+      [
+        "91df97de5845100e850b4b5ec5ff35695382020b880fad6f7f51787b3a953bd0",
+        25347532544
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "ornith",
+    "model": "Q6_K",
+    "parts": [
+      [
+        "15d4658bbfc9c6034621729c15bbb50662c82b32a7ddd9624a1e545a74bdbb4b",
+        29208731392
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  },
+  {
+    "family": "ornith",
+    "model": "Q8_0",
+    "parts": [
+      [
+        "de46c4baf4b4dd85ea438bb0f757f21c38841a353506579979bba114311658c3",
+        37802149280
+      ]
+    ],
+    "extra": 0,
+    "companion": false
+  }
+]

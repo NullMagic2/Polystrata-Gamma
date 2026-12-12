@@ -20,31 +20,32 @@ for asset in assets[:-1]:
         raise ValueError(f"Local package checksum mismatch: {asset.name}")
 with sums.open("rb") as stream:
     expected[sums.name] = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+if assets[0].name != "polystrata-gamma_0.2.28+poly.14.rc.1-25_amd64.deb":
+    raise ValueError("Expected the revision 25 package")
 os.environ["GH_REPO"] = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("debian", "Debian 13"), ("mint", "Linux Mint 22.3"), ("ubuntu", "Ubuntu 24.04 and 26.04 LTS")):
-    tag = f"v0.2.28-poly.14-rc.1-22-{distro}"
-    release_title = f"Polystrata-γ · Revision 22 for {title}"
+    tag = f"v0.2.28-poly.14-rc.1-25-{distro}"
+    release_title = f"Polystrata-γ · Revision 25 for {title}"
     notes = f"""Run local language models and chat on **{title} (amd64)** with Polystrata-γ. This release includes the Studio desktop interface and the PolyStrata poly.14-rc.1 engine.
 
-## What changed since revision 19
+## What’s new in revision 25
 
-- **Models** shows live VRAM and RAM readings under the model name. Choose context, drafting and Loop together. Expand the LoRA, generation and hardware sections for more control.
-- **Chat** keeps conversation titles in the sidebar and puts the usage dashboard behind a button. The model picker and memory readings stay visible.
-- **Desktop rendering** uses WebKit and Mesa automatically. If window startup fails, Gamma retries once with software rendering, smooth scrolling and simpler effects.
+- **Models** shows installed models and versions. Open **Manage models** to add local files, browse the catalog or remove models.
+- **Hugging Face** lets you search repositories, compare GGUF variants and check estimated memory use before downloading. Downloads can be paused and resumed.
+- **Language** is in **More → Settings → Appearance**. Choose from 11 options, including Brazilian and European Portuguese. Gamma remembers your choice and keeps the sidebar clear.
+- Search the model and version menus by typing part of a name.
 
 ## Install or upgrade
 
 Download the `.deb` and `SHA256SUMS` from **Assets** below. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-22_amd64.deb
+sha256sum -c SHA256SUMS && sudo apt install ./{assets[0].name}
 ```
 
-Open **Polystrata-γ** from Applications. Go to **Models** to choose a local model or download one. The AMD runtime and optional drafting and Loop resources are fetched separately when needed. Your existing Strata model library can be reused.
+Open **Polystrata-γ** from Applications. Open **Manage models** to add a model or **Models** to load one you already have. The AMD runtime and optional drafting and Loop resources are fetched separately when needed. Your existing Strata model library can be reused.
 
 The same amd64 package is provided on the Ubuntu, Linux Mint and Debian release pages. The bundled PolyStrata engine targets gfx1100, gfx1101, gfx1102 and gfx1151. Gamma’s extra Qwen4 DFlash2 and Loop builds target gfx1100.
-
-Revision 22 passed 65 focused tests and 12 installed-app checks on Ubuntu. Linux Mint and Debian were not independently retested for this revision.
 """
     def gh(*args):
         return subprocess.check_output(["gh", *args], text=True)

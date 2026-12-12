@@ -10,7 +10,7 @@ import { Icon } from './ui';
  * The model family in the Models navbar: its icon, its name and a chevron. Opening it lists the families of the catalog (Qwen3.8-Flash-Next,
  * Qwen3.6-35B-A3B, and future ones) to switch between. One family still shows as the same control, so the page looks the same as families arrive.
  */
-export function FamilySwitch({ families, selected, onPick }: { families: CatalogModel[]; selected?: string; onPick: (family: CatalogModel) => void }) {
+export function FamilySwitch({ families, selected, onPick, onManage }: { onManage?: () => void; families: CatalogModel[]; selected?: string; onPick: (family: CatalogModel) => void }) {
   const shown = families.filter(f => f.sizes.length);
   const missing = families.filter(f => !f.sizes.length && f.available === false);      // a model of the update feed this engine does not run: said, never offered
   const trigger = useRef<HTMLButtonElement>(null);
@@ -26,6 +26,7 @@ export function FamilySwitch({ families, selected, onPick }: { families: Catalog
     </button>
     {tr(open ? <FloatingMenu anchor={trigger.current} title={tr("Model family")} width={392} search={{...search, placeholder: tr('Search models…'), empty: !results.length && !unavailable.length}} onClose={() => setOpen(false)}>
       <FamilyMenuList shown={results} missing={unavailable} current={current} onPick={f => { setOpen(false); if (f.family !== current.family) onPick(f); }}/>
+      {onManage && <button className="family-manage" type="button" role="menuitem" onClick={()=>{setOpen(false);onManage();}}><Icon name="models" size={16}/>{tr('Manage models')}</button>}
     </FloatingMenu> : null)}
   </>;
 }

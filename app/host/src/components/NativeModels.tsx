@@ -1,3 +1,5 @@
+import { ModelManager } from './ModelManager';
+import { useLocation } from '../lib/router';
 import { GlobalSampling } from "./GlobalSampling";
 import { LoopPicker } from "./LoopPicker";
 import { LoraPicker, DEFAULT_LORA_SCALE } from "./LoraPicker";
@@ -13,7 +15,7 @@ import { cardRoomGb, contextCacheGb, fitOn, memoryNeeded, versionFit } from '../
 import { contextIsTight, defaultContext, DEFAULT_CONTEXT, openingContext } from '../lib/default-context';
 import { GpuRoles } from './GpuRoles';
 import { fromLegacy, normalize as normalizeRoles, order as roleOrder, recommend as recommendRoles, rows as roleRows, sameRoles, savedRoles as savedRolesOf, vramOn, type RoleCard, type Roles } from '../lib/gpu-roles';
-import { Btn, Dialog, ErrorNotice, Icon, Select } from './ui';
+import { Btn, ErrorNotice, Icon, Select } from './ui';
 import { installProgress, installStage, stageText, useDownloadEta } from '../lib/download-eta';
 import { useKept } from '../lib/kept-state';
 import { DownloadParts } from './DownloadParts';
@@ -38,7 +40,7 @@ import { NativePresets } from './NativePresets';
 import { NativeTune } from './NativeTune';
 import { NativeTuneBadge } from './NativeTuneBadge';
 import { commitWarning } from '../lib/commit-warning';
-import { nativeCatalogModels, catalogVersionLabel, type CatalogVersion, fetchesPictures, hasKvChoice, HY4_FAMILY, LING_FAMILY, isNativeStrataFamily } from '../lib/native-catalog';
+import { installedCatalog, nativeCatalogModels, catalogVersionLabel, type CatalogVersion, fetchesPictures, hasKvChoice, HY4_FAMILY, LING_FAMILY, isNativeStrataFamily } from '../lib/native-catalog';
 import { QWEN4_FAMILY, qwen4Contexts, qwen4LoopReady, qwen4MtpReady, qwen4KvPick, isQwen4GgufBuild, qwen4RamReserveHint } from '../lib/qwen4';
 export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine }: {
     onOtherModels: () => void;
@@ -53,11 +55,14 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const [expert, setExpert] = useKept('models.expert', manual), [multiple, setMultiple] = useKept('models.multiple', false), [roles, setRoles] = useKept<Roles | null>('models.roles', null), [kv, setKv] = useKept('models.kv', 'int8'), [lowRam, setLowRam] = useKept('models.lowRam', 'auto'), [split, setSplit] = useKept('models.split', 'auto');
     const [resourceProfile, setResourceProfile] = useKept<'work' | 'performance'>('models.profile', 'work');
     const [drafting, setDrafting] = useState('auto'), [lingMtp, setLingMtp] = useState('auto'), [lingSkip, setLingSkip] = useState('off'), [q4Loop, setQ4Loop] = useState('off'), [flashLoop, setFlashLoop] = useState('off'), [loraAdapter, setLoraAdapter] = useState('off'), [loraScale, setLoraScale] = useState(DEFAULT_LORA_SCALE);        // Ling-3.2-Air's draft layer: auto (the family default), on, off; its expert skip: off (the default) or medium (--skip-tau 0.05)
-    const [pending, setPending] = useState(false), [error, setError] = useState(''), [plan, setPlan] = useState<Record<string, any> | null>(null), [drafterGb, setDrafterGb] = useState<number | null>(null), [loadedError, setLoadedError] = useState(''), [tuneOpen, setTuneOpen] = useState(false), [jobId, setJobId] = useKept('models.job', ''), [manage, setManage] = useState(false);
+    const [pending, setPending] = useState(false), [error, setError] = useState(''), [plan, setPlan] = useState<Record<string, any> | null>(null), [drafterGb, setDrafterGb] = useState<number | null>(null), [loadedError, setLoadedError] = useState(''), [tuneOpen, setTuneOpen] = useState(false), [jobId, setJobId] = useKept('models.job', '');
+    const manage = useLocation().param === 'manage';
     const [toastedJob, setToastedJob] = useKept('models.toasted', ''), [appliedSig, setAppliedSig] = useState('');
     const presetPending = useRef(false), visionPicks = useRef(new Map<string, string>());   // Read pictures per version: what the person set, or what the version opened with; later reports of the host never overwrite it
     const [deleting, setDeleting] = useState<string | null>(null);
-    const families = nativeCatalogModels(native?.catalog?.families ?? [], native?.installed?.models);
+    const catalog = nativeCatalogModels(native?.catalog?.families ?? [], native?.installed?.models);
+    const readyIds = useMemo(() => new Set((native?.installed?.models ?? []).filter(m => m.ready && !m.retired).map(m => m.model)), [native?.installed?.models]);
+    const families = installedCatalog(catalog, readyIds);
     const selectedFamily = families.find(f => f.family === family || f.sizes.some(size => size.sourceFamily === family)) ?? families[0], selectedSize = selectedFamily?.sizes.find(s => s.id === size) ?? selectedFamily?.sizes[0];
     const isHy4Selected = isNativeStrataFamily(selectedFamily?.family);        // Hy4-Flash, Inkling-2-Mini or Ling-3.2-Air: a native program, none of the Flash-Next options
     const isLingSelected = selectedFamily?.family === LING_FAMILY, ling = isLingSelected ? selectedSize?.ling32 ?? null : null;
@@ -75,7 +80,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const contextList = (isQ4Selected ? (q4?.contexts?.length ? q4.contexts : qwen4Contexts(selectedSize?.model)) : null) ?? native?.catalog?.contexts ?? [8192, 32768, 65536, 131072, 262144];        // Qwen4: its own menu, one maximum per source (qwen4_fit.contexts_for: UD GGUF up to 1M, .strata up to 512K)
     useEffect(() => { const top = isQ4Selected && contextList.length ? Math.max(...contextList) : 0; if (top && context > top) setContext(top); }, [isQ4Selected, contextList, context]);        // a build with a smaller maximum takes the largest context it has
     // The model that is running is shown as running, with Unload: not offered for loading again.
-    const downloaded = native?.installed?.models ?? [], allSizes = families.flatMap(f => f.sizes);
+    const downloaded = native?.installed?.models ?? [], allSizes = catalog.flatMap(f => f.sizes);
     // A DeepSeek model of an earlier PolyStrata (Control: no longer run): one line with where its files are, nothing to load or delete here.
     const retiredModels = downloaded.filter(m => m.retired);
     const library = downloaded.filter(m => !m.retired && (m.ready || m.diskGb || m.custom));
@@ -92,7 +97,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     // The models that are loaded now, with what each takes of graphics memory, RAM and SSD (the app's estimate from the same rule the fit uses: the engine does not report this split).
     const loadedModels = (native?.instances ?? []).filter(i => i.status === 'ready' || i.status === 'loading').flatMap(i => { const s = sizeOf(i.model); if (!s || !pcRam) return []; const card = pcGpus.find(g => g.index === i.gpus[0]); const label = i.label.toLowerCase().includes(s.model.toLowerCase()) ? i.label : `${i.label} · ${s.model}`; return [{ id: i.model, label, fit: fitOn(s, { ram_gb: pcRam, vram_gb: cardRoomGb([card ?? pcGpu].filter(c => !!c)) }, true, { context: i.context ?? context, kv }) }]; });
     // The versions that are really on this computer: a config whose files are all there (every part of a model in parts).
-    const readyIds = useMemo(() => new Set(downloaded.filter(m => m.ready).map(m => m.model)), [downloaded]);
+
     // What a running job works on, by its name in the list: "Qwen3.8-Flash-Next · Gyro · Smallest".
     const jobLabel = (j: NativeJob) => { const v = allSizes.find(s => s.id === j.model || (s.model === j.model && (!j.family || s.sourceFamily === j.family))); const f = v && families.find(x => x.sizes.includes(v)); return v ? [f?.title, catalogVersionLabel(v)].filter(Boolean).join(' · ') : ''; };
     const loadedSelected = native?.instances.find(i => i.model === selectedSize?.id && i.status === 'ready');
@@ -112,7 +117,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const active = native?.jobs.find(j => j.state === 'running');
     // Catalog groups share quantization names. A remembered job must still belong
     // to the selected version; another family's failure stays in diagnostics.
-    const selectedJob = (j: NativeJob) => !!selectedSize && (j.model === selectedSize.id ||
+    const selectedJob = (j: NativeJob) => !j.library && !!selectedSize && (j.model === selectedSize.id ||
         (j.model === selectedSize.model && j.family === selectedSize.sourceFamily));
     const job = native?.jobs.find(j => j.id === jobId && selectedJob(j)) ??
         native?.jobs.filter(j => ['load', 'install'].includes(j.kind) && selectedJob(j)).at(-1);
@@ -163,7 +168,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const fitDrafter = !q4Dflash && nowDrafter === 'dflash2' && native?.capabilities?.dflash2Selq4 === true ? 'dflash2_selq4' : nowDrafter;
     const selectedDraft = draftingChoices ? visibleDrafting(drafting, draftingChoices) : undefined;
     const values = useMemo(() => ({ family: selectedSize?.sourceFamily, model: selectedSize?.model, context, vision: selectedSize?.images ? vision : 'no', kv, low_ram: lowRam, resourceProfile, ...(cardsGpus.length > 1 ? { gpus: cardsGpus.join(',') } : cardsGpus.length === 1 ? { gpu: cardsGpus[0] } : {}), ...(roleCards.length > 1 && roles && (customRoles || savedDiffers) ? { gpuRoles: effectiveRoles } : {}), loadAfter: true, multiple: expert && multiple, ...(q4Own ? { kv: q4Kv } : {}) }), [selectedSize?.sourceFamily, selectedSize?.model, context, vision, kv, q4Own, q4Kv, lowRam, resourceProfile, cardsGpus.join(','), roles, customRoles, savedDiffers, expert, multiple]);
-    const downloadValues = { ...values, ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(q4LoopReady ? {q4_loop:q4Loop} : {}), ...loraValues, ...(selectedDraft ? { drafting: selectedDraft } : {}), ...((isLingSelected || (isQ4Selected && !q4Dflash && qwen4MtpReady(selectedSize?.model, undefined, selectedSize?.qwen4?.backend))) && lingMtp !== 'auto' ? { mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== 'off' ? { loop: 'on' } : {}), ...(isLingSelected && lingSkip === 'medium' ? { ling_skip: lingSkip } : {}), vision: selectedSize?.images && vision !== 'no' ? 'yes' : 'no', loadVision: selectedSize?.images ? vision : 'no', ...(noReader ? { visionUnavailable: true } : {}), ...(contextPicked ? { contextChosen: true } : {}) };
+    const downloadValues = { ...values, ...(installed?.hubManaged ? {hubModel:installed.model} : {}), ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(q4LoopReady ? {q4_loop:q4Loop} : {}), ...loraValues, ...(selectedDraft ? { drafting: selectedDraft } : {}), ...((isLingSelected || (isQ4Selected && !q4Dflash && qwen4MtpReady(selectedSize?.model, undefined, selectedSize?.qwen4?.backend))) && lingMtp !== 'auto' ? { mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== 'off' ? { loop: 'on' } : {}), ...(isLingSelected && lingSkip === 'medium' ? { ling_skip: lingSkip } : {}), vision: selectedSize?.images && vision !== 'no' ? 'yes' : 'no', loadVision: selectedSize?.images ? vision : 'no', ...(noReader ? { visionUnavailable: true } : {}), ...(contextPicked ? { contextChosen: true } : {}) };
     useEffect(() => { if (!native?.catalog || family)
         return; const current = native.instances.find(i => i.id === native.defaultId); const rec = native.catalog.recommendation ?? { family: null, model: null }; const loadedFamily = families.find(f => f.sizes.some(s => s.id === current?.model)); const have = new Set((native.installed?.models ?? []).filter(m => m.ready).map(m => m.model)); const installedFamily = families.find(f => f.sizes.some(s => have.has(s.id))); const diskFamily = families.find(f => f.sizes.some(s => s.files_on_disk)); const f = loadedFamily ?? installedFamily ?? diskFamily ?? families.find(f => f.family === rec.family || f.sizes.some(s => s.sourceFamily === rec.family)) ?? families[0]; if (f) {
         setFamily(f.family);
@@ -247,7 +252,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     // existing plan and disk checks when the user enables it again.
     const needsDraftFile = selectedSize?.polyDraftExternal && selectedDraft !== 'off' && !installed?.polyDraftReady;
     const picturesByLoad = fetchesPictures(selectedSize, native?.packaged);
-    async function load() { if (!selectedSize)
+    async function load() { if (!selectedSize || !installed?.ready)
         return; setPlan(null); setDrafterGb(null); await perform(async () => { if (installed?.ready && !needsDraftFile && context === installed.context && (!selectedSize?.images || vision === 'no' || picturesByLoad || installed.images && installed.images !== 'off') && (!installed.kv || kv === installed.kv || kv === tunedNow?.fields.kv) && (lowRam === (installed.lowRamMode ?? 'auto') || lowRam === tunedNow?.fields.lowRam) && !((isLingSelected || isQ4Selected) && lingMtp === 'on' && installed.draftLayer === false) && !(q4Own && !q4BundledLoop && q4Loop !== 'off' && installed.q4Loop === 'off')) {
         const loadValues: Record<string, any> = {
             ...(selectedDraft ? { drafting: selectedDraft, ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(isQ4Selected && q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? {q4_loop:q4Loop} : {}) } : isLingSelected && (lingMtp !== (installed?.lingMtp ?? 'auto') || lingSkip !== (installed?.lingSkip ?? 'off')) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { ling_mtp: lingMtp } : {}), ...(lingSkip !== (installed?.lingSkip ?? 'off') ? { ling_skip: lingSkip } : {}) } : isQ4Selected && (lingMtp !== (installed?.lingMtp ?? 'auto') || (q4Own && q4Loop !== (installed?.q4Loop ?? 'off'))) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { q4_mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? { q4_loop: q4Loop } : {}) } : {}),
@@ -281,6 +286,43 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     useEffect(() => { setPlan(null); }, [selectedSize?.id]);
     const mainCard = pcGpus.find(card => effectiveRoles[card.index] === 'main') ?? pcGpu;
     const memory = { ramGb: pcRam, vramGb: pcVram, vramAllGb: pcGpus.reduce((n, g) => n + g.vram_gb, 0) || undefined };
+    const progress = active ? <NativeProgress job={active} label={jobLabel(active)}/> : null;
+    if (manage) return <ModelManager memory={{...memory,vramGb:labelHardware.vram_gb}} profile={resourceProfile} driverReserve={driverReserve} ready={readyIds} catalog={catalog} onImport={onImport ?? onOtherModels} progress={progress}>
+      <div className="native-manage-dialog">
+      <div className="native-manage">
+   {tr(library.length ? <div className="native-manage-list" role="list">{tr(library.map(m => {
+     const v = allSizes.find(x => x.id === m.model);
+     const fam = v ? catalog.find(x => x.sizes.includes(v)) : undefined;
+     const loaded = native?.instances.some(i => i.model === m.model && i.status === 'ready');
+     const rowTitle = installedModelTitle(m, fam?.title, v);
+     const subParts = m.custom
+       ? [tr('Custom'), fam?.title ?? m.base_model ?? '', m.diskGb ? sizeGb(m.diskGb) : '']
+       : [v ? catalogVersionLabel(v) : '', m.diskGb ? sizeGb(m.diskGb) : ''];
+     const rowSub = subParts.filter(part => part && (!v || part !== versionName(v))).join(' · ');
+     const isCurrent = selectedSize?.id === m.model;
+     return <div className="native-manage-row" role="listitem" key={m.model} data-selected={isCurrent || undefined}>
+     <span className="native-manage-name">
+       <span className="native-manage-title"><strong>{rowTitle}</strong><span className={loaded ? 'version-tag version-tag--have' : m.custom ? 'version-tag version-tag--custom' : 'version-tag'}>{tr(loaded ? 'Loaded' : !m.ready ? 'On disk' : m.custom && !m.hubManaged ? 'Local' : 'Downloaded')}</span></span>
+       {rowSub ? <small>{rowSub}</small> : null}
+     </span>
+     <span className="native-manage-actions"><Btn size="sm" variant="secondary" disabled={!!active || !v || !m.ready} onClick={() => { if (v) { if (fam) setFamily(fam.family); setSize(v.id); } go('models'); }}>{tr(isCurrent ? 'Selected' : 'Use version')}</Btn><Btn size="sm" variant="danger" disabled={!!active} onClick={() => setDeleting(m.model)}>{tr('Delete')}</Btn></span>
+    </div>; }))}</div> : <p className="small muted native-manage-empty">{tr("No downloaded models")}</p>)}
+    <div className="studio-files">
+        <section className="st-card"><h2 className="h4">{tr("Model files")}</h2><code className="native-path">{native?.downloadDirectory ?? installed?.dataFolder ?? native?.installed?.data_folder ?? tr('Choose an installation')}</code><div className="model-files__actions"><Btn size="sm" variant="secondary" onClick={() => { setSettingsSection('Storage'); go('settings'); }}>{tr("Storage settings")}</Btn><Btn size="sm" variant="secondary" onClick={() => { onOtherModels(); }} className="other-models">{tr("Other local models\u2026")}</Btn></div></section><div className="native-api-link"><Btn size="sm" variant="ghost" icon="link" onClick={() => { setSettingsSection('Models'); go('settings'); }}>{tr("Connect an API model")}</Btn></div>
+    </div>
+  </div>
+  <NativeDeleteDialog id={deleting} onClose={() => setDeleting(null)}/>
+      </div>
+    </ModelManager>;
+    if (!selectedSize) return <div className="main__body studio-body"><div className="studio-wrap">
+      {listPending ? <p role="status">{tr('Checking…')}</p> : <div className="library-empty">
+        <Icon name="models" size={32}/>
+        <h2>{tr('No downloaded models')}</h2>
+        {native?.error && <ErrorNotice message={native.error}/>}
+        <Btn variant="primary" icon="plus" onClick={()=>go('models','manage')}>{tr('Manage models')}</Btn>
+      </div>}
+      {progress}
+    </div></div>;
     return <>
     <div className="main__body studio-body">
       <div className="studio-wrap">
@@ -293,17 +335,13 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
               {loadedSelected || installed?.ready || selectedSize?.files_on_disk ? <Icon name="check" size={14}/> : <Icon name="models" size={15}/>}
               {tr(loadedSelected ? 'Loaded' : installed?.ready ? 'Downloaded' : selectedSize?.files_on_disk ? 'On disk' : 'Model')}
             </div>
-            {tr(families.length ? <div className="native-family-block"><div className="native-choice__head"><span className="native-choice__label">{tr("Model")}</span></div><FamilySwitch families={families} selected={selectedFamily?.family} onPick={f => { setFamily(f.family); setSize((f.sizes.find(s => native?.installed?.models.some(m => m.model === s.id && m.ready)) ?? f.sizes.find(s => s.files_on_disk) ?? f.sizes[0])?.id ?? ''); setVision('yes'); setError(''); setLoadedError(''); }}/></div> : null)}
-            {selectedSize && <div className="native-version"><VersionPicker pick={native?.catalog?.recommendation} versions={selectedFamily?.sizes ?? []} details={expert} selectedId={selectedSize.id} hardware={labelHardware} cache={{ context, kv, drafter: fitDrafter }} downloaded={readyIds} onSelect={id => { const f = families.find(f => f.sizes.some(s => s.id === id)); if (f) { setFamily(f.family); setSize(id); setError(''); setLoadedError(''); } }} onOwnGguf={() => (onImport ?? onOtherModels)()}/></div>}
+            {tr(families.length ? <div className="native-family-block"><div className="native-choice__head"><span className="native-choice__label">{tr("Model")}</span></div><FamilySwitch onManage={() => go('models','manage')} families={families} selected={selectedFamily?.family} onPick={f => { setFamily(f.family); setSize((f.sizes.find(s => native?.installed?.models.some(m => m.model === s.id && m.ready)) ?? f.sizes.find(s => s.files_on_disk) ?? f.sizes[0])?.id ?? ''); setVision('yes'); setError(''); setLoadedError(''); }}/></div> : null)}
+            {selectedSize && <div className="native-version"><VersionPicker pick={native?.catalog?.recommendation} versions={selectedFamily?.sizes ?? []} details={expert} selectedId={selectedSize.id} hardware={labelHardware} cache={{ context, kv, drafter: fitDrafter }} downloaded={readyIds} onSelect={id => { const f = families.find(f => f.sizes.some(s => s.id === id)); if (f) { setFamily(f.family); setSize(id); setError(''); setLoadedError(''); } }}/></div>}
             <LiveMemory {...memory}/>
           </div>}
           <div className="studio-tools">
             <div className="studio-library">
-              <Btn icon="plus" size="sm" variant="secondary" onClick={onImport ?? onOtherModels}>{tr('Add model')}</Btn>
-              <Btn icon="models" size="sm" variant="ghost" className="studio-manage" onClick={() => setManage(true)}>{tr("Manage models")}</Btn>
-              {installed && library.includes(installed) &&
-                <Btn icon="trash" size="sm" variant="ghost" className="studio-remove" disabled={!!active || pending || listPending}
-                    onClick={() => setDeleting(installed.model)}>{tr('Delete')}</Btn>}
+              <Btn icon="models" size="sm" variant="ghost" className="studio-manage" onClick={() => go('models','manage')}>{tr("Manage models")}</Btn>
             </div>
             {selectedSize && expert ? <NativePresets values={values} onApply={v => { const f = families.find(f => f.family === v.family || f.sizes.some(s => s.sourceFamily === v.family)); if (!f)
         return; presetPending.current = true; setFamily(f.family); setSize(f.sizes.find(s => s.model === v.model && (s.sourceFamily === v.family || f.family === v.family))?.id ?? ''); setContext(v.context ?? 32768); setVision(v.vision ?? 'no'); setKv(v.kv ?? 'int8'); setLowRam(v.low_ram ?? 'auto'); }}/> : null}
@@ -350,38 +388,15 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
       </div>
     </div>
     <footer className="studio-footer">
-           {tr(active ? <NativeProgress job={active} label={jobLabel(active)}/> : null)}
+           {progress}
      {tr(!isQ4Selected && active && drafterGb ? <p className="small muted native-spill-note"><Icon name="info" size={16}/>{tr(nowDrafter === 'mtp' ? (splitCards && drafting === 'auto' ? "Auto uses the all-cards split engine with the MTP draft layer: about {0} GB to download, once." : "Choosing MTP downloads its drafter: about {0} GB, once.") : "Choosing DFlash2 downloads its drafter: about {0} GB, once.", [drafterGb])}</p> : null)}
      {tr(job?.state === 'error' ? <ErrorNotice message={job.error ?? job.summary} action={tr("Retry")} onRetry={() => void load()}/> : null)}
      {tr(plan?.plan?.disk_short ? <ErrorNotice message={plan.plan.disk_short}/> : null)}
      {tr(error ? <ErrorNotice message={error} onDismiss={() => setError('')}/> : null)}
       <div className="studio-dock">
-     <div className="native-model-actions">{tr(!loadedSelected && !listPending && !installed?.ready && selectedSize?.files_on_disk && !active ? <span className="native-download-size small muted">{(selectedSize.remaining_download_gb ?? 0) > 0 ? tr("Model files on disk · {0} extra download", [sizeGb(selectedSize.remaining_download_gb!)]) : tr("Model files on disk")}</span> : !loadedSelected && !listPending && !installed?.ready && selectedSize?.download_gb && !active ? <span className="native-download-size small muted">{tr("{0} download", [sizeGb(selectedSize.download_gb)])}</span> : null)}{tr(loadedSelected ? <>{tr(!expert ? <Btn disabled={pending || !!active} onClick={() => void perform(() => nativeAction(`instances/${loadedSelected.id}/unload`))}>{tr("Unload")}</Btn> : null)}{tr(onReady ? <Btn variant="primary" onClick={onReady}>{tr("Start chatting")}</Btn> : <span className="native-ready">{tr("Ready")}</span>)}</> : onReady && native?.instances.some(i => i.status === 'ready') ? <Btn variant="primary" onClick={onReady}>{tr("Start chatting")}</Btn> : <>{tr(!isHy4Selected ? <Btn icon="gauge" disabled={listPending || !installed?.ready || !native?.available || !!active || !selectedSize || selectedSize.needsNewerEngine} onClick={() => setTuneOpen(true)}>{tr("Tune model")}</Btn> : null)}<Btn variant="primary" icon="play" disabled={pending || listPending || !native?.available || !!active || !selectedSize || !!selectedSize.needsNewerEngine || lingNoEngine || q4NoEngine} onClick={() => void load()}>{selectedSize?.files_on_disk && !installed?.ready && !pending && !listPending ? tr('Set up & load') : tr(pending || listPending ? 'Checking…' : installed?.ready ? 'Load model' : 'Download & load')}</Btn></>)}</div>
+     <div className="native-model-actions">{tr(loadedSelected ? <>{tr(!expert ? <Btn disabled={pending || !!active} onClick={() => void perform(() => nativeAction(`instances/${loadedSelected.id}/unload`))}>{tr("Unload")}</Btn> : null)}{tr(onReady ? <Btn variant="primary" onClick={onReady}>{tr("Start chatting")}</Btn> : <span className="native-ready">{tr("Ready")}</span>)}</> : onReady && native?.instances.some(i => i.status === 'ready') ? <Btn variant="primary" onClick={onReady}>{tr("Start chatting")}</Btn> : <>{tr(!isHy4Selected ? <Btn icon="gauge" disabled={listPending || !installed?.ready || !native?.available || !!active || !selectedSize || selectedSize.needsNewerEngine} onClick={() => setTuneOpen(true)}>{tr("Tune model")}</Btn> : null)}<Btn variant="primary" icon="play" disabled={pending || listPending || !native?.available || !!active || !selectedSize || !!selectedSize.needsNewerEngine || lingNoEngine || q4NoEngine} onClick={() => void load()}>{tr(pending || listPending ? 'Checking…' : 'Load model')}</Btn></>)}</div>
       </div>
     </footer>
-  <Dialog open={manage} className="native-manage-dialog" title={tr("Manage models")} onClose={() => setManage(false)} actions={<><Btn variant="ghost" size="sm" icon="folder" className="native-manage-import" title={tr("Use local model files (.strata or .gguf)…")} onClick={() => { setManage(false); (onImport ?? onOtherModels)(); }}>{tr("Add model")}</Btn><Btn variant="primary" onClick={() => setManage(false)}>{tr("Done")}</Btn></>}><div className="native-manage">
-   {tr(library.length ? <div className="native-manage-list" role="list">{tr(library.map(m => {
-     const v = allSizes.find(x => x.id === m.model);
-     const fam = v ? families.find(x => x.sizes.includes(v)) : undefined;
-     const loaded = native?.instances.some(i => i.model === m.model && i.status === 'ready');
-     const rowTitle = installedModelTitle(m, fam?.title, v);
-     const subParts = m.custom
-       ? [tr('Custom'), fam?.title ?? m.base_model ?? '', m.diskGb ? sizeGb(m.diskGb) : '']
-       : [v ? catalogVersionLabel(v) : '', m.diskGb ? sizeGb(m.diskGb) : ''];
-     const rowSub = subParts.filter(part => part && (!v || part !== versionName(v))).join(' · ');
-     const isCurrent = selectedSize?.id === m.model;
-     return <div className="native-manage-row" role="listitem" key={m.model} data-selected={isCurrent || undefined}>
-     <span className="native-manage-name">
-       <span className="native-manage-title"><strong>{rowTitle}</strong><span className={loaded ? 'version-tag version-tag--have' : m.custom ? 'version-tag version-tag--custom' : 'version-tag'}>{tr(loaded ? 'Loaded' : m.custom ? 'Local' : 'Downloaded')}</span></span>
-       {rowSub ? <small>{rowSub}</small> : null}
-     </span>
-     <span className="native-manage-actions"><Btn size="sm" variant="secondary" disabled={!!active || !v || isCurrent} onClick={() => { if (v) { if (fam) setFamily(fam.family); setSize(v.id); } setManage(false); }}>{tr(isCurrent ? 'Selected' : 'Use version')}</Btn><Btn size="sm" variant="danger" disabled={!!active} onClick={() => setDeleting(m.model)}>{tr('Delete')}</Btn></span>
-    </div>; }))}</div> : <p className="small muted native-manage-empty">{tr("No downloaded models")}</p>)}
-    <div className="studio-files">
-        <section className="st-card"><h2 className="h4">{tr("Model files")}</h2><code className="native-path">{native?.downloadDirectory ?? installed?.dataFolder ?? native?.installed?.data_folder ?? tr('Choose an installation')}</code><div className="model-files__actions"><Btn size="sm" variant="secondary" onClick={() => { setManage(false); setSettingsSection('Storage'); go('settings'); }}>{tr("Storage settings")}</Btn><Btn size="sm" variant="secondary" onClick={() => { setManage(false); onOtherModels(); }} className="other-models">{tr("Other local models\u2026")}</Btn></div></section><div className="native-api-link"><Btn size="sm" variant="ghost" icon="link" onClick={() => { setManage(false); setSettingsSection('Models'); go('settings'); }}>{tr("Connect an API model")}</Btn></div>
-    </div>
-  </div></Dialog>
-  <NativeDeleteDialog id={deleting} onClose={() => setDeleting(null)}/>
  {selectedSize && !isHy4Selected ? <NativeTune open={tuneOpen} onClose={() => setTuneOpen(false)} model={selectedSize.id} resourceProfile={resourceProfile} vision={selectedSize.images ? vision : 'no'} visionUnavailable={noReader}/> : null}
  </>;
 }

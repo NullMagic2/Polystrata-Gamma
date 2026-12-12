@@ -1,0 +1,118 @@
+import {randomUUID} from 'node:crypto';
+import {openSync, closeSync, readFileSync, writeFileSync, renameSync, unlinkSync, realpathSync, lstatSync, rmdirSync} from 'node:fs';
+import {basename, dirname, join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {inspectHub, downloadHub, hubSelection} from './hugging-face.mjs';
+
+// One transfer at a time. Network and file I/O never take the engine lock.
+// A restart leaves a paused transfer, with no bearer token on disk.
+export function createHubTransfer({directory,root,control,catalog,installed=()=>[],fetcher=fetch,emit,idle,prepare}) {
+  const journal=join(directory,'hub-transfer.json');
+  let record=null, task=null, abort=null, phase='paused', error='', bytes=0, file='';
+  try {
+    const saved=JSON.parse(readFileSync(journal,'utf8'));
+    if(saved.dir && Array.isArray(saved.parts)){
+      record=saved;
+      if(validFolder())bytes=saved.parts.reduce((n,name)=>{
+        try {const st=lstatSync(join(saved.dir,name));return n+(st.isFile()?st.size:0);}catch{return n;}
+      },0);
+    }
+  } catch { /* No pending transfer. */ }
+  function validFolder(){
+    return record && /^hf-[\w-]{6}$/.test(basename(record.dir)) &&
+      record.parts.every(name=>name===basename(name) && /\.(gguf|strata)$/i.test(name)) &&
+      realpathSync(record.dir)===record.dir && realpathSync(root())===dirname(record.dir);
+  }
+  function identity(path){
+    const st=lstatSync(path,{bigint:true});
+    return st.isFile() && st.nlink===1n ? String(st.dev)+':'+String(st.ino)+':'+String(st.birthtimeNs) : null;
+  }
+  function state(){
+    if(!record)return null;
+    const {id,repo,path,total,restricted}=record;
+    return {id,repo,path,phase,error,bytes,total,file,restricted};
+  }
+  function clear() {
+    try {unlinkSync(journal);}catch(e){if(e.code!=='ENOENT')throw e;}
+    record=null; bytes=0;file='';error='';
+  }
+  function discard(id){
+    if(task || !record || record.id!==id)throw new Error('Pause the download first.');
+    if(record.dir) {
+      try {
+        if(!validFolder())throw new Error('Choose the original model folder.');
+        for(const name of record.parts) {
+          const path=join(record.dir,name);
+          try {if(record.identities?.[name] && identity(path)===record.identities[name])unlinkSync(path);}catch(e){if(e.code!=='ENOENT')throw e;}
+        }
+        try {rmdirSync(record.dir);}catch(e){if(e.code!=='ENOTEMPTY')throw e;}
+      }catch(e){if(e.code!=='ENOENT')throw e;}
+    }
+    clear();emit();
+  }
+  function start(args,resume=false){
+    if(task || (resume ? !record || args.id!==record.id : record))throw new Error('Finish or discard the current download first.');
+    if(resume && record.dir && !validFolder())throw new Error('Choose the original model folder.');
+    const {repo,path,revision}=resume?record:args;
+    if(typeof repo!=='string' || typeof path!=='string' || !/^[a-f0-9]{40}$/i.test(revision))throw new Error('Invalid Hugging Face repository or file.');
+    if(!resume)record={id:randomUUID(),repo,path,revision,restricted:!!args.token,total:0};
+    abort=new AbortController();
+    phase='checking';error='';
+    task=run({repo,path,revision,token:args.token},abort.signal)
+      .catch(e=>{
+        phase='paused';
+        if(!abort.signal.aborted)error=e instanceof TypeError || e.name==='TimeoutError'?'Hugging Face download failed.':e.message;
+      }).finally(()=>{task=null;abort=null;emit();});
+    emit();
+    return state();
+  }
+  async function run(args,signal) {
+    const {info,file:checked,restricted}=await inspectHub(args,catalog(),fetcher,signal,record.dir?'resume':true);
+    record.restricted=restricted;
+    if(['unsupported','companion'].includes(info.status))throw new Error('This model is not supported by the installed engine.');
+    if(info.model) {
+      const version=catalog()?.families?.find(f=>f.family===info.family)?.sizes.find(s=>s.model===info.model);
+      if(version && installed().some(m=>m.ready && m.model===version.id))throw new Error('This model is already installed.');
+    }
+    let last=0;
+    const download=await downloadHub(args,root(),signal,(name,done,total)=>{
+      bytes=done;file=name;phase='downloading';
+      if(Date.now()-last>350 || done===total){last=Date.now();emit();}
+    },fetcher,{
+      dir:record.dir,extra:info.extra,checked,
+      start(dir,set){
+        const parts=set.parts.map(p=>basename(p.path));
+        const identities=record.identities??{};
+        for(const name of parts){
+          const path=join(dir,name);
+          if(!record.dir){
+            closeSync(openSync(path,'wx',0o600));
+            identities[name]=identity(path);
+          }
+          if(!identities[name] || identity(path)!==identities[name])throw new Error('File integrity check failed.');
+        }
+        record={...record,dir,total:set.bytes,parts,identities};
+        writeFileSync(journal+'.tmp',JSON.stringify(record),{mode:0o600});
+        renameSync(journal+'.tmp',journal);
+      }
+    });
+    args.token=undefined;
+    phase='checking';emit();
+    const values=await hubSelection(control,download,signal);
+    signal.throwIfAborted();
+    while(!idle()){
+      if(phase!=='waiting'){phase='waiting';emit();}
+      await delay(1000,undefined,{signal});
+    }
+    signal.throwIfAborted();
+    // Native setup takes ownership synchronously before another engine action can begin.
+    prepare(download,values);
+    clear();
+  }
+  async function pause(id){
+    if(!record || id!==record.id)throw new Error('This operation is no longer running.');
+    abort?.abort();
+    await task;
+  }
+  return {state,start,pause,discard,close:async()=>{abort?.abort();await task;}};
+}

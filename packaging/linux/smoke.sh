@@ -7,7 +7,11 @@ sha256sum --check SHA256SUMS
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=3 update -qq
 apt-get -y --no-install-recommends install /packages/*.deb
-test "$(polystrata --version)" = 'PolyStrata 0.2.28+poly.14~rc.1-22'
+version=$(dpkg-deb -f /packages/*.deb Version)
+test "$(polystrata --version)" = "PolyStrata $version"
+for flag in gb cn jp de fr es ru br pt kr il; do
+    test -s "/usr/lib/polystrata/host/dist/flags/$flag.svg"
+done
 test -s /usr/share/applications/ai.polystrata.desktop.desktop || test -n "$(find /usr/share/applications -iname '*polystrata*.desktop' -print -quit)"
 engine=/usr/lib/polystrata/engines/qwen4-dflash2
 test ! -e /usr/lib/polystrata/terminal/engine-poly/rocm

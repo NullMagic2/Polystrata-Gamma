@@ -15,10 +15,31 @@ test('saved language applies on the first render; language and installed font pe
  await first.translationsReady();   // main.tsx waits for this before it draws the first screen
  assert.equal(first.currentLanguage(),'ko');assert.notEqual(first.tr('Settings'),'Settings');
  await first.loadCatalog('pt');first.setLanguage('pt');first.setFontFamily('Arial');
- assert.equal(first.root.lang,'pt');assert.match(first.css.get('--st-font'),/^"Arial",system-ui/);
+ assert.equal(first.root.lang,'pt-BR');assert.match(first.css.get('--st-font'),/^"Arial",system-ui/);
  const second=open(Object.fromEntries(first.data));assert.equal(second.currentLanguage(),'pt');assert.equal(second.getState().fontFamily,'Arial');
  second.setFontFamily('');assert.equal(second.css.has('--st-font'),false);assert.equal(second.getState().language,'pt');
 });
 test('invalid saved language falls back to English and font names reject control characters',()=>{
  const app=open({'strata.prefs.v2':JSON.stringify({language:'unknown',fontFamily:'Arial\u0000'})});assert.equal(app.currentLanguage(),'en');assert.equal(app.getState().fontFamily,'Arial');
+});
+
+test('both Portuguese regions restore their own language and preserve model names', async () => {
+ const app=open({'strata.prefs.v2':JSON.stringify({language:'pt-BR'})});
+ await app.translationsReady();
+ assert.equal(app.currentLanguage(),'pt');
+ assert.equal(app.tr('Manage models'),'Gerenciar modelos');
+ assert.equal(app.tr('Download'),'Baixar');
+ await app.loadCatalog('pt-PT');
+ app.setLanguage('pt-PT');
+ assert.equal(app.root.lang,'pt-PT');
+ assert.equal(app.tr('Manage models'),'Gerir modelos');
+ assert.equal(app.tr('Download'),'Transferir');
+ assert.equal(app.tr('Edit {0}', ['Arquivo-Teste']),'Editar Arquivo-Teste');
+ const reopened=open(Object.fromEntries(app.data));
+ await reopened.translationsReady();
+ assert.equal(reopened.currentLanguage(),'pt-PT');
+ assert.equal(reopened.tr('Settings'),'Definições');
+ await reopened.loadCatalog('pt');
+ reopened.setLanguage('pt');
+ assert.equal(reopened.tr('Settings'),'Configurações');
 });

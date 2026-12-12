@@ -219,7 +219,7 @@ export function Field({ label, hint, impact, children, wide, }: {
  * `aria-activedescendant` tracking the highlighted option, and the popup renders
  * through a portal so it can never end up nested inside another glass surface.
  */
-export function Select<T extends string>({ value, valueSuffix, options, onChange, ariaLabel, disabled = false, menuSize = 'standard', menuMinWidth, menuWidth, menuClassName, optionIcon, singleLine = false, translateLabels = true, }: {
+export function Select<T extends string>({ value, valueSuffix, options, onChange, ariaLabel, disabled = false, menuSize = 'standard', menuMinWidth, menuWidth, menuMaxHeight = 420, menuClassName, optionIcon, singleLine = false, translateLabels = true, }: {
     value: T;
     valueSuffix?: ReactNode;
     /** Keep custom names and font families verbatim. */
@@ -228,6 +228,7 @@ export function Select<T extends string>({ value, valueSuffix, options, onChange
     options: {
         value: T;
         label: string;
+        leading?: ReactNode;
         title?: string;
         disabled?: boolean;
     }[];
@@ -238,6 +239,7 @@ export function Select<T extends string>({ value, valueSuffix, options, onChange
     menuMinWidth?: number;
     /** Override popup width while keeping the trigger unchanged. */
     menuWidth?: number;
+    menuMaxHeight?: number;
     menuClassName?: string;
     optionIcon?: (value: T) => IconName;
     singleLine?: boolean;
@@ -283,12 +285,13 @@ export function Select<T extends string>({ value, valueSuffix, options, onChange
         const { scale, viewport } = measureFrame();
         const r = el.getBoundingClientRect();
         const width = Math.min((menuWidth ?? Math.max(r.width / scale, menuMinWidth ?? (menuSize === 'comfortable' ? 340 : 236))) * scale, viewport.width - 24);
-        const natural = measured
+        const contentHeight = measured
             ? measured.scrollHeight * scale + (measured.getBoundingClientRect().height - measured.clientHeight * scale)
             : (options.length * (menuSize === 'comfortable' ? 52 : 38) + 64) * scale;
-        const p = placeAnchored({ anchor: r, size: { width, height: Math.min(natural, 420 * scale) }, viewport, scale, gapBelow: 6, gapAbove: 6 });
-        return { left: p.left, top: p.top, width: width / scale, maxHeight: Math.min(420, p.maxHeight) };
-    }, [options.length, menuSize, menuMinWidth, menuWidth]);
+        const natural = Math.min(contentHeight, menuMaxHeight * scale);
+        const p = placeAnchored({ anchor: r, size: { width, height: natural }, viewport, scale, gapBelow: 6, gapAbove: 6 });
+        return { left: p.left, top: p.top, width: width / scale, maxHeight: Math.min(menuMaxHeight, p.maxHeight) };
+    }, [options.length, menuSize, menuMinWidth, menuWidth, menuMaxHeight]);
     const openMenu = useCallback(() => {
         const next = placeList(null);
         if (!next)
@@ -380,6 +383,7 @@ export function Select<T extends string>({ value, valueSuffix, options, onChange
     }
     return (<>
       <button ref={triggerRef} type="button" className="st-input select select__trigger" role="combobox" disabled={disabled} aria-expanded={open} aria-haspopup="listbox" aria-controls={open ? listId : undefined} aria-label={tr(ariaLabel)} aria-labelledby={ariaLabel ? undefined : field?.label} aria-describedby={field?.description} aria-activedescendant={activeId} onClick={() => (open ? close() : openMenu())} onKeyDown={onKeyDown}>
+        {current?.leading}
         <span className="select__value">{valueSuffix ? <><span>{optionLabel(current?.label ?? '')}</span>{valueSuffix}</> : optionLabel(current?.label ?? '')}</span>
         <Icon name="chevron" size={16}/>
       </button>
@@ -395,6 +399,7 @@ export function Select<T extends string>({ value, valueSuffix, options, onChange
                         close();
                     }}>
                   {tr(optionIcon ? <span className="select__option-icon"><Icon name={optionIcon(o.value)} size={20}/></span> : <span className="select__tick">{tr(o.value === value ? <Icon name="check" size={14}/> : null)}</span>)}
+                  {o.leading}
                   <span className="select__option-label" title={o.title ? tr(o.title) : singleLine ? optionLabel(o.label) : undefined}>{optionLabel(o.label)}</span>
                   {tr(optionIcon && o.value === value ? <Icon name="check" size={15} className="select__option-check"/> : null)}
                 </div>)))}

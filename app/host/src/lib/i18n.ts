@@ -1,4 +1,17 @@
-export const LANGUAGES=[{value:'en',label:'English'},{value:'zh',label:'中文（简体）'},{value:'ja',label:'日本語'},{value:'de',label:'Deutsch'},{value:'fr',label:'Français'},{value:'es',label:'Español'},{value:'ru',label:'Русский'},{value:'pt',label:'Português'},{value:'ko',label:'한국어'},{value:'he',label:'עברית'}] as const;
+// Keep the existing 'pt' preference for Brazilian Portuguese.
+export const LANGUAGES=[
+ {value:'en',label:'English',flag:'gb'},
+ {value:'zh',label:'中文（简体）',flag:'cn'},
+ {value:'ja',label:'日本語',flag:'jp'},
+ {value:'de',label:'Deutsch',flag:'de'},
+ {value:'fr',label:'Français',flag:'fr'},
+ {value:'es',label:'Español',flag:'es'},
+ {value:'ru',label:'Русский',flag:'ru'},
+ {value:'pt',label:'Português (Brasil)',flag:'br'},
+ {value:'pt-PT',label:'Português (Portugal)',flag:'pt'},
+ {value:'ko',label:'한국어',flag:'kr'},
+ {value:'he',label:'עברית',flag:'il'},
+] as const;
 export type Language=typeof LANGUAGES[number]['value'];
 type Catalog=Record<string,string>;
 const entities:Record<string,string>={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:'\u00a0'};
@@ -47,7 +60,7 @@ function ensureEnglish():Promise<void>{
  },()=>{englishLoading=null;});
  return englishLoading;
 }
-const loaders:Record<Exclude<Language,'en'>,()=>Promise<{default:Catalog}>>={zh:()=>import('./catalog-zh'),ja:()=>import('./catalog-ja'),de:()=>import('./catalog-de'),fr:()=>import('./catalog-fr'),es:()=>import('./catalog-es'),ru:()=>import('./catalog-ru'),pt:()=>import('./catalog-pt'),ko:()=>import('./catalog-ko'),he:()=>import('./catalog-he')};
+const loaders:Record<Exclude<Language,'en'>,()=>Promise<{default:Catalog}>>={zh:()=>import('./catalog-zh'),ja:()=>import('./catalog-ja'),de:()=>import('./catalog-de'),fr:()=>import('./catalog-fr'),es:()=>import('./catalog-es'),ru:()=>import('./catalog-ru'),pt:()=>import('./catalog-pt'),'pt-PT':()=>import('./catalog-pt-PT'),ko:()=>import('./catalog-ko'),he:()=>import('./catalog-he')};
 const catalogs:Partial<Record<Language,Catalog>>={};
 const loading=new Map<Language,Promise<void>>();
 export const catalogLoaded=(value:Language)=>value==='en'||(!!english&&!!catalogs[value]);
@@ -61,7 +74,7 @@ export function loadCatalog(value:Language):Promise<void>{
 let language:Language='en';
 export const validLanguage=(value:unknown):value is Language=>LANGUAGES.some(item=>item.value===value);
 export const currentLanguage=()=>language;
-export const localeTag=()=>language==='zh'?'zh-CN':language;
+export const localeTag=()=>language==='zh'?'zh-CN':language==='pt'?'pt-BR':language;
 /** Switch the language `tr` answers in. The strings of a language that is not loaded yet come in a moment later (English until then): wait on the result before drawing, or use `loadCatalog` first. */
 export function setTranslationLanguage(value:Language):Promise<void>{language=value;return loadCatalog(value);}
 /** Resolves when the current language's strings are in. */

@@ -21,12 +21,13 @@ export interface CustomRow {
 }
 
 /** The display groups the Models screen shows (native-catalog.ts), by the id of the group. */
-export type CustomGroup = 'qwen3.8' | 'qwen3.6' | 'ornith' | 'hy4-flash' | 'inkling-2-mini';
+export type CustomGroup = 'qwen4-35b-a3b' | 'ling-3.2-air' | 'qwen3.8' | 'qwen3.6' | 'ornith' | 'hy4-flash' | 'inkling-2-mini';
 
 /** Which display group a setup family belongs to; undefined for a family PolyStrata does not run as a custom build. */
 export function customGroupOf(baseFamily: string | undefined | null): CustomGroup | undefined {
   const f = String(baseFamily ?? '').toLowerCase();
   if (!f) return undefined;
+  if (f === 'qwen4-35b-a3b' || f === 'ling-3.2-air') return f;
   if (f === 'hy4-flash') return 'hy4-flash';
   if (f === 'inkling-2-mini') return 'inkling-2-mini';
   if (/ornith|qwen3[._-]?6|35b[-_]?a3b/.test(f)) return 'qwen3.6';
@@ -36,7 +37,7 @@ export function customGroupOf(baseFamily: string | undefined | null): CustomGrou
 
 /** The file types each display group's engine reads as a custom build. HY-4 Flash has no GGUF loader. */
 export const CUSTOM_FILE_TYPES: Record<CustomGroup, readonly ('gguf' | 'strata')[]> = {
-  'qwen3.8': ['gguf'], 'qwen3.6': ['gguf'], ornith: ['gguf'], 'hy4-flash': ['strata'], 'inkling-2-mini': ['strata', 'gguf'],
+  'qwen4-35b-a3b': ['gguf','strata'], 'ling-3.2-air': ['strata'], 'qwen3.8': ['gguf'], 'qwen3.6': ['gguf'], ornith: ['gguf'], 'hy4-flash': ['strata'], 'inkling-2-mini': ['strata', 'gguf'],
 };
 
 /** A name for the person to read: printable characters only, no path separators, one line, at most `max` characters. */
@@ -96,7 +97,7 @@ export function withCustomBuilds<S extends NativeSize & { sourceFamily?: string 
   const custom = (rows ?? []).filter(r => r?.custom === true && typeof r.model === 'string' && r.model);
   if (!custom.length) return groups;
   const out = groups.map(g => ({ ...g, sizes: [...g.sizes] }));
-  const TITLES: Record<CustomGroup, string> = { 'qwen3.8': 'Qwen3.8-Flash-Next', 'qwen3.6': 'Qwen3.6-35B-A3B', ornith: 'Ornith-1.5-35B-A3B', 'hy4-flash': 'HY-4 Flash', 'inkling-2-mini': 'Inkling-2-Mini' };
+  const TITLES: Record<CustomGroup, string> = { 'qwen4-35b-a3b':'Qwen4-35B-A3B', 'ling-3.2-air':'Ling-3.2-Air', 'qwen3.8': 'Qwen3.8-Flash-Next', 'qwen3.6': 'Qwen3.6-35B-A3B', ornith: 'Ornith-1.5-35B-A3B', 'hy4-flash': 'HY-4 Flash', 'inkling-2-mini': 'Inkling-2-Mini' };
   for (const row of custom) {
     const group = customGroupOf(row.base_family);
     if (!group || out.some(g => g.sizes.some(s => s.id === row.model))) continue;

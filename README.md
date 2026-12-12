@@ -8,7 +8,7 @@ Polystrata-γ is a fork of [PolyStrata](https://github.com/simplexai-labs/PolySt
 - **Automatic desktop rendering.** Gamma lets WebKit and Mesa select rendering from the system’s EGL/GBM capabilities, including custom kernel drivers. If window startup fails, Gamma retries once with software rendering, smooth scrolling and simpler visual effects. [Rendering and troubleshooting](docs/GAMMA_RENDERING.md).
 - **Generation settings.** Adjust temperature and the DRY repetition penalty in **Models** or **Settings → Models**. Use the plus and minus buttons to change values by 0.1. The app shows how fractional token counts round to whole tokens. Save once to use the settings across local models.
 
-![Polystrata-γ Studio showing the Qwen4 model picker and live VRAM and RAM readings](docs/images/polystrata-gamma-model-manager.png)
+![Polystrata-γ Studio showing an installed Qwen4 model and live VRAM and RAM readings](docs/images/polystrata-gamma-model-manager.png)
 
 ## Install on Linux
 
@@ -16,19 +16,19 @@ Choose the release for your **amd64 (x86-64)** desktop. The current Gamma releas
 
 | Distribution | Download |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-22-ubuntu) |
-| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-22-mint) |
-| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-22-debian) |
+| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-25-ubuntu) |
+| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-25-mint) |
+| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-rc.1-25-debian) |
 
 Download the desktop package and `SHA256SUMS` from your release page. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-22_amd64.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14.rc.1-25_amd64.deb
 ```
 
 The bundled PolyStrata engine supports **gfx1100, gfx1101, gfx1102 and gfx1151**. Gamma’s additional Qwen4 DFlash2, Loop and LoRA engine builds target **gfx1100**, including the Radeon RX 7900 XTX. Install or select your base model in the app.
 
-Open **Polystrata-γ** from Applications. In **Models**, choose a model and quantization that fit your computer, then select **Load model**. When the model is ready, open a chat. The model files section shows the library folder PolyStrata is using.
+Open **Polystrata-γ** from Applications. To change the interface language, go to **More → Settings → Appearance → Language**. The 11 choices include **Português (Brasil)** and **Português (Portugal)**.
 
 ## What the download contains
 
@@ -38,7 +38,15 @@ The first preparation may download an original checkpoint and convert it to the 
 
 ## Choose a model
 
-Use **Models** to browse the available families, including **ThinkingCap Qwen4-35B-A3B** with IQ4_XS, Q4_K_M, Q6_K, Q8_0 and BF16 GGUF versions. ThinkingCap uses its embedded MTP head. The installer downloads and verifies all three shards of the version you choose. Model weights are downloaded separately from the application. [ThinkingCap model card](https://huggingface.co/bottlecapai/ThinkingCap-Qwen4-35B-A3B-GGUF)
+The **Models** picker shows installed models and versions. Select one, choose the conversation context and click **Load model** to start chatting.
+
+To build your library, open **Manage models**.
+
+- **Installed models** lets you use local files or remove a model from your library.
+- **Hugging Face** lets you search for GGUF models or paste a repository URL. Compare quantizations, memory estimates and compatibility before downloading. You can pause and resume a download.
+- **Catalog** lists the supported model families and their versions.
+
+The catalog includes **ThinkingCap Qwen4-35B-A3B** with IQ4_XS, Q4_K_M, Q6_K, Q8_0 and BF16 GGUF versions. ThinkingCap uses its embedded MTP head. Gamma downloads and verifies all three shards of the version you choose. Model weights are downloaded separately from the application. [ThinkingCap model card](https://huggingface.co/bottlecapai/ThinkingCap-Qwen4-35B-A3B-GGUF)
 
 On a main GPU bound to the **Slate-XTX 7900** driver, the driver manages discretionary memory reservations. Other GPU configurations use Gamma’s memory settings. Gamma releases are installed through the system package manager.
 

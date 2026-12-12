@@ -7,7 +7,7 @@ const catalogs=Object.fromEntries(await Promise.all(languages.map(async language
 const english=catalogs.en;
 const slots=text=>[...text.matchAll(/\{\d+\}/g)].map(match=>match[0]).sort();
 const compiled=await build({stdin:{contents:"export * from './src/lib/i18n'; export * from './src/lib/native-catalog'; export * from './src/lib/session-title';",resolveDir:process.cwd()},bundle:true,write:false,platform:'node',format:'esm'});
-const {tr,setTranslationLanguage,currentLanguage,localeTag,nativeCatalogModels,catalogVersionLabel,sessionTitle,loadCatalog }=await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
+const {LANGUAGES,tr,setTranslationLanguage,currentLanguage,localeTag,nativeCatalogModels,catalogVersionLabel,sessionTitle,loadCatalog }=await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
 for (const l of ['zh', 'ja', 'de', 'es', 'ru', 'pt', 'ko', 'fr', 'he']) await loadCatalog(l);  // the non-English catalogs load on first use (src/lib/i18n.ts loadCatalog); load them before the first tr()
 test('every language covers every interface key and preserves interpolation slots',()=>{
  for(const language of languages){
@@ -22,7 +22,7 @@ test('every language covers every interface key and preserves interpolation slot
 });
 test('language switching translates static and formatted UI without changing supplied names or commands',()=>{
  for(const language of languages){
-  setTranslationLanguage(language);assert.equal(currentLanguage(),language);assert.equal(localeTag(),language==='zh'?'zh-CN':language);
+  setTranslationLanguage(language);assert.equal(currentLanguage(),language);assert.equal(localeTag(),language==='zh'?'zh-CN':language==='pt'?'pt-BR':language);
   const id=Object.keys(english).find(id=>english[id]==='Settings');assert.equal(tr('Settings'),catalogs[language][id]);
   const remove=Object.keys(english).find(id=>english[id]==='Edit {0}');
   for(const name of ['Ready','/goal','C:\\Users\\me\\Models','私のメモ'])assert.equal(tr('Edit {0}',[name]),catalogs[language][remove].replace('{0}',name));
@@ -66,4 +66,27 @@ test('the Gyro sizes join the Qwen3.8 group as their own edition, without images
 
 test('empty default chat titles follow the interface language while chosen names stay verbatim',()=>{
  setTranslationLanguage('de');const empty={title:'New conversation',messages:[]};assert.notEqual(sessionTitle(empty),'New conversation');assert.equal(sessionTitle({...empty,defaultTitle:false}),'New conversation');assert.equal(sessionTitle({title:'Ready',messages:[]}), 'Ready');assert.equal(sessionTitle({...empty,messages:[{role:'user',content:'hello'}]}),'New conversation');setTranslationLanguage('en');
+});
+
+test('the regional Portuguese overlays preserve keys and parameter slots', async () => {
+ const {default: common} = await import('data:text/javascript;base64,'+Buffer.from((await build({
+  entryPoints:['src/lib/catalog-portuguese.ts'],bundle:true,write:false,format:'esm'
+ })).outputFiles[0].text).toString('base64'));
+ for(const region of ['BR','PT']){
+  const overrides=JSON.parse(await readFile('src/locales/region-pt-'+region+'.json','utf8'));
+  for(const [id,text] of Object.entries(overrides)){
+   assert.ok(common[id] && text.trim(),region+':'+id);
+   assert.deepEqual(slots(text),slots(common[id]),region+':'+id);
+  }
+ }
+});
+
+test('every language has an offline flag and a working catalog', async () => {
+ for(const {value,flag} of LANGUAGES){
+  const svg=await readFile('public/flags/'+flag+'.svg','utf8');
+  assert.match(svg,/viewBox="0 0 640 480"/);
+  await setTranslationLanguage(value);
+  if(value!=='en') assert.notEqual(tr('Settings'),'Settings',value);
+ }
+ setTranslationLanguage('en');
 });

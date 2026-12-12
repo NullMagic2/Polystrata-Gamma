@@ -1,0 +1,379 @@
+/** Hub repository access. A renderer can select a published file, never a URL or a local path. */
+import { createHash } from 'node:crypto';
+import { constants, lstatSync, realpathSync, readFileSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
+import { mkdir, mkdtemp, open, lstat, realpath, statfs, unlink, rmdir } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { customLabel } from './local-models.mjs';
+
+const hub = 'https://huggingface.co';
+const repoId = /^[a-z\d][\w.-]{0,95}\/[a-z\d][\w.-]{0,95}$/i;
+const revision = /^[a-f0-9]{40}$/i;
+const safeRepo = id => typeof id === 'string' && repoId.test(id) && !id.includes('..');
+const incompatible = 'This model is not supported by the installed engine.';
+function check(value, message = 'Invalid Hugging Face repository or file.') {
+  if (!value) throw new Error(message);
+}
+
+async function metadata(path, fetcher, signal, token) {
+  const res = await fetcher(hub + '/api/models' + path, {
+    redirect: 'error', headers:headers(token), signal: AbortSignal.any([AbortSignal.timeout(25000), ...(signal ? [signal] : [])])
+  });
+  check(![401,403].includes(res.status), accessError);
+  check(res.ok, 'Could not read the public Hugging Face repository.');
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of res.body) {
+    check((bytes += chunk.length) <= 16 * 1024 ** 2);
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks));
+}
+
+export async function searchHub(query, fetcher = fetch, token) {
+  check(typeof query === 'string' && query.trim() && query.length <= 512);
+  const text = query.trim();
+  const link = /^https:\/\/huggingface\.co\/([^/]+\/[^/?#]+)(?:\/(?:tree|blob|resolve)\/main(?:\/.*)?|\/)?$/i.exec(text);
+  const repo = link?.[1] ?? text;
+  if (safeRepo(repo)) return { repo, ...await hubFiles(repo, fetcher, undefined, token) };
+  check(!text.includes('/') && !text.includes(':'));
+  const results = await metadata('?' + new URLSearchParams({search:text, filter:'gguf', limit:'40', sort:'downloads', direction:'-1'}), fetcher, undefined, token);
+  return { results: results.filter(m => safeRepo(m.id) && (token || !m.private && !m.gated)).map(m => ({id:m.id, downloads:Number(m.downloads) || 0})) };
+}
+
+// Present one choice per complete set. Auxiliary weights cannot be installed as a model.
+export function modelFiles(siblings) {
+  const groups = new Map();
+  for (const row of siblings ?? []) {
+    const path = row.rfilename;
+    if (typeof path !== 'string' || !/\.(gguf|strata)$/i.test(path) ||
+        !path.split('/').every(s => /^[\p{L}\p{N}_][\p{L}\p{N}_.+() -]{0,240}$/u.test(s)) ||
+        /(?:^|[-_. /])(?:mmproj\w*|mtp|dflash2?|draft(?:er)?|lora|adapter|imatrix|projector|vision|tokenizer|vocab|clip|embedding|ple|loop)(?:$|[-_. /])/i.test(path)) continue;
+    const match = /-(\d{5})-of-(\d{5})\.gguf$/i.exec(path);
+    const count = match ? Number(match[2]) : 1, index = match ? Number(match[1]) : 1;
+    if (index < 1 || index > count || count > 1024) continue;
+    const key = match ? 'split:'+path.slice(0,-match[0].length)+':'+count : path;
+    if (!groups.has(key)) groups.set(key, {name:match ? path.slice(0,-match[0].length)+'.gguf' : path, count, parts:[]});
+    groups.get(key).parts.push({path, index, bytes:row.size ?? row.lfs?.size, hash:row.lfs?.sha256});
+  }
+  const files = [];
+  for (const {name, count, parts} of groups.values()) {
+    parts.sort((a,b) => a.index-b.index);
+    const bytes = parts.reduce((sum,p) => sum + p.bytes, 0);
+    if (parts.length !== count || !Number.isSafeInteger(bytes) || !parts.every((p,i) =>
+      p.index === i+1 && Number.isSafeInteger(p.bytes) && p.bytes > 0 && /^[0-9a-f]{64}$/i.test(p.hash))) continue;
+    files.push({name, path:parts[0].path, bytes, count, parts});
+  }
+  return files.sort((a,b) => a.bytes-b.bytes);
+}
+
+function headers(token) {
+  if (!token) return {};
+  check(typeof token==='string' && /^hf_[a-zA-Z0-9_-]{5,250}$/.test(token), accessError);
+  return {Authorization:'Bearer '+token};
+}
+const accessError = 'Check your Hugging Face read token and repository access.';
+const downloadError = 'Hugging Face download failed.';
+const integrity = 'File integrity check failed.';
+const changed = 'The repository changed. Search again.';
+const pins = JSON.parse(readFileSync(new URL('./hub-pins.json',import.meta.url),'utf8'));
+const metadataCache = new Map();
+const cacheKey = (repo,token) => repo+'@'+createHash('sha256').update(token || '').digest('hex');
+
+export async function hubFiles(repo, fetcher = fetch, signal, token) {
+  check(safeRepo(repo));
+  const data = await metadata('/' + repo + '?blobs=true', fetcher, signal, token);
+  check(typeof data.sha === 'string' && revision.test(data.sha));
+  check(!data.private && !data.gated || token, accessError);
+  const listing={revision:data.sha, files:modelFiles(data.siblings),restricted:!!(data.private || data.gated)};
+  // Short-lived, scoped to the credential digest. Do not retain credentials.
+  if (metadataCache.size >= 12) metadataCache.delete(metadataCache.keys().next().value);
+  metadataCache.set(cacheKey(repo,token),{listing,expires:Date.now()+180000});
+  return listing;
+}
+
+function remote(repo,sha,part) {
+  return hub+'/'+repo+'/resolve/'+sha+'/'+part.path.split('/').map(encodeURIComponent).join('/');
+}
+
+async function requestFile(url, fetcher, signal, token, range) {
+  for (let i=0; i<6; i++) {
+    const auth = new URL(url).origin === hub ? headers(token) : {};
+    const response = await fetcher(url,{redirect:'manual',signal,
+      headers:{'accept-encoding':'identity',...auth,...(range?{Range:range}:{})}});
+    if ([200,206].includes(response.status)) return response;
+    await response.body?.cancel();
+    if ([401,403].includes(response.status)) throw new Error(accessError);
+    if ([408,429,500,502,503,504].includes(response.status)) throw new Retryable(downloadError);
+    const next = response.headers.get('location');
+    check(response.status>=300 && response.status<400 && next,downloadError);
+    const dest=new URL(next,url);
+    check(dest.protocol==='https:' && !dest.port && !dest.username && !dest.password &&
+      /(^|\.)(huggingface\.co|hf\.co)$/.test(dest.hostname));
+    url=dest.href;
+  }
+  throw new Error(downloadError);
+}
+
+const archFamilies = {
+  qwen4exp:['qwen4-35b-a3b','qwen','unsloth','swift','gyro','coder'],
+  qwen35moe:['qwen36','ornith'], inkling2:['inkling-2-mini'], inkling2_loop:['inkling-2-mini'],
+  hy_v4_flash:['hy4-flash'], qwen3vl_moe:[], qwen3moe:[], bailing_moe_v3:['ling-3.2-air']
+};
+function checkHeader(head) {
+  check(head.subarray(0,4).equals(Buffer.from('GGUF')), incompatible);
+  const tag = Buffer.from('general.architecture'), pos = head.indexOf(tag);
+  if (pos < 8 || head.readBigUInt64LE(pos-8) !== BigInt(tag.length)) return;
+  const type = pos + tag.length;
+  if (type+12 > head.length || head.readUInt32LE(type) !== 8) return;
+  const len = Number(head.readBigUInt64LE(type+4));
+  if (len > 0 && type+12+len <= head.length) {
+    const arch=head.toString('utf8',type+12,type+12+len);
+    check(Object.hasOwn(archFamilies,arch),incompatible);
+    return arch;
+  }
+}
+
+async function probe(repo,sha,part,token,fetcher,signal) {
+  const count=Math.min(65536,part.bytes);
+  const response=await requestFile(remote(repo,sha,part),fetcher,signal,token,'bytes=0-'+(count-1));
+  if (response.status===206 && response.headers.get('content-range')!==`bytes 0-${count-1}/${part.bytes}`) {
+    await response.body.cancel();
+    throw new Error(changed);
+  }
+  // Stop reading even if a CDN ignored the Range header.
+  const buffer=Buffer.alloc(count);
+  let filled=0;
+  for await (const chunk of response.body) {
+    const n=Math.min(chunk.length,count-filled);
+    buffer.set(chunk.subarray(0,n),filled);filled+=n;
+    if(filled===count)break;
+  }
+  check(filled===count,downloadError);
+  return buffer;
+}
+
+export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSignal.timeout(18000), fresh=false) {
+  const {repo,revision:sha,path,token}=args;
+  check(safeRepo(repo) && typeof sha==='string' && revision.test(sha));
+  headers(token);
+  const cached=metadataCache.get(cacheKey(repo,token));
+  let listing=!fresh && cached?.expires>Date.now() ? cached.listing : await hubFiles(repo,fetcher,signal,token);
+  if(fresh==='resume' && listing.revision!==sha){
+    const pinned=await metadata('/'+repo+'/revision/'+sha+'?blobs=true',fetcher,signal,token);
+    listing={revision:pinned.sha,files:modelFiles(pinned.siblings),restricted:!!(pinned.private || pinned.gated)};
+  }
+  const file=listing.files.find(f=>f.path===path);
+  check(file && sha===listing.revision,changed);
+  const pin=pins.find(row=>row.parts.length===file.count &&
+    row.parts.every(([hash,size],i)=>file.parts[i].hash===hash && file.parts[i].bytes===size));
+  const layout=pins.find(row=>row.parts.length===file.count && row.parts.every(([,size],i)=>file.parts[i].bytes===size));
+  const available=(catalog?.families??[]).filter(f=>f.available!==false && f.sizes?.length);
+  let status='unknown',family,model,extra=0,arch;
+  if(pin) {
+    ({family,model,extra}=pin);
+    const version=available.find(f=>f.family===family)?.sizes.find(v=>v.model===model);
+    status=pin.companion?'companion':!catalog?'verified':
+      version && !version.needsNewerEngine && version.qwen4?.engine_exists!==false &&
+      version.ling32?.engine_exists!==false && version.offered!==false ? 'verified':'unsupported';
+  } else {
+    try {
+      const prefix=await probe(repo,sha,file.parts[0],token,fetcher,AbortSignal.any([signal,AbortSignal.timeout(18000)]));
+      if (/\.gguf$/i.test(path)) {
+        arch=checkHeader(prefix);
+        if (arch) {
+          const candidates=archFamilies[arch];
+          family=candidates.find(id=>available.some(f=>f.family===id));
+          status=family || !catalog ? 'likely' : candidates.length ? 'unsupported' : 'unknown';
+          if (layout && candidates.includes(layout.family)) {
+            ({family,model,extra}=layout);
+            const v=available.find(f=>f.family===family)?.sizes.find(s=>s.model===model);
+            if(catalog && (!v || v.needsNewerEngine || v.qwen4?.engine_exists===false))status='unsupported';
+          }
+          if (arch==='hy_v4_flash' || file.count>128) status='unsupported';
+        }
+      } else if(prefix.toString('utf8',0,6)!=='STRATA') status='unsupported';
+    } catch(e) {
+      if(e.message===incompatible)status='unsupported';
+      else throw e;
+    }
+  }
+  return {file,restricted:listing.restricted,info:{status,family,model,extra,arch}};
+}
+
+class Retryable extends Error {}
+const canRetry = e=>e instanceof Retryable || e instanceof TypeError || e?.code==='ECONNRESET' || e?.code==='ERR_STREAM_PREMATURE_CLOSE' || e?.name==='TimeoutError';
+const statPart = async path=>{
+  try {
+    const st=await lstat(path);
+    check(st.isFile() && st.nlink===1,integrity);
+    return st.size;
+  } catch(e) {if(e.code==='ENOENT')return 0;throw e;}
+};
+
+// Recover the verified prefix hash without mapping weights or duplicating the file.
+async function receive(part,path,url,token,fetcher,signal,progress) {
+  const out=await open(path,constants.O_RDWR|constants.O_CREAT|constants.O_NOFOLLOW,0o600);
+  try {
+    const st=await out.stat();
+    check(st.isFile() && st.nlink===1 && st.size<=part.bytes,integrity);
+    let offset=st.size,hash=createHash('sha256');
+    if(offset) {
+      for await(const chunk of out.createReadStream({autoClose:false,start:0,end:offset-1,highWaterMark:1024*1024})){
+        signal.throwIfAborted();
+        hash.update(chunk);
+      }
+    }
+    if(offset<part.bytes) {
+      const timeout=new AbortController(), combined=AbortSignal.any([signal,timeout.signal]);
+      const timer=setTimeout(()=>timeout.abort(new DOMException('Timeout','TimeoutError')),90000);
+      try {
+        const response=await requestFile(url,fetcher,combined,token,offset?'bytes='+offset+'-':null);
+        if(response.status===206) {
+          if(response.headers.get('content-range')!==`bytes ${offset}-${part.bytes-1}/${part.bytes}`){
+            await response.body.cancel();
+            throw new Error(integrity);
+          }
+        } else if(offset) {
+          // A server that ignores Range sent the full file. Never append a 200 response.
+          await out.truncate(0);
+          hash=createHash('sha256');offset=0;
+        }
+        let header=offset===0 && part.index===1 && /\.gguf$/i.test(path)?Buffer.alloc(0):null;
+        for await(const chunk of response.body) {
+          combined.throwIfAborted();
+          timer.refresh();
+          check(offset+chunk.length<=part.bytes,integrity);
+          if(header) {
+            header=Buffer.concat([header,chunk.subarray(0,65536-header.length)]);
+            if(header.length===65536 || offset+chunk.length===part.bytes){checkHeader(header);header=null;}
+          }
+          for(let i=0;i<chunk.length;){
+            const {bytesWritten}=await out.write(chunk,i,chunk.length-i,offset+i);
+            check(bytesWritten>0,downloadError);
+            i+=bytesWritten;
+          }
+          hash.update(chunk);offset+=chunk.length;progress(offset);
+        }
+        if(offset!==part.bytes)throw new Retryable(downloadError);
+      } finally {clearTimeout(timer);}
+    }
+    if(hash.digest('hex')!==part.hash.toLowerCase()) {
+      await out.truncate(0);
+      throw new Error(integrity);
+    }
+  } finally {await out.close();}
+}
+
+export async function downloadHub(args, root, signal, progress, fetcher=fetch, saved=null) {
+  const {repo,path,revision:sha,token}=args;
+  let file=saved?.checked;
+  if(!file){
+    const fresh=await hubFiles(repo,fetcher,signal,token);
+    file=fresh.files.find(f=>f.path===path);
+    check(file && sha===fresh.revision,changed);
+  }
+  check(root,'Choose a model folder first.');
+  await mkdir(root,{recursive:true});
+  const parent=await realpath(root);
+  const dir=saved?.dir || await mkdtemp(join(parent,'hf-'));
+  check(dirname(dir)===parent && /^hf-[\w-]{6}$/.test(basename(dir)) && await realpath(dir)===dir);
+  const paths=file.parts.map(part=>join(dir,basename(part.path)));
+  const cleanup=async()=>{
+    if(await realpath(dir).catch(()=>null)!==dir)return;
+    for(const p of paths)await unlink(p).catch(e=>{if(e.code!=='ENOENT')throw e;});
+    await rmdir(dir).catch(()=>{});
+  };
+  let done=0;
+  try {
+    saved?.start(dir,file);
+    const sizes=await Promise.all(paths.map(statPart));
+    const disk=await statfs(dir);
+    check(file.bytes-sizes.reduce((a,b)=>a+b,0)+(saved?.extra??0)<=disk.bavail*disk.bsize,'Not enough free disk space.');
+    for(const [i,part] of file.parts.entries()){
+      signal.throwIfAborted();
+      const report=n=>progress(basename(part.path),done+n,file.bytes);
+      report(sizes[i]);
+      for(let attempt=0;;attempt++){
+        try {
+          await receive(part,paths[i],remote(repo,sha,part),token,fetcher,signal,report);
+          break;
+        } catch(e) {
+          if(!saved || signal.aborted || !canRetry(e) || attempt>=3)throw e;
+          await delay(1000 * 2**attempt,undefined,{signal});
+        }
+      }
+      done+=part.bytes;
+    }
+    signal.throwIfAborted();
+    return {dir,paths,cleanup,name:file.name};
+  } catch(err) {
+    if(!saved)await cleanup();
+    throw err;
+  }
+}
+
+export async function hubSelection(control, download, signal) {
+  const {dir,paths,name} = download;
+  const scan = await control.scan(dir,{pictures:false,draft:false,signal});
+  signal.throwIfAborted();
+  const build = scan.builds?.find(b => b.can_start && !b.custom && b.family && b.files?.some(f=>paths.includes(f.path)));
+  const options = {vision:'no',context:131072,kv:'int8',drafting:'off',loadAfter:false};
+  if (build && build.files.every(f=>paths.includes(f.path) && ['size','yes'].includes(f.verified))) {
+    const roles = Object.fromEntries(build.files.filter(f=>/^shard[12]$/.test(f.role)).map(f=>[f.role,f.path]));
+    const q4 = build.family === 'qwen4-35b-a3b' && roles.shard1;
+    return {...options,family:build.family,model:build.model,...(build.family==='inkling-2-mini'?{context:32768}:{}),gguf_dir:q4 || paths.length>1 ? dir : paths[0],...(q4?{gguf_files:roles}:{})};
+  }
+  const plan = await control.importPlan(paths[0]);
+  signal.throwIfAborted();
+  const pick = plan.candidate_selection;
+  check(plan.file_set_status === 'plausible' && pick?.family && pick.model && !pick.launch_only && !plan.issues?.length,incompatible);
+  return {...options,family:pick.family,model:pick.model,...(pick.family==='inkling-2-mini'?{context:32768}:{}),gguf_dir:pick.custom || paths.length===1 ? paths[0] : dir,
+    ...(pick.custom?{custom_label:customLabel(basename(name).replace(/\.(gguf|strata)$/i,''))}:{})};
+}
+
+// Receipts live in the private app state, never in an imported model directory.
+// Only unlink exact files we created. A moved, shared or replaced file stays put.
+export function hubReceipts(directory) {
+  const receipt = model => join(directory,'hub-'+createHash('sha256').update(model).digest('hex')+'.json');
+  function identity(path) {
+    const st = lstatSync(path,{bigint:true});
+    check(st.isFile());
+    return [st.dev,st.ino,st.size,st.mtimeNs].join(':');
+  }
+  function read(model) {
+    try { return JSON.parse(readFileSync(receipt(model),'utf8')); } catch { return null; }
+  }
+  return {
+    remember(model,{dir,paths},{family,model:build,custom_label,gguf_dir,gguf_files}) {
+      check(/^hf-[\w-]{6}$/.test(basename(dir)));
+      const files = paths.map(path=>({name:basename(path),id:identity(path)}));
+      writeFileSync(receipt(model),JSON.stringify({dir,files,source:{family,model:build,custom_label,gguf_dir,gguf_files}}),{mode:0o600});
+    },
+    restore(args) {
+      if (!args.hubModel) return args;
+      const record = read(args.hubModel);
+      check(record && record.source.family === args.family && record.source.model === args.model);
+      const {dir,files,source} = record;
+      check(realpathSync(dir) === dir && files.every(f=>identity(join(dir,f.name))===f.id),'File integrity check failed.');
+      return {...args,...source};
+    },
+    has(model) { return !!read(model); },
+    remove(model,referenced) {
+      const record = read(model);
+      if (!record) return;
+      const {dir,files} = record;
+      if (referenced(dir)) return;
+      if (/^hf-[\w-]{6}$/.test(basename(dir))) {
+        for (const {name,id} of files) {
+          if (name !== basename(name) || !/\.(gguf|strata)$/i.test(name)) continue;
+          const path = join(dir,name);
+          try { if (realpathSync(dir) === dir && identity(path) === id) unlinkSync(path); }
+          catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e; }
+        }
+        try { rmdirSync(dir); } catch (e) { if (!['ENOENT','ENOTEMPTY'].includes(e.code)) throw e; }
+      }
+      unlinkSync(receipt(model));
+    }
+  };
+}

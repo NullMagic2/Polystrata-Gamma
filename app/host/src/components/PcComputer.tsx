@@ -22,7 +22,7 @@ export function PcComputer(props: Omit<React.ComponentProps<typeof PcFitCard>, '
   return <PcFitCard {...props} fit={fit} live={live}/>;
 }
 
-function useMonitorRefresh() {
+export function useMonitorRefresh() {
   useEffect(() => {
     const ask = () => { if (typeof document === 'undefined' || document.visibilityState !== 'hidden') void api.get('/api/monitor').catch(() => undefined); };
     ask();
@@ -32,7 +32,7 @@ function useMonitorRefresh() {
 }
 
 type Memory = { vramAllGb?: number; vramGb: number; ramGb: number | null };
-function useReadings(props: Memory) {
+export function useReadings(props: Memory) {
   const native = useNative();
   const nativeHw = native?.instances.find(i => i.metrics?.hardware)?.metrics?.hardware;
   const hostVramUsed = useStore(s => tenth(s.monitor?.hardware?.vramUsedGb));
