@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the DFlash2 fixture dependency
-        run: python3 -m pip install --only-binary=:all: numpy==2.2.6
+        run: "python3 -m pip install --only-binary=:all: numpy==2.2.6"
       - name: Test LoRA, drafting, sampling and cancellation
         run: |
           python3 packaging/ubuntu/test-model-resources.py
