@@ -13,13 +13,14 @@ test('every screen header title uses the chat title step, from one rule', () => 
   assert.match(rule[1], /font-size:\s*var\(--st-fs-md\)/);
   assert.match(liquid, /\.main__head \.main__title \{ font-weight: 600; \}/);
   const imports = [...read('src/main.tsx').matchAll(/import '\.\/styles\/([^']+)'/g)].map(m => m[1]);
-  assert.equal(imports.at(-1), 'liquid.css', 'liquid.css loads last, so no sheet after it can resize a title');
+  assert.deepEqual(imports.slice(-2), ['liquid.css', 'studio.css']);
 });
 
-test('the chat title and the screen titles are the same size', () => {
-  const app = read('src/styles/app.css');
-  const chat = app.match(/\.chat-toolbar__conversation h1 \{[^}]*font-size:\s*var\(--st-fs-sm\)/);
-  assert.ok(chat, 'app.css still sets the chat title; liquid.css raises it to --st-fs-md for chat and screens together');
+test('the chat heading is available to screen readers without repeating the sidebar title visually', () => {
+  const toolbar = read('src/components/ChatToolbar.tsx');
+  assert.ok(toolbar.includes('<h1 className="sr-only">{title}</h1>'));
+  assert.match(read('src/styles/app.css'), /[.]sr-only *\{[^}]*clip-path: inset\(50%\)/);
+  assert.match(read('src/app/Sidebar.tsx'), /sessionTitle\(s\)/);
 });
 
 test('the Tasks header has no subtitle under it', () => {

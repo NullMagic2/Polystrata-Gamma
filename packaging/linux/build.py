@@ -14,10 +14,10 @@ from sampling.platform_policy import apply as integrate_platform
 from sampling.integrate import integrate
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14~rc.1-21"
+VERSION = "0.2.28+poly.14~rc.1-22"
 FILE_VERSION = VERSION.replace("~", ".")
 POLY_COMMIT = "0903bdb96a62a24317eb1bc441ce70f952f44546"
-DESKTOP_SHA = "9f7528a0805470baa75b3f818a6c060436b528ba86a16b6491711bd2f31f3172"
+DESKTOP_SHA = "bcac6276f3f131f69cf163eb8ee229d5258c9926f98b6fdca1d380a474dbacf3"
 POLY_TAG = "v0.2.20-poly.14-rc.1"
 SEED = "560f0a72c65311e280c11359215faa073180accbc8a2727fc35b168af433811f"
 HERE = Path(__file__).resolve().parent
