@@ -1,3 +1,5 @@
+import { NoMatches, PickerSearch } from './PickerSearch';
+import { pickerMatch } from '../lib/picker-search';
 import { tr } from '../lib/i18n';
 /**
  * PolyStrata primitives.
@@ -213,7 +215,7 @@ export function Field({ label, hint, impact, children, wide, }: {
  * This replaces a native `<select>`, whose popup the OS draws — on macOS a dark
  * system menu with a blue highlight, which shared nothing with the rest of the
  * app. Owning the popup means owning the whole interaction, so this implements
- * the full combobox pattern: focus stays on the trigger with
+ * the combobox pattern with focus on the search field and
  * `aria-activedescendant` tracking the highlighted option, and the popup renders
  * through a portal so it can never end up nested inside another glass surface.
  */
@@ -255,6 +257,15 @@ export function Select<T extends string>({ value, valueSuffix, options, onChange
     const [typed, setTyped] = useState('');
     const current = options.find((o) => o.value === value);
     const optionLabel = (label: string) => translateLabels ? tr(label) : label;
+    const matches = pickerMatch(typed);
+    const visible = open && typed ? options.filter(o => matches(optionLabel(o.label), o.title && tr(o.title))) : options;
+    const active = visible[cursor] && !visible[cursor].disabled ? cursor : visible.findIndex(o => !o.disabled);
+    const activeId = open && active >= 0 ? `${listId}-${active}` : undefined;
+    const filter = (text: string) => {
+        setTyped(text);
+        setCursor(0);
+        if (popupRef.current) popupRef.current.scrollTop = 0;
+    };
     const close = useCallback((refocus = true) => {
         setOpen(false);
         setTyped('');
@@ -271,12 +282,12 @@ export function Select<T extends string>({ value, valueSuffix, options, onChange
             return null;
         const { scale, viewport } = measureFrame();
         const r = el.getBoundingClientRect();
-        const width = Math.min((menuWidth ?? Math.max(r.width / scale, menuMinWidth ?? (menuSize === 'comfortable' ? 340 : 180))) * scale, viewport.width - 24);
+        const width = Math.min((menuWidth ?? Math.max(r.width / scale, menuMinWidth ?? (menuSize === 'comfortable' ? 340 : 236))) * scale, viewport.width - 24);
         const natural = measured
             ? measured.scrollHeight * scale + (measured.getBoundingClientRect().height - measured.clientHeight * scale)
-            : (options.length * (menuSize === 'comfortable' ? 52 : 38) + 12) * scale;
-        const p = placeAnchored({ anchor: r, size: { width, height: natural }, viewport, scale, gapBelow: 6, gapAbove: 6 });
-        return { left: p.left, top: p.top, width: width / scale, maxHeight: p.maxHeight };
+            : (options.length * (menuSize === 'comfortable' ? 52 : 38) + 64) * scale;
+        const p = placeAnchored({ anchor: r, size: { width, height: Math.min(natural, 420 * scale) }, viewport, scale, gapBelow: 6, gapAbove: 6 });
+        return { left: p.left, top: p.top, width: width / scale, maxHeight: Math.min(420, p.maxHeight) };
     }, [options.length, menuSize, menuMinWidth, menuWidth]);
     const openMenu = useCallback(() => {
         const next = placeList(null);
@@ -293,6 +304,7 @@ export function Select<T extends string>({ value, valueSuffix, options, onChange
         const next = placeList(popupRef.current);
         if (next)
             setPlaced(next);
+        popupRef.current?.querySelector('input')?.focus({ preventScroll: true });
     }, [open, placeList]);
     // The popup is fixed-positioned, so it has to follow its trigger.
     useEffect(() => {
@@ -316,15 +328,17 @@ export function Select<T extends string>({ value, valueSuffix, options, onChange
             document.removeEventListener('pointerdown', onDocDown, true);
         };
     }, [open, close, placeList]);
-    useEffect(() => {
-        if (open)
-            document.getElementById(`${listId}-${cursor}`)?.scrollIntoView({ block: 'nearest' });
-    }, [open, cursor, listId]);
+    useLayoutEffect(() => {
+        if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: 'nearest' });
+    }, [activeId, typed]);
     function onKeyDown(e: React.KeyboardEvent) {
+        if (e.nativeEvent.isComposing) return;
         if (!open) {
-            if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+            const printable = e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey;
+            if (['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key) || printable) {
                 e.preventDefault();
                 openMenu();
+                if (printable && e.key !== ' ') filter(e.key);
             }
             return;
         }
@@ -335,55 +349,46 @@ export function Select<T extends string>({ value, valueSuffix, options, onChange
                 close();
                 break;
             case 'ArrowDown':
+            case 'ArrowUp': {
                 e.preventDefault();
-                setCursor((c) => (c + 1) % options.length);
+                const step = e.key === 'ArrowDown' ? 1 : -1;
+                for (let n = 1; n <= visible.length; n++) {
+                    const index = (active + step*n + visible.length) % visible.length;
+                    if (!visible[index].disabled) { setCursor(index); break; }
+                }
                 break;
-            case 'ArrowUp':
-                e.preventDefault();
-                setCursor((c) => (c - 1 + options.length) % options.length);
-                break;
+            }
             case 'Home':
-                e.preventDefault();
-                setCursor(0);
-                break;
             case 'End':
+                if (typed) return; // Preserve normal text editing in the filter.
                 e.preventDefault();
-                setCursor(options.length - 1);
+                setCursor(e.key === 'Home' ? visible.findIndex(o => !o.disabled)
+                    : visible.length - 1 - [...visible].reverse().findIndex(o => !o.disabled));
                 break;
             case 'Enter':
-            case ' ':
                 e.preventDefault();
-                if (!options[cursor].disabled)
-                    onChange(options[cursor].value);
-                close();
+                e.stopPropagation();
+                if (active >= 0) {
+                    onChange(visible[active].value);
+                    close();
+                }
                 break;
             case 'Tab':
-                close(false);
+                close();
                 break;
-            default: {
-                // Typeahead: consecutive letters narrow the match, as a native select does.
-                if (e.key.length !== 1 || !/\S/.test(e.key))
-                    return;
-                const next = typed + e.key.toLowerCase();
-                const from = next.length === 1 ? cursor + 1 : cursor;
-                const ordered = [...options.slice(from), ...options.slice(0, from)];
-                const hit = ordered.find((o) => optionLabel(o.label).toLowerCase().startsWith(next));
-                const restart = !hit && next.length > 1 ? options.find((o) => optionLabel(o.label).toLowerCase().startsWith(e.key.toLowerCase())) : null;
-                const target = hit ?? restart;
-                setTyped(restart ? e.key.toLowerCase() : next);
-                if (target)
-                    setCursor(options.indexOf(target));
-            }
         }
     }
     return (<>
-      <button ref={triggerRef} type="button" className="st-input select select__trigger" role="combobox" disabled={disabled} aria-expanded={open} aria-haspopup="listbox" aria-controls={open ? listId : undefined} aria-label={tr(ariaLabel)} aria-labelledby={ariaLabel ? undefined : field?.label} aria-describedby={field?.description} aria-activedescendant={open ? `${listId}-${cursor}` : undefined} onClick={() => (open ? close() : openMenu())} onKeyDown={onKeyDown}>
+      <button ref={triggerRef} type="button" className="st-input select select__trigger" role="combobox" disabled={disabled} aria-expanded={open} aria-haspopup="listbox" aria-controls={open ? listId : undefined} aria-label={tr(ariaLabel)} aria-labelledby={ariaLabel ? undefined : field?.label} aria-describedby={field?.description} aria-activedescendant={activeId} onClick={() => (open ? close() : openMenu())} onKeyDown={onKeyDown}>
         <span className="select__value">{valueSuffix ? <><span>{optionLabel(current?.label ?? '')}</span>{valueSuffix}</> : optionLabel(current?.label ?? '')}</span>
         <Icon name="chevron" size={16}/>
       </button>
       {tr(open && placed
-            ? createPortal(<div ref={popupRef} id={listId} className={cx('select__pop', menuSize === 'comfortable' && 'select__pop--comfortable', singleLine && 'select__pop--single-line', menuClassName)} role="listbox" aria-label={tr(ariaLabel)} style={{ left: placed.left, top: placed.top, width: placed.width, maxHeight: placed.maxHeight, zIndex: triggerRef.current?.closest('[role="dialog"]') ? 'var(--layer-dialog-popover)' : 'var(--layer-popover)' }}>
-              {tr(options.map((o, i) => (<div key={o.value} id={`${listId}-${i}`} role="option" aria-selected={o.value === value} aria-disabled={o.disabled || undefined} tabIndex={-1} className="select__opt" data-active={i === cursor || undefined} onMouseEnter={() => setCursor(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => {
+            ? createPortal(<div ref={popupRef} className={cx('select__pop', 'picker-panel', menuSize === 'comfortable' && 'select__pop--comfortable', singleLine && 'select__pop--single-line', menuClassName)} style={{ left: placed.left, top: placed.top, width: placed.width, maxHeight: placed.maxHeight, zIndex: triggerRef.current?.closest('[role="dialog"]') ? 'var(--layer-dialog-popover)' : 'var(--layer-popover)' }}>
+              <PickerSearch query={typed} setQuery={filter} controls={listId} active={activeId} onKeyDown={onKeyDown}/>
+              {!visible.length && <NoMatches/>}
+              <div id={listId} role="listbox" className="picker-options" aria-label={tr(ariaLabel)} aria-labelledby={ariaLabel ? undefined : field?.label}>
+              {tr(visible.map((o, i) => (<div key={o.value} id={`${listId}-${i}`} role="option" aria-selected={o.value === value} aria-disabled={o.disabled || undefined} tabIndex={-1} className="select__opt" data-active={i === active || undefined} onMouseMove={() => { if (!o.disabled && active !== i) setCursor(i); }} onMouseDown={(e) => e.preventDefault()} onClick={() => {
                         if (o.disabled)
                             return;
                         onChange(o.value);
@@ -393,6 +398,7 @@ export function Select<T extends string>({ value, valueSuffix, options, onChange
                   <span className="select__option-label" title={o.title ? tr(o.title) : singleLine ? optionLabel(o.label) : undefined}>{optionLabel(o.label)}</span>
                   {tr(optionIcon && o.value === value ? <Icon name="check" size={15} className="select__option-check"/> : null)}
                 </div>)))}
+              </div>
             </div>, document.body)
             : null)}
     </>);

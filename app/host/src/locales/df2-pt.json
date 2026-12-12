@@ -39,5 +39,9 @@
  "gammaLora3": "Pasta de adaptadores LoRA",
  "gammaLora4": "Escolha um LoRA GGUF treinado para este modelo. Os motores compatíveis aplicam o adaptador em memória. Use 0 para desativar.",
  "gammaLora5": "Nenhum adaptador LoRA .gguf encontrado nesta pasta.",
- "gammaLora6": "A pasta ainda não existe. Coloque os adaptadores LoRA .gguf nela ou escolha outra pasta."
+ "gammaLora6": "A pasta ainda não existe. Coloque os adaptadores LoRA .gguf nela ou escolha outra pasta.",
+ "gammaPicker0": "Pesquisar…",
+ "gammaPicker1": "Pesquisar modelos…",
+ "gammaPicker2": "Pesquisar versões…",
+ "gammaPicker3": "Nenhum resultado encontrado"
 }

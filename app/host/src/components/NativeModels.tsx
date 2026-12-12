@@ -5,7 +5,7 @@ import {qwen4WorkReserve} from '../../server/qwen4-work-policy.mjs';
 import { productText, tr } from '../lib/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { StudioSection, StudioWave } from './Studio';
-import { VersionPicker, versionName } from './VersionPicker';
+import { VersionPicker, versionName, installedModelTitle } from './VersionPicker';
 import { FamilySwitch } from './FamilySwitch';
 import { PcComputer, LiveMemory } from './PcComputer';
 import { cardRoomGb, contextCacheGb, fitOn, memoryNeeded, versionFit } from '../lib/native-fit';
@@ -77,6 +77,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const downloaded = native?.installed?.models ?? [], allSizes = families.flatMap(f => f.sizes);
     // A DeepSeek model of an earlier PolyStrata (Control: no longer run): one line with where its files are, nothing to load or delete here.
     const retiredModels = downloaded.filter(m => m.retired);
+    const library = downloaded.filter(m => !m.retired && (m.ready || m.diskGb || m.custom));
     // This computer for the fit figures: the biggest usable graphics card, or the ones chosen under Expert settings.
     const engineVendor = native?.hardware?.engine_vendor ?? null, roleCards: RoleCard[] = roleRows(native?.hardware?.gpus as RoleCard[] | undefined, engineVendor);
     const pcGpus = (native?.hardware?.gpus ?? []).filter(g => g.usable !== false), pcGpu = [...pcGpus].sort((x, y) => y.vram_gb - x.vram_gb)[0] ?? null;
@@ -295,6 +296,18 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
             {selectedSize && <div className="native-version"><VersionPicker pick={native?.catalog?.recommendation} versions={selectedFamily?.sizes ?? []} details={expert} selectedId={selectedSize.id} hardware={labelHardware} cache={{ context, kv, drafter: fitDrafter }} downloaded={readyIds} onSelect={id => { const f = families.find(f => f.sizes.some(s => s.id === id)); if (f) { setFamily(f.family); setSize(id); setError(''); setLoadedError(''); } }} onOwnGguf={() => (onImport ?? onOtherModels)()}/></div>}
             <LiveMemory {...memory}/>
           </div>}
+          <div className="studio-tools">
+            <div className="studio-library">
+              <Btn icon="plus" size="sm" variant="secondary" onClick={onImport ?? onOtherModels}>{tr('Add model')}</Btn>
+              <Btn icon="models" size="sm" variant="ghost" onClick={() => setManage(true)}>{tr("Manage models")}</Btn>
+              {installed && library.includes(installed) &&
+                <Btn icon="trash" size="sm" variant="ghost" className="studio-remove" disabled={!!active || pending || listPending}
+                    onClick={() => setDeleting(installed.model)}>{tr('Delete')}</Btn>}
+            </div>
+            {selectedSize && expert ? <NativePresets values={values} onApply={v => { const f = families.find(f => f.family === v.family || f.sizes.some(s => s.sourceFamily === v.family)); if (!f)
+        return; presetPending.current = true; setFamily(f.family); setSize(f.sizes.find(s => s.model === v.model && (s.sourceFamily === v.family || f.family === v.family))?.id ?? ''); setContext(v.context ?? 32768); setVision(v.vision ?? 'no'); setKv(v.kv ?? 'int8'); setLowRam(v.low_ram ?? 'auto'); }}/> : null}
+            <Btn icon="sliders" size="sm" variant="ghost" aria-pressed={expert} aria-expanded={expert} aria-controls="native-expert-settings" onClick={() => { setExpert(v => !v); setMultiple(false); }}>{tr(expert ? 'Close expert mode' : 'Expert mode')}</Btn>
+          </div>
           {tr(selectedFamily && (!selectedSize || selectedSize.needsNewerEngine) ? <><h2 className="h3">{tr("This model needs a newer engine.")}</h2><p className="small muted">{tr("Update your engine or import a local GGUF for this model.")}</p><Btn onClick={() => { setSettingsSection('About'); go('settings'); }}>{tr("Update engine")}</Btn><Btn variant="ghost" onClick={onImport ?? onOtherModels}>{tr("Use a local GGUF\u2026")}</Btn></> : null)}{tr(!selectedFamily && !listPending ? <><h2 className="h3">{productText("Set up PolyStrata")}</h2><p className="small muted">{tr("Connect your local installation to choose an optimized model.")}</p><Btn variant="primary" onClick={onConnectEngine ?? (() => { setSettingsSection('About'); go('settings'); })}>{tr("Connect engine")}</Btn>{tr(native?.error ? <p className="small inline-error">{tr(native.error)}</p> : null)}<Btn variant="ghost" onClick={onOtherModels}>{tr("Other local models")}</Btn></> : null)}
           {selectedSize ? <>
       {tr(fitState === 'ssd' && !isQ4Selected && !isLingSelected ? <p className="small muted native-spill-note"><Icon name="disk" size={16}/>{tr("may run slower")}</p> : null)}
@@ -321,13 +334,6 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
       {tr(selectedSize?.images || noReader ? <><div className="native-image-reading"><label title={noReader ? tr("Needs an engine update") : undefined}><input type="checkbox" checked={!noReader && vision !== 'no'} disabled={noReader || !!active} onChange={e => pickVision(e.target.checked ? 'yes' : 'no')}/><span><strong>{tr("Read pictures")}</strong></span></label>{tr(expert && !isHy4Selected && vision !== 'no' ? <Select ariaLabel={tr("Image encoder device")} value={vision === 'yes' ? 'yes' : vision} options={[{ value: 'yes', label: 'Automatic' }, { value: 'gpu', label: 'GPU' }, { value: 'cpu', label: 'CPU' }]} onChange={pickVision}/> : null)}</div>{tr(vision !== 'no' && !noReader && !active && loadedSelected?.picturesNote ? <p className="small muted native-vision-note" role="status">{tr(loadedSelected.picturesNote)}</p> : null)}</> : null)}
             </>}
           </StudioSection>
-          <div className="studio-tools">
-            {selectedSize && <>
-{expert ? <NativePresets values={values} onApply={v => { const f = families.find(f => f.family === v.family || f.sizes.some(s => s.sourceFamily === v.family)); if (!f)
-        return; presetPending.current = true; setFamily(f.family); setSize(f.sizes.find(s => s.model === v.model && (s.sourceFamily === v.family || f.family === v.family))?.id ?? ''); setContext(v.context ?? 32768); setVision(v.vision ?? 'no'); setKv(v.kv ?? 'int8'); setLowRam(v.low_ram ?? 'auto'); }}/> : null}<Btn icon="models" size="sm" variant="ghost" onClick={() => setManage(true)}>{tr("Manage models")}</Btn>
-            </>}
-            <Btn icon="sliders" size="sm" variant="ghost" aria-pressed={expert} aria-expanded={expert} aria-controls="native-expert-settings" onClick={() => { setExpert(v => !v); setMultiple(false); }}>{tr(expert ? 'Close expert mode' : 'Expert mode')}</Btn>
-          </div>
           {selectedSize && <>
       {tr(loadedSelected?.drafterOffer ? <div className="native-drafter-offer" role="status"><span>{tr("Download the draft layer ({0} GB) for faster replies", [String(loadedSelected.drafterOffer.gb ?? '')])}</span><Btn variant="primary" disabled={pending || !!active} onClick={() => perform(async () => { const r = await nativeAction<NativeJob>('operations', { kind: 'drafter', args: { model: selectedSize!.id } }); setJobId(r.id); })}>{tr("Download")}</Btn><Btn disabled={pending} onClick={() => perform(async () => { await nativeAction('operations', { kind: 'drafter-decline', args: { model: selectedSize!.id } }); })}>{tr("Not now")}</Btn></div> : null)}
       {tr(!isLingSelected && !isQ4Selected && contextIsTight(fitHardware.vram_gb, context, kv, selectedSize?.context_fit) ? <p className="small muted native-spill-note"><Icon name="warning" size={16}/>{tr("This much context takes about {0} GB of graphics memory and leaves little room for the model on this card. PolyStrata will try it; if it does not start, choose a shorter context.", [contextCacheGb(context, kv, selectedSize?.context_fit).toFixed(1)])}</p> : null)}
@@ -352,16 +358,12 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
      <div className="native-model-actions">{tr(!loadedSelected && !listPending && !installed?.ready && selectedSize?.files_on_disk && !active ? <span className="native-download-size small muted">{(selectedSize.remaining_download_gb ?? 0) > 0 ? tr("Model files on disk · {0} extra download", [sizeGb(selectedSize.remaining_download_gb!)]) : tr("Model files on disk")}</span> : !loadedSelected && !listPending && !installed?.ready && selectedSize?.download_gb && !active ? <span className="native-download-size small muted">{tr("{0} download", [sizeGb(selectedSize.download_gb)])}</span> : null)}{tr(loadedSelected ? <>{tr(!expert ? <Btn disabled={pending || !!active} onClick={() => void perform(() => nativeAction(`instances/${loadedSelected.id}/unload`))}>{tr("Unload")}</Btn> : null)}{tr(onReady ? <Btn variant="primary" onClick={onReady}>{tr("Start chatting")}</Btn> : <span className="native-ready">{tr("Ready")}</span>)}</> : onReady && native?.instances.some(i => i.status === 'ready') ? <Btn variant="primary" onClick={onReady}>{tr("Start chatting")}</Btn> : <>{tr(!isHy4Selected ? <Btn icon="gauge" disabled={listPending || !installed?.ready || !native?.available || !!active || !selectedSize || selectedSize.needsNewerEngine} onClick={() => setTuneOpen(true)}>{tr("Tune model")}</Btn> : null)}<Btn variant="primary" icon="play" disabled={pending || listPending || !native?.available || !!active || !selectedSize || !!selectedSize.needsNewerEngine || lingNoEngine || q4NoEngine} onClick={() => void load()}>{selectedSize?.files_on_disk && !installed?.ready && !pending && !listPending ? tr('Set up & load') : tr(pending || listPending ? 'Checking…' : installed?.ready ? 'Load model' : 'Download & load')}</Btn></>)}</div>
       </div>
     </footer>
-  <NativeDeleteDialog id={deleting} onClose={() => setDeleting(null)}/>
-  <Dialog open={manage} className="native-manage-dialog" title={tr("Manage models")} onClose={() => setManage(false)} actions={<><Btn variant="ghost" size="sm" icon="folder" className="native-manage-import" onClick={() => { setManage(false); (onImport ?? onOtherModels)(); }}>{tr("Use local model files (.strata or .gguf)…")}</Btn><Btn variant="primary" onClick={() => setManage(false)}>{tr("Done")}</Btn></>}><div className="native-manage">
-    <div className="studio-files">
-        <section className="st-card"><h2 className="h4">{tr("Model files")}</h2><code className="native-path">{native?.downloadDirectory ?? installed?.dataFolder ?? native?.installed?.data_folder ?? 'Choose an installation'}</code><div className="model-files__actions"><Btn size="sm" variant="secondary" onClick={() => { setSettingsSection('Storage'); go('settings'); }}>{tr("Storage settings")}</Btn><Btn size="sm" variant="secondary" onClick={onOtherModels} className="other-models">{tr("Other local models\u2026")}</Btn></div></section><div className="native-api-link"><Btn size="sm" variant="ghost" icon="link" onClick={() => { setSettingsSection('Models'); go('settings'); }}>{tr("Connect an API model")}</Btn></div>
-    </div>
-   {tr(downloaded.some(m => !m.retired && (m.ready || m.diskGb)) ? <div className="native-manage-list" role="list">{tr(downloaded.filter(m => !m.retired && (m.ready || m.diskGb)).map(m => {
+  <Dialog open={manage} className="native-manage-dialog" title={tr("Manage models")} onClose={() => setManage(false)} actions={<><Btn variant="ghost" size="sm" icon="folder" className="native-manage-import" title={tr("Use local model files (.strata or .gguf)…")} onClick={() => { setManage(false); (onImport ?? onOtherModels)(); }}>{tr("Add model")}</Btn><Btn variant="primary" onClick={() => setManage(false)}>{tr("Done")}</Btn></>}><div className="native-manage">
+   {tr(library.length ? <div className="native-manage-list" role="list">{tr(library.map(m => {
      const v = allSizes.find(x => x.id === m.model);
      const fam = v ? families.find(x => x.sizes.includes(v)) : undefined;
      const loaded = native?.instances.some(i => i.model === m.model && i.status === 'ready');
-     const rowTitle = m.custom ? (m.display_name || (v ? versionName(v) : m.model_name ?? m.model)) : (v && fam ? `${fam.title} · ${versionName(v)}` : (m.model_name ?? m.model));
+     const rowTitle = installedModelTitle(m, fam?.title, v);
      const subParts = m.custom
        ? [tr('Custom'), fam?.title ?? m.base_model ?? '', m.diskGb ? sizeGb(m.diskGb) : '']
        : [v ? catalogVersionLabel(v) : '', m.diskGb ? sizeGb(m.diskGb) : ''];
@@ -372,9 +374,13 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
        <span className="native-manage-title"><strong>{rowTitle}</strong><span className={loaded ? 'version-tag version-tag--have' : m.custom ? 'version-tag version-tag--custom' : 'version-tag'}>{tr(loaded ? 'Loaded' : m.custom ? 'Local' : 'Downloaded')}</span></span>
        {rowSub ? <small>{rowSub}</small> : null}
      </span>
-     <span className="native-manage-actions"><Btn size="sm" variant="secondary" disabled={!!active || !v || isCurrent} onClick={() => { if (v) { if (fam) setFamily(fam.family); setSize(v.id); } setManage(false); }}>{tr(isCurrent ? 'Selected' : 'Use version')}</Btn><Btn size="sm" variant="danger" disabled={!!active} onClick={() => setDeleting(m.model)}>{tr(m.custom ? "Remove from PolyStrata" : "Delete")}</Btn></span>
+     <span className="native-manage-actions"><Btn size="sm" variant="secondary" disabled={!!active || !v || isCurrent} onClick={() => { if (v) { if (fam) setFamily(fam.family); setSize(v.id); } setManage(false); }}>{tr(isCurrent ? 'Selected' : 'Use version')}</Btn><Btn size="sm" variant="danger" disabled={!!active} onClick={() => setDeleting(m.model)}>{tr('Delete')}</Btn></span>
     </div>; }))}</div> : <p className="small muted native-manage-empty">{tr("No downloaded models")}</p>)}
+    <div className="studio-files">
+        <section className="st-card"><h2 className="h4">{tr("Model files")}</h2><code className="native-path">{native?.downloadDirectory ?? installed?.dataFolder ?? native?.installed?.data_folder ?? 'Choose an installation'}</code><div className="model-files__actions"><Btn size="sm" variant="secondary" onClick={() => { setManage(false); setSettingsSection('Storage'); go('settings'); }}>{tr("Storage settings")}</Btn><Btn size="sm" variant="secondary" onClick={() => { setManage(false); onOtherModels(); }} className="other-models">{tr("Other local models\u2026")}</Btn></div></section><div className="native-api-link"><Btn size="sm" variant="ghost" icon="link" onClick={() => { setManage(false); setSettingsSection('Models'); go('settings'); }}>{tr("Connect an API model")}</Btn></div>
+    </div>
   </div></Dialog>
+  <NativeDeleteDialog id={deleting} onClose={() => setDeleting(null)}/>
  {selectedSize && !isHy4Selected ? <NativeTune open={tuneOpen} onClose={() => setTuneOpen(false)} model={selectedSize.id} resourceProfile={resourceProfile} vision={selectedSize.images ? vision : 'no'} visionUnavailable={noReader}/> : null}
  </>;
 }

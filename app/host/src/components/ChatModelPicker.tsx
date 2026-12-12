@@ -1,3 +1,4 @@
+import { usePickerSearch } from './PickerSearch';
 import { tr } from '../lib/i18n';
 import { modelFamilyIcon } from '../lib/model-icons';
 import { useId, useRef, useState } from 'react';
@@ -15,12 +16,22 @@ export function ChatModelPicker() {
     const native = useNative(), remote = useStore(s => s.remoteModel);
     return native?.instances.length && !remote ? <NativeChatModelPicker /> : <LegacyChatModelPicker />;
 }
+function useModelSearch(open: boolean) {
+    const search = usePickerSearch(open);
+    const native = useNative(), providers = useStore(s => s.providers);
+    const instances = native?.instances.filter(i => i.status !== 'error' && search.matches(i.label, i.model)) ?? [];
+    const connections = providers?.connections.map(c => ({
+        ...c, models: c.models.filter(m => search.matches(m.name, m.id, c.name)),
+    })).filter(c => c.models.length) ?? [];
+    return { search: { ...search, placeholder: tr('Search models…'), empty: !instances.length && !connections.length }, instances, connections };
+}
 function NativeChatModelPicker() {
-    const native = useNative(), providers = useStore(s => s.providers), streaming = useStore(s => s.streaming);
+    const native = useNative(), streaming = useStore(s => s.streaming);
     const [open, setOpen] = useState(false), [error, setError] = useState('');
+    const { search, instances, connections } = useModelSearch(open);
     const ref = useRef<HTMLButtonElement>(null);
     const current = native?.instances.find(i => i.id === native.defaultId);
-    return <><button className="chat-model-badge chat-model-picker" ref={ref} aria-label={tr("Choose model: {0}", [current?.label ?? 'Native model'])} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(v => !v)}><Icon name="models" size={16}/><span>{tr(current?.label ?? 'Native model')}</span><Icon name="chevron" size={12}/></button>{tr(open ? <FloatingMenu anchor={ref.current} title={tr("Chat model")} width={340} onClose={() => setOpen(false)}>{tr(native?.instances.filter(i => i.status !== 'error').map(i => <button className="menu__item" role="menuitemradio" aria-checked={current?.id === i.id} disabled={streaming || i.status !== 'ready'} key={i.id} onClick={() => void nativeAction(`instances/${i.id}/default`).then(() => setOpen(false)).catch(e => setError(e.message))}><Icon name="models"/><span><strong>{tr(i.label)}</strong>{tr(i.custom ? <span className="version-tag version-tag--custom">{tr("Custom")}</span> : null)}<small>{tr(i.gpus.map(g => `GPU ${g + 1}`).join(" + ") || "Automatic GPU")}</small></span>{tr(current?.id === i.id ? <Icon name="check" size={16} className="menu__check"/> : null)}</button>))}{tr(providers?.connections.flatMap(c => c.models.map(m => <button className="menu__item" role="menuitem" disabled={streaming} key={`${c.id}-${m.id}`} onClick={() => { selectRemoteModel({ connectionId: c.id, modelId: m.id }); setOpen(false); }}><Icon name="link"/>{m.name} · {c.name}</button>)))}<button className="menu__item" role="menuitem" onClick={() => { setOpen(false); go('models'); }}>{tr("Manage models")}…</button>{tr(error ? <p className="small inline-error">{tr(error)}</p> : null)}</FloatingMenu> : null)}</>;
+    return <><button className="chat-model-badge chat-model-picker" ref={ref} aria-label={tr("Choose model: {0}", [current?.label ?? 'Native model'])} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(v => !v)}><Icon name="models" size={16}/><span>{tr(current?.label ?? 'Native model')}</span><Icon name="chevron" size={12}/></button>{tr(open ? <FloatingMenu anchor={ref.current} title={tr("Chat model")} width={392} search={search} onClose={() => setOpen(false)}>{tr(instances.map(i => <button className="menu__item" role="menuitemradio" aria-checked={current?.id === i.id} disabled={streaming || i.status !== 'ready'} key={i.id} onClick={() => void nativeAction(`instances/${i.id}/default`).then(() => setOpen(false)).catch(e => setError(e.message))}><Icon name="models"/><span><strong>{tr(i.label)}</strong>{tr(i.custom ? <span className="version-tag version-tag--custom">{tr("Custom")}</span> : null)}<small>{tr(i.gpus.map(g => `GPU ${g + 1}`).join(" + ") || "Automatic GPU")}</small></span>{tr(current?.id === i.id ? <Icon name="check" size={16} className="menu__check"/> : null)}</button>))}{tr(connections.flatMap(c => c.models.map(m => <button className="menu__item" role="menuitem" disabled={streaming} key={`${c.id}-${m.id}`} onClick={() => { selectRemoteModel({ connectionId: c.id, modelId: m.id }); setOpen(false); }}><Icon name="link"/>{m.name} · {c.name}</button>)))}<button className="menu__item model-picker-manage" role="menuitem" onClick={() => { setOpen(false); go('models'); }}>{tr("Manage models")}…</button>{tr(error ? <p className="small inline-error">{tr(error)}</p> : null)}</FloatingMenu> : null)}</>;
 }
 function LegacyChatModelPicker() {
     const native = useNative();
@@ -36,8 +47,11 @@ function LegacyChatModelPicker() {
     const trigger = useRef<HTMLButtonElement>(null);
     const running = library?.variants.find(v => v.id === library.loaded);
     const version = library?.variants.find(v => v.id === selected);
-    const groups = library && library.mode !== 'real' ? pickerGroups(library) : [];   // real engine: its own models (installedNative) only
-    const installedNative = pickerNativeModels(native?.installed?.models, native?.instances);
+    const { search, instances, connections } = useModelSearch(open);
+    const groups = library && library.mode !== 'real' ? pickerGroups(library).map(group => ({
+        ...group, versions: group.versions.filter(v => search.matches(group.family, v.name, v.quant)),
+    })).filter(group => group.versions.length) : [];   // real engine: its own models (installedNative) only
+    const installedNative = pickerNativeModels(native?.installed?.models, native?.instances).filter(m => search.matches(pickerNativeName(m), m.model));
     const status = version ? pickerVersionState(version, library?.loaded ?? null) : null;
     const tooBig = !!version && library?.mode === 'real' && versionFit(version, hardware, contextTokens(engine?.beginner.contextLength ?? '32K')).zone === 'too-big';
     async function apply() {
@@ -77,13 +91,13 @@ function LegacyChatModelPicker() {
     }
     return <>
     <button ref={trigger} className="chat-model-badge chat-model-picker" aria-label={tr("Choose model: {0}", [apiModel?.name ?? (running?.local ? running.name : running?.family) ?? 'No model loaded'])} title={tr(apiModel ? `${connection?.name} · ${apiModel.id}` : 'View and switch models')} disabled={!library && !providers} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(v => !v)}><Icon name={apiModel ? 'link' : modelFamilyIcon(running?.family ?? groups[0]?.family)} size={16}/><span>{tr(apiModel?.name ?? (running?.local ? running.name : running?.family) ?? groups[0]?.family ?? 'No model loaded')}</span><Icon name="chevron" size={12}/></button>
-    {tr(open ? <FloatingMenu anchor={trigger.current} title={tr("Models")} width={380} onClose={() => setOpen(false)}>
-      {tr(native?.instances.filter(i => i.status !== 'error').map(i => <button key={i.id} className="menu__item" role="menuitem" disabled={streaming || i.status !== 'ready'} onClick={() => void nativeAction(`instances/${i.id}/default`).then(() => { selectRemoteModel(null); setOpen(false); }).catch(e => setError(e.message))}><Icon name="models"/><span>{tr(i.label)}<small>{tr(i.gpus.map(g => `GPU ${g + 1}`).join(" + ") || "Automatic GPU")}</small></span></button>))}<p className="model-picker-heading">{tr("Local models")}</p>
+    {tr(open ? <FloatingMenu anchor={trigger.current} title={tr("Models")} width={392} search={{...search, empty: !!search.query && search.empty && !installedNative.length && !groups.length}} onClose={() => setOpen(false)}>
+      {tr(instances.map(i => <button key={i.id} className="menu__item" role="menuitem" disabled={streaming || i.status !== 'ready'} onClick={() => void nativeAction(`instances/${i.id}/default`).then(() => { selectRemoteModel(null); setOpen(false); }).catch(e => setError(e.message))}><Icon name="models"/><span>{tr(i.label)}<small>{tr(i.gpus.map(g => `GPU ${g + 1}`).join(" + ") || "Automatic GPU")}</small></span></button>))}<p className="model-picker-heading">{tr("Local models")}</p>
       {tr(installedNative.map(m => <button key={m.config || m.model} className="menu__item model-picker-option model-picker-api" role="menuitem" disabled={streaming} onClick={() => { setOpen(false); go('models'); }}><span><strong>{tr(pickerNativeName(m))}</strong><small>{tr(m.custom ? "Custom · Not loaded. Open Models to load it." : "Downloaded, not loaded. Open Models to load it.")}</small></span></button>))}
-      {tr(!groups.length && !installedNative.length ? <p className="model-picker-empty">{tr("No local models downloaded yet.")}</p> : null)}
+      {tr(!search.query && !groups.length && !installedNative.length && !instances.length ? <p className="model-picker-empty">{tr("No local models downloaded yet.")}</p> : null)}
       {tr(groups.map(({ family, versions }, index) => {
                 const main = versions[0], state = pickerVersionState(main, library!.loaded);
-                const others = versions.slice(1), isExpanded = expanded.includes(family), id = `${groupsId}-${index}`;
+                const others = versions.slice(1), isExpanded = !!search.query.trim() || expanded.includes(family), id = `${groupsId}-${index}`;
                 return <div key={family} role="group" aria-label={tr(family)} className="model-picker-group">
           <div className="model-picker-family-row">
             <button role="menuitemradio" disabled={streaming || state.busy} aria-checked={state.running && !apiModel} className="menu__item model-picker-family" onClick={() => chooseVersion(main)}>
@@ -96,7 +110,7 @@ function LegacyChatModelPicker() {
           {tr(isExpanded && others.length ? <div id={id} className="model-picker-versions">{tr(others.map(versionOption))}</div> : null)}
         </div>;
             }))}
-      {tr(providers?.connections.map(c => <div key={c.id}><p className="model-picker-heading">{c.name}</p>{tr(c.models.map(m => <button key={m.id} role="menuitemradio" disabled={streaming} aria-checked={remote?.connectionId === c.id && remote.modelId === m.id} className="menu__item model-picker-option model-picker-api" onClick={() => { selectRemoteModel({ connectionId: c.id, modelId: m.id }); setOpen(false); }}><span><strong>{m.name}</strong><small>{tr(m.id)}</small></span><span className="model-picker-state">{tr(remote?.connectionId === c.id && remote.modelId === m.id ? <Icon name="check" size={15}/> : 'API')}</span></button>))}</div>))}
+      {tr(connections.map(c => <div key={c.id}><p className="model-picker-heading">{c.name}</p>{tr(c.models.map(m => <button key={m.id} role="menuitemradio" disabled={streaming} aria-checked={remote?.connectionId === c.id && remote.modelId === m.id} className="menu__item model-picker-option model-picker-api" onClick={() => { selectRemoteModel({ connectionId: c.id, modelId: m.id }); setOpen(false); }}><span><strong>{m.name}</strong><small>{tr(m.id)}</small></span><span className="model-picker-state">{tr(remote?.connectionId === c.id && remote.modelId === m.id ? <Icon name="check" size={15}/> : 'API')}</span></button>))}</div>))}
       <button role="menuitem" className="menu__item model-picker-manage" onClick={() => { setOpen(false); go('models'); }}><Icon name="plus" size={16}/>{tr("Manage models")}…</button>
     </FloatingMenu> : null)}
     <Dialog open={!!version} compact title={tr(status?.busy ? `${status.label} ${version?.name}` : `Switch to ${version?.name}?`)} onClose={() => !pending && setSelected(null)} actions={<><Btn disabled={pending} onClick={() => setSelected(null)}>{tr("Cancel")}</Btn><Btn variant="primary" disabled={pending || status?.busy || !status?.installed || tooBig || !lifecycle.allowed} onClick={() => void apply()}>{tr(pending ? 'Working…' : status?.busy ? status.label : status?.action)}</Btn></>}>

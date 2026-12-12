@@ -39,5 +39,9 @@
  "gammaLora3": "LoRA adapter folder",
  "gammaLora4": "Choose a GGUF LoRA trained for this model. Supported engines apply the adapter in memory. Set scale to 0 to disable.",
  "gammaLora5": "No .gguf LoRA adapters found in this folder.",
- "gammaLora6": "Folder does not exist yet. Place .gguf LoRA adapters inside it or choose another folder."
+ "gammaLora6": "Folder does not exist yet. Place .gguf LoRA adapters inside it or choose another folder.",
+ "gammaPicker0": "Search…",
+ "gammaPicker1": "Search models…",
+ "gammaPicker2": "Search versions…",
+ "gammaPicker3": "No matches found"
 }

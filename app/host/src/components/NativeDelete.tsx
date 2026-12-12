@@ -1,8 +1,9 @@
-import { tr } from '../lib/i18n';
+import { productText, tr } from '../lib/i18n';
 import { useState } from 'react';
 import { Btn, Dialog, ErrorNotice } from './ui';
 import { nativeAction, nativeState, refreshNative, useNative, type NativeJob } from '../lib/native';
-import { catalogVersionLabel, nativeCatalogModels } from '../lib/native-catalog';
+import { installedModelTitle } from './VersionPicker';
+import { nativeCatalogModels } from '../lib/native-catalog';
 import { sizeGb } from '../lib/format';
 
 /** Delete a downloaded (native) model: its own files and run config. What another installed model still uses stays. A loaded model
@@ -11,7 +12,9 @@ export function NativeDeleteDialog({ id, onClose }: { id: string | null; onClose
     const native = useNative();
     const [pending, setPending] = useState(false), [error, setError] = useState('');
     const entry = native?.installed?.models.find(m => m.model === id);
-    const label = (() => { const sizes = nativeCatalogModels(native?.catalog?.families ?? [], native?.installed?.models).flatMap(f => f.sizes); const v = sizes.find(s => s.id === id); return v ? `${catalogVersionLabel(v)} · ${v.model}` : entry?.model_name ?? id ?? ''; })();
+    const families = entry ? nativeCatalogModels(native?.catalog?.families ?? [], native?.installed?.models) : [];
+    const family = families.find(f => f.sizes.some(v => v.id === id));
+    const label = entry ? installedModelTitle(entry, family?.title, family?.sizes.find(v => v.id === id)) : id ?? '';
     const running = !!native?.instances.some(i => i.model === id);
     const busy = !!native?.jobs.some(j => j.state === 'running');
     const size = entry?.diskGb ?? 0, gb = entry?.removableGb ?? size;
@@ -38,9 +41,9 @@ export function NativeDeleteDialog({ id, onClose }: { id: string | null; onClose
         catch (e) { setError(e instanceof Error ? e.message : String(e)); }
         finally { setPending(false); }
     }
-    return <Dialog open={!!id} compact title={tr(custom ? "Remove this model from PolyStrata?" : "Delete this version?")} onClose={close} actions={<><Btn disabled={pending} onClick={close}>{tr(custom ? "Keep model" : "Keep version")}</Btn><Btn variant="danger" disabled={pending || busy || !entry} onClick={() => void remove()}>{tr(pending ? 'Working…' : custom ? 'Remove from PolyStrata' : 'Delete version')}</Btn></>}>
-      <p>{tr(label)}{tr(size ? ` · ${sizeGb(size)}` : '')}</p>
-      {tr(!entry ? <p className="small muted">{tr("This version is no longer downloaded.")}</p> : <p className="small muted storage-delete-note">{custom ? tr('Only the entry in PolyStrata is removed. Your .strata or .gguf files stay where they are and are not changed.') : keepsFiles ? tr('These files are in your own folder, so they stay there. Only the entry in PolyStrata is removed.') : tr('Remove {0} GB of downloaded files. You can download this version again.', [gb ? gb.toFixed(1) : '0'])}{tr(running ? ' ' : '')}{tr(running ? (keepsFiles ? 'The running model will be unloaded.' : 'The running model will be unloaded and its files deleted.') : '')}</p>)}
+    return <Dialog open={!!id} compact title={productText(custom ? "Remove this model from PolyStrata?" : "Delete this version?")} onClose={close} actions={<><Btn disabled={pending} onClick={close}>{tr(custom ? "Keep model" : "Keep version")}</Btn><Btn variant="danger" disabled={pending || busy || !entry} onClick={() => void remove()}>{tr(pending ? 'Working…' : 'Delete')}</Btn></>}>
+      <p>{label}{tr(size ? ` · ${sizeGb(size)}` : '')}</p>
+      {tr(!entry ? <p className="small muted">{tr("This version is no longer downloaded.")}</p> : <p className="small muted storage-delete-note">{custom ? productText('Only the entry in PolyStrata is removed. Your .strata or .gguf files stay where they are and are not changed.') : keepsFiles ? productText('These files are in your own folder, so they stay there. Only the entry in PolyStrata is removed.') : tr('Remove {0} GB of downloaded files. You can download this version again.', [gb ? gb.toFixed(1) : '0'])}{tr(running ? ' ' : '')}{tr(running ? (keepsFiles ? 'The running model will be unloaded.' : 'The running model will be unloaded and its files deleted.') : '')}</p>)}
       {tr(error ? <ErrorNotice message={error}/> : null)}
     </Dialog>;
 }

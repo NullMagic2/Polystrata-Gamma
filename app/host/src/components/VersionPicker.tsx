@@ -1,3 +1,4 @@
+import { usePickerSearch } from './PickerSearch';
 import { EXTRA_QWEN4_TITLES } from '../lib/qwen4-extra';
 import { useEffect, useRef, useState } from 'react';
 import { tr } from '../lib/i18n';
@@ -21,6 +22,16 @@ export function versionName(v: CatalogVersion): string {
     case 'inkling-2-mini': return /^GSQ-RCO-/i.test(v.model) ? `GSQ-RCO ${v.model.replace(/^GSQ-RCO-/i, '')}` : v.model;
     default: return v.model;
   }
+}
+
+/** Use the same identity in the library and the destructive confirmation. */
+export function installedModelTitle(
+  entry: { model: string; model_name?: string; custom?: boolean; display_name?: string },
+  family?: string, version?: CatalogVersion,
+) {
+  if (entry.custom) return entry.display_name || version?.displayName || entry.model_name || entry.model;
+  if (!family || !version) return entry.model_name || entry.model;
+  return family.replace(/^Qwen (?=Qwen)/, '') + ' · ' + versionName(version);
 }
 
 /** Who made a version (Details only): the family name of the quantization, a proper name in every language. */
@@ -101,7 +112,7 @@ export function VersionPicker({ versions, selectedId, hardware, onSelect, onOwnG
   const qwen36List = versions.length > 0 && versions.every(v => v.sourceFamily === 'qwen36' || v.sourceFamily === 'ornith')
     ? orderQwen36Sizes(versions.filter(v => !apart.has(v.id)))
     : null;
-  const { top, more } = inklingList
+  const { top: primary, more: secondary } = inklingList
     ? (showRecommended
         ? { top: inklingList.filter(v => !v.custom && isInklingPrimary(v.model)) as CatalogVersion[], more: inklingList.filter(v => v.custom || !isInklingPrimary(v.model)) as CatalogVersion[] }
         : { top: inklingList as CatalogVersion[], more: [] as CatalogVersion[] })
@@ -110,6 +121,11 @@ export function VersionPicker({ versions, selectedId, hardware, onSelect, onOwnG
       : qwen36List
         ? { top: qwen36List as CatalogVersion[], more: [] as CatalogVersion[] }
         : versionGroups(versions, apart, downloaded, recommendedIds);
+  const search = usePickerSearch(open);
+  const searching = !!search.query.trim();
+  const top = searching ? [...primary, ...secondary].filter(v =>
+    search.matches(versionName(v), v.model, makerOf(v), v.displayName, downloaded?.has(v.id) ? tr('Downloaded') : undefined)) : primary;
+  const more = searching ? [] : secondary;
   const shown = selected && !apart.has(selected.id) ? selected : undefined;
   // The folded part opens by itself when it holds the chosen version or when there is nothing above it.
   const [moreOpen, setMoreOpen] = useState(false);
@@ -152,7 +168,7 @@ export function VersionPicker({ versions, selectedId, hardware, onSelect, onOwnG
       <span className="version-trigger__need muted">{tr(shown ? need(shown, details) : '')}</span>
       <Icon name="chevron" size={14} className="version-trigger__chev"/>
     </button>
-    {tr(open ? <FloatingMenu anchor={trigger.current} title={tr("Model version")} width={520} onClose={() => setOpen(false)}>
+    {tr(open ? <FloatingMenu anchor={trigger.current} title={tr("Model version")} width={520} search={{...search, placeholder: tr('Search versions…'), empty: searching && !top.length}} onClose={() => setOpen(false)}>
       <div className="version-menu" ref={menu}>
         {tr(top.length ? <div className="version-section" role="group" aria-label={tr("Model version")}>{tr(top.map(row))}</div> : null)}
         {tr(more.length ? <div className="version-section" role="group" aria-label={tr("More versions")}>

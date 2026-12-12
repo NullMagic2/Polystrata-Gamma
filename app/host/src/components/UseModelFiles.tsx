@@ -96,7 +96,7 @@ export function UseModelFiles({ onBack, onCustom, initialPath = '' }: { onBack: 
     return <div className="use-files stack stack--lg">
         <section className="st-card native-choice">
             <h2 className="h3">{tr("Use model files I have")}</h2>
-            <label className="input-field"><span>{tr("Folder or file")}</span><input className="st-input" value={typed} placeholder={tr("Full path")} spellCheck={false} onChange={e => setTyped(e.target.value)} {...ime.events}
+            <label className="input-field"><span>{tr("Folder or file")} (.strata, .gguf)</span><input className="st-input" value={typed} placeholder={tr("Full path")} spellCheck={false} onChange={e => setTyped(e.target.value)} {...ime.events}
                 onKeyDown={e => { if (ime.owns(e)) return; if (e.key === 'Enter' && typed.trim()) void check(typed); }}/></label>
             <div className="native-settings-actions"><Btn icon="folder" disabled={busy} onClick={() => void check('')}>{tr("Choose folder")}</Btn><Btn disabled={busy || !typed.trim()} onClick={() => void check(typed)}>{tr(pending && !jobId ? 'Checking…' : 'Check')}</Btn><Btn onClick={onBack}>{tr("Back")}</Btn></div>
         </section>
