@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { api } from '../lib/client';
-import { tr } from '../lib/i18n';
+import { localeTag, tr } from '../lib/i18n';
 import { StudioSection } from './Studio';
 import { Btn } from './ui';
 
@@ -65,7 +65,7 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
                 const values = Object.fromEntries(fields.map(([key]) => [key, Number(draft[key])]));
                 const updated = await api.post<Values>('/api/native/global-sampling', values);
                 for (const sync of listeners) sync(updated);
-                setMessage(tr('Saved'));
+                setMessage('Saved');
             } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
             finally { setPending(false); }
         }}>
@@ -96,13 +96,13 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
                 </div>;
             })}
             <div className="row"><Btn type="submit" disabled={!dirty || pending}>{tr('Save')}</Btn>
-            {message && <span className="small muted" role="status">{message}</span>}</div>
+            {message && <span className="small muted" role="status">{tr(message)}</span>}</div>
         </form>}
         {error && <p role="alert">{error}</p>}
     </section>;
     if (!inline) return form;
     return <StudioSection icon="sliders" label={tr('Generation settings')}
-        value={saved ? `Temp ${saved.temperature} · DRY ${saved.dry_multiplier}` : undefined}>
+        value={saved ? tr('Temp {0} · DRY {1}', [saved.temperature.toLocaleString(localeTag()), saved.dry_multiplier.toLocaleString(localeTag())]) : undefined}>
         {form}
     </StudioSection>;
 }

@@ -149,7 +149,7 @@ export function WorkloadChoice({ value, context, onChange }: {
     context: number;
     onChange: (w: Workload) => void;
 }) {
-    return <Select ariaLabel={tr("Sample workload")} value={value} options={WORKLOADS.map(w => ({ value: w.id, label: `${w.label} · ${w.tokens / 1024}K tokens${w.tokens + OUTPUT_TOKENS > context ? ' · needs more context' : ''}`, disabled: w.tokens + OUTPUT_TOKENS > context }))} onChange={onChange}/>;
+    return <Select ariaLabel={tr("Sample workload")} value={value} options={WORKLOADS.map(w => ({ value: w.id, label: tr(w.label) + ' · ' + (w.tokens / 1024) + tr('K tokens') + (w.tokens + OUTPUT_TOKENS > context ? tr(' · needs more context') : ''), disabled: w.tokens + OUTPUT_TOKENS > context }))} onChange={onChange}/>;
 }
 export function SpeedPair({ experience: e }: {
     experience: Experience;

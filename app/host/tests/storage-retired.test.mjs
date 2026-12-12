@@ -14,7 +14,7 @@ test('retired models are listed in Storage, counted, with Control\'s line and th
   assert.match(storage, /const rows = nativeModels\.length \+ retiredModels\.length \+ versions\.length;/, 'a PC with only DeepSeek files still shows the list');
   const row = storage.slice(storage.indexOf('{tr(retiredModels.map('), storage.indexOf('</li>))}', storage.indexOf('{tr(retiredModels.map(')));
   assert.ok(row.length > 0, 'a row per retired model');
-  assert.match(row, /<small className="muted">\{m\.retired\?\.line\}<\/small>/, 'Control\'s own words, nothing new');
+  assert.match(row, /<small className="muted">\{tr\(m\.retired\?\.line\)\}<\/small>/, 'Localize the status supplied by Control');
   assert.match(row, /\(m\.diskGb \?\? 0\) > 0 \? sizeGb\(m\.diskGb \?\? 0\) : ''/, 'a size only when it is known (never a made-up 0.0 GB)');
   assert.match(row, /onClick=\{\(\) => setNativeDeleting\(m\.model\)\}>\{tr\("Delete"\)\}/, 'Delete opens the same confirmation');
 });

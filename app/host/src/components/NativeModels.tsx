@@ -4,7 +4,8 @@ import { LoraPicker, DEFAULT_LORA_SCALE } from "./LoraPicker";
 import {qwen4WorkReserve} from '../../server/qwen4-work-policy.mjs';
 import { productText, tr } from '../lib/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { StudioSection, StudioWave } from './Studio';
+import { StudioSection } from './Studio';
+import { StudioWave } from './StudioWave';
 import { VersionPicker, versionName, installedModelTitle } from './VersionPicker';
 import { FamilySwitch } from './FamilySwitch';
 import { PcComputer, LiveMemory } from './PcComputer';
@@ -283,7 +284,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     return <>
     <div className="main__body studio-body">
       <div className="studio-wrap">
-    {tr(retiredModels.length ? <section className="st-card native-retired" role="status">{retiredModels.map(m => <p key={m.model} className="small"><strong>{m.model_name ?? m.model}</strong> <span className="muted">{m.retired?.line}</span></p>)}</section> : null)}
+    {tr(retiredModels.length ? <section className="st-card native-retired" role="status">{retiredModels.map(m => <p key={m.model} className="small"><strong>{m.model_name ?? m.model}</strong> <span className="muted">{tr(m.retired?.line)}</span></p>)}</section> : null)}
     {tr(native?.instances.length && expert ? <section className="st-card native-running"><h2 className="h4">{tr(native.instances.length === 1 ? 'Loaded model' : 'Loaded models')}</h2>{tr(native.instances.map(i => <div key={i.id}><span><strong>{tr(i.label)}</strong><small>{tr(i.gpus.length ? i.gpus.map((g, n) => `GPU ${g + 1}${i.gpus.length > 1 && n === i.gpus.length - 1 ? ' (Main)' : ''}`).join(' + ') : 'Automatic GPU')} · {tr(i.status === 'ready' ? i.phase : i.status)}{tr(native.defaultId === i.id ? ' · Chat default' : '')}</small>{tr(i.error ? <small className="inline-error">{tr(plainFailureText(i.error).message)}</small> : null)}</span>{tr(expert && multiple && native.defaultId !== i.id ? <Btn size="sm" variant="ghost" onClick={() => void loadedAction(`instances/${i.id}/default`)}>{tr("Use in chat")}</Btn> : null)}<Btn size="sm" disabled={pending || !!active} onClick={() => void loadedAction(`instances/${i.id}/unload`)}>{tr("Unload")}</Btn></div>))}{tr(loadedError ? <ErrorNotice message={loadedError} next={tr("Stop or answer the chat that is still using this model, then try again.")} onDismiss={() => setLoadedError('')}/> : null)}</section> : null)}
         <section className="native-choice" aria-label={tr('Models')}>
           {families.length > 0 && <div className="studio-hero">
@@ -299,14 +300,14 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
           <div className="studio-tools">
             <div className="studio-library">
               <Btn icon="plus" size="sm" variant="secondary" onClick={onImport ?? onOtherModels}>{tr('Add model')}</Btn>
-              <Btn icon="models" size="sm" variant="ghost" onClick={() => setManage(true)}>{tr("Manage models")}</Btn>
+              <Btn icon="models" size="sm" variant="ghost" className="studio-manage" onClick={() => setManage(true)}>{tr("Manage models")}</Btn>
               {installed && library.includes(installed) &&
                 <Btn icon="trash" size="sm" variant="ghost" className="studio-remove" disabled={!!active || pending || listPending}
                     onClick={() => setDeleting(installed.model)}>{tr('Delete')}</Btn>}
             </div>
             {selectedSize && expert ? <NativePresets values={values} onApply={v => { const f = families.find(f => f.family === v.family || f.sizes.some(s => s.sourceFamily === v.family)); if (!f)
         return; presetPending.current = true; setFamily(f.family); setSize(f.sizes.find(s => s.model === v.model && (s.sourceFamily === v.family || f.family === v.family))?.id ?? ''); setContext(v.context ?? 32768); setVision(v.vision ?? 'no'); setKv(v.kv ?? 'int8'); setLowRam(v.low_ram ?? 'auto'); }}/> : null}
-            <Btn icon="sliders" size="sm" variant="ghost" aria-pressed={expert} aria-expanded={expert} aria-controls="native-expert-settings" onClick={() => { setExpert(v => !v); setMultiple(false); }}>{tr(expert ? 'Close expert mode' : 'Expert mode')}</Btn>
+            <Btn icon="sliders" size="sm" variant="ghost" className="studio-expert" aria-pressed={expert} aria-expanded={expert} aria-controls="native-expert-settings" onClick={() => { setExpert(v => !v); setMultiple(false); }}>{tr(expert ? 'Close expert mode' : 'Expert mode')}</Btn>
           </div>
           {tr(selectedFamily && (!selectedSize || selectedSize.needsNewerEngine) ? <><h2 className="h3">{tr("This model needs a newer engine.")}</h2><p className="small muted">{tr("Update your engine or import a local GGUF for this model.")}</p><Btn onClick={() => { setSettingsSection('About'); go('settings'); }}>{tr("Update engine")}</Btn><Btn variant="ghost" onClick={onImport ?? onOtherModels}>{tr("Use a local GGUF\u2026")}</Btn></> : null)}{tr(!selectedFamily && !listPending ? <><h2 className="h3">{productText("Set up PolyStrata")}</h2><p className="small muted">{tr("Connect your local installation to choose an optimized model.")}</p><Btn variant="primary" onClick={onConnectEngine ?? (() => { setSettingsSection('About'); go('settings'); })}>{tr("Connect engine")}</Btn>{tr(native?.error ? <p className="small inline-error">{tr(native.error)}</p> : null)}<Btn variant="ghost" onClick={onOtherModels}>{tr("Other local models")}</Btn></> : null)}
           {selectedSize ? <>
@@ -377,7 +378,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
      <span className="native-manage-actions"><Btn size="sm" variant="secondary" disabled={!!active || !v || isCurrent} onClick={() => { if (v) { if (fam) setFamily(fam.family); setSize(v.id); } setManage(false); }}>{tr(isCurrent ? 'Selected' : 'Use version')}</Btn><Btn size="sm" variant="danger" disabled={!!active} onClick={() => setDeleting(m.model)}>{tr('Delete')}</Btn></span>
     </div>; }))}</div> : <p className="small muted native-manage-empty">{tr("No downloaded models")}</p>)}
     <div className="studio-files">
-        <section className="st-card"><h2 className="h4">{tr("Model files")}</h2><code className="native-path">{native?.downloadDirectory ?? installed?.dataFolder ?? native?.installed?.data_folder ?? 'Choose an installation'}</code><div className="model-files__actions"><Btn size="sm" variant="secondary" onClick={() => { setManage(false); setSettingsSection('Storage'); go('settings'); }}>{tr("Storage settings")}</Btn><Btn size="sm" variant="secondary" onClick={() => { setManage(false); onOtherModels(); }} className="other-models">{tr("Other local models\u2026")}</Btn></div></section><div className="native-api-link"><Btn size="sm" variant="ghost" icon="link" onClick={() => { setManage(false); setSettingsSection('Models'); go('settings'); }}>{tr("Connect an API model")}</Btn></div>
+        <section className="st-card"><h2 className="h4">{tr("Model files")}</h2><code className="native-path">{native?.downloadDirectory ?? installed?.dataFolder ?? native?.installed?.data_folder ?? tr('Choose an installation')}</code><div className="model-files__actions"><Btn size="sm" variant="secondary" onClick={() => { setManage(false); setSettingsSection('Storage'); go('settings'); }}>{tr("Storage settings")}</Btn><Btn size="sm" variant="secondary" onClick={() => { setManage(false); onOtherModels(); }} className="other-models">{tr("Other local models\u2026")}</Btn></div></section><div className="native-api-link"><Btn size="sm" variant="ghost" icon="link" onClick={() => { setManage(false); setSettingsSection('Models'); go('settings'); }}>{tr("Connect an API model")}</Btn></div>
     </div>
   </div></Dialog>
   <NativeDeleteDialog id={deleting} onClose={() => setDeleting(null)}/>

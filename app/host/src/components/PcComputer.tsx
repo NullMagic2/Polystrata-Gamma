@@ -1,5 +1,5 @@
 import { Icon } from './ui';
-import { tr } from '../lib/i18n';
+import { localeTag, tr } from '../lib/i18n';
 import { useEffect } from 'react';
 import {reserveFit} from '../lib/native-fit';
 import { api } from '../lib/client';
@@ -69,7 +69,7 @@ export function LiveMemory(props: Memory) {
 function Meter({ label, free, total }: { label: string; free: number | null; total?: number | null }) {
   if (!total) return null;
   const title = tr('{0} free', [label]);
-  const text = (free ?? '—') + ' / ' + tenth(total) + ' GB';
+  const text = (free?.toLocaleString(localeTag()) ?? '—') + ' / ' + tenth(total)?.toLocaleString(localeTag()) + ' GB';
   return <div className="studio-meter" role="group" aria-label={title + ' ' + text} title={title + ' · ' + text} data-low={free !== null && free < total * .1 || undefined}>
     <div><Icon name={label === 'VRAM' ? 'gpu' : 'memory'} size={15}/><span>{title}</span><b>{text}</b></div>
     <div className="studio-track"><i style={{ transform: `scaleX(${Math.min(1, (free ?? 0) / total)})` }}/></div>

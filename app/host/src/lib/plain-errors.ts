@@ -22,14 +22,11 @@ const ENGINE_PROBLEM_NEXT = 'Send your message again. If it keeps happening, ope
 const RULES: Rule[] = [
   // A DeepSeek model of an earlier PolyStrata (strata_control/retired.py, the owner's words of 11-11): Control's own sentences, with the model's name and where
   // its files are and how large, filled in by Control; the next step is the third sentence. Before every other rule (its words name files and deleting).
-  // [DRAFT] translations: these sentences stay English in every language (no locale key yet) until the owner has read the wording list; then
-  // the next step and the two templated sentences get keys in the nine bundles.
   { kind: 'deepseek-retired', match: /(\S.*? is a DeepSeek model\. This version of PolyStrata no longer runs DeepSeek models, so it was not started\.(?: Its files are still on this computer: .+? in .+?\. Nothing was changed or deleted\.)?)/, message: m => m[1], next: 'Choose a Qwen model to run instead. If you no longer need the DeepSeek files, you can delete that folder to free the space.' },
   // The engine stopped while it was answering, and strata serve restarts it on the next request (EngineDied, a fatal ERR line such as a
   // verify timeout): its texts said 'timed out' or carried an exit code, so the rules below took them for a download without internet
   // or a crash at start (coordinator's review of 11-16; wording approved then). Ahead of those rules; the engine's line stays under Details.
   // It also matches its own sentence, because the chat keeps the sentence and ErrorNotice reads it again.
-  // [DRAFT] translations: English in every language until the owner's wording list is translated (as the DeepSeek sentences above).
   { kind: 'engine-stopped-answering', match: /the next request restarts it|stopped while this request waited|The model stopped while it was answering\./i, message: ENGINE_STOPPED, next: ENGINE_STOPPED_NEXT },
   // A chat error that is an engine's own line no rule knows (see chatFailure): its own sentence, matched again when ErrorNotice reads it.
   { kind: 'engine-error-answering', match: /^The model ran into a problem while answering\.$/, message: ENGINE_PROBLEM, next: ENGINE_PROBLEM_NEXT },

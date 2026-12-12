@@ -193,7 +193,7 @@ export function ArtifactPanel({ items, selected, onSelect, onClose, onCloseTab, 
                     <Seg ariaLabel={tr("Image")} value={imageSize} options={[{ value: 'fit', label: 'Fit' }, { value: '1', label: '100%' }]} onChange={setImageSize}/>
                 ) : null)}
                 {tr(isCodeView ? (
-                    <button type="button" className={`st-btn st-btn--icon st-code__wrap${wrap ? ' is-on' : ''}`} data-open={wrap || undefined} aria-pressed={wrap} aria-label={wrap ? 'Unwrap lines' : 'Wrap lines'} title={wrap ? 'Unwrap lines' : 'Wrap lines'} onClick={() => setWrap(v => !v)}><Icon name="layers" size={15}/></button>
+                    <button type="button" className={`st-btn st-btn--icon st-code__wrap${wrap ? ' is-on' : ''}`} data-open={wrap || undefined} aria-pressed={wrap} aria-label={tr(wrap ? 'Unwrap lines' : 'Wrap lines')} title={tr(wrap ? 'Unwrap lines' : 'Wrap lines')} onClick={() => setWrap(v => !v)}><Icon name="layers" size={15}/></button>
                 ) : null)}
                 {tr(copyText ? (
                     <CopyBtn text={copyText} label={copyLabel} title={copyTitle} size={14} showLabel buttonLabel="Copy" className="artifact-subbar__copy" disabled={loading || !!error}/>

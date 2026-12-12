@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/client';
-import { tr } from '../lib/i18n';
+import { localeTag, tr } from '../lib/i18n';
 import { refreshNative, type LoraAdapterEntry, type LoraFolderState } from '../lib/native';
 import { Btn, Icon, Select } from './ui';
 import { VersionMemoryTooltip } from './VersionMemoryTooltip';
@@ -10,7 +10,7 @@ export const LORA_INFO = 'Choose a GGUF LoRA trained for this model. Supported e
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '';
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toLocaleString(localeTag(), {minimumFractionDigits: 1, maximumFractionDigits: 1})} GB`;
   return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
 }
 
@@ -56,6 +56,7 @@ export function LoraPicker({
   const activeAdapter = adapters.find(a => a.path === adapter) ?? null;
   const isOn = !!adapter && adapter !== 'off';
   const clampedScale = Number.isFinite(scale) ? Math.max(0, Math.min(2, Math.round(scale * 100) / 100)) : DEFAULT_LORA_SCALE;
+  const scaleLabel = clampedScale.toLocaleString(localeTag(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   async function applyFolder(nextFolder: string | null) {
     setBusy(true);
@@ -119,7 +120,7 @@ export function LoraPicker({
         <div className="native-choice__col native-lora-scale">
           <span className="native-choice__label">
             {tr('LoRA scale')}
-            <span className="native-lora-scale__badge">{clampedScale.toFixed(2)}</span>
+            <span className="native-lora-scale__badge">{scaleLabel}</span>
           </span>
           <div className="native-lora-scale__controls">
             <input
@@ -157,7 +158,7 @@ export function LoraPicker({
             type="text"
             className="st-input native-lora-folder__input"
             aria-label={tr('LoRA adapter folder')}
-            placeholder={lora?.defaultFolder || '/path/to/lora-adapters'}
+            placeholder={lora?.defaultFolder || tr('Full path')}
             disabled={disabled || busy}
             value={folderInput}
             onChange={e => { setFolderInput(e.target.value); setFolderError(''); }}
@@ -182,8 +183,8 @@ export function LoraPicker({
           <p className="xs muted native-lora-folder__note">
             {activeAdapter.name}
             {activeAdapter.sizeBytes ? ` · ${formatBytes(activeAdapter.sizeBytes)}` : ''}
-            {activeAdapter.alpha ? ` · alpha ${activeAdapter.alpha}` : ''}
-            {` · scale ${clampedScale.toFixed(2)}`}
+            {activeAdapter.alpha ? ' · ' + tr('Alpha {0}', [activeAdapter.alpha.toLocaleString(localeTag())]) : ''}
+            {' · ' + tr('Scale {0}', [scaleLabel])}
           </p>
         ) : !folderError && lora && !lora.exists ? (
           <p className="xs muted native-lora-folder__note">

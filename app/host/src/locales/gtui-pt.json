@@ -103,7 +103,7 @@
   "q444": "{0} (baixar {1} GB)",
   "q445": "A leitura de imagens para esta versão chega mais tarde.",
   "poly_loop_dflash2": "O Loop funciona com DFlash2. Ative o raciocínio no chat para usar os dois passos; com o raciocínio desativado, o Loop é ignorado.",
-  "Loop": "Loop",
+  "Loop": "Passagens extras",
   "1 Pass": "1 passagem",
   "2 Passes": "2 passagens",
   "Passes are additional to normal execution. Thinking is controlled separately.": "As passagens são adicionais à execução normal. O raciocínio é controlado separadamente."

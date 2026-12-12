@@ -64,3 +64,31 @@ test('the /plan, /research and /new hints and the four "Open ..." hints are tran
   setTranslationLanguage('en');
   assert.equal(tr('Open Skills'), 'Open Skills');
 });
+
+test('Studio actions, accessible labels and generated model messages follow the active language', async () => {
+  const labels = [
+    'Generation settings', 'DRY base', 'DRY multiplier (0 disables)', 'LoRA adapter folder',
+    'Browse…', 'Refresh', 'Find an engine', 'Wrap lines', 'Unwrap lines', 'Loop',
+    'Delete this version?', 'Remove this model from PolyStrata?', 'Some parts of this model are missing.',
+  ];
+  const model = 'Qwen4-35B-A3B', folder = '/demo/My models/weights.gguf';
+  const status = 'DeepSeek - no longer supported. 22 GB in ' + folder + '.';
+  try {
+    for (const language of languages.filter(l => l !== 'en')) {
+      await setTranslationLanguage(language);
+      for (const label of labels) assert.notEqual(tr(label), label, language + ' · ' + label);
+      const step = tr('Increase {0} by 0.1', [tr('DRY base')]);
+      assert.ok(step.includes(tr('DRY base')) && !step.includes('{0}'), language + ' · ' + step);
+      const selected = tr(model + ' selected');
+      assert.ok(selected.includes(model) && !selected.includes(' selected'), language + ' · ' + selected);
+      const local = tr(status);
+      assert.notEqual(local, status, language);
+      assert.ok(local.includes('22 GB') && local.includes(folder), language + ' · ' + local);
+    }
+    await setTranslationLanguage('pt');
+    assert.equal(tr('Delete'), 'Apagar');
+    assert.equal(tr('Loop'), 'Passagens extras');
+  } finally {
+    await setTranslationLanguage('en');
+  }
+});

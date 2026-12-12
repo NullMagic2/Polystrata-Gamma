@@ -163,6 +163,26 @@
 .studio-library { display: flex; flex-wrap: wrap; gap: 5px; margin-inline-end: auto; }
 .studio-library .st-btn--secondary { color: var(--studio-green); background: var(--studio-mint); border-color: transparent; font-weight: 600; }
 .studio-tools .st-btn:hover:not(:disabled) { color: var(--studio-green); background: var(--studio-soft); }
+.studio-manage { --tool-accent: #175ca8; }
+.studio-expert { --tool-accent: #7040b3; }
+:root[data-theme="dark"] .studio-manage { --tool-accent: #91c8ff; }
+:root[data-theme="dark"] .studio-expert { --tool-accent: #cfadff; }
+.studio-tools :is(.studio-manage, .studio-expert) {
+  color: var(--tool-accent);
+  background: color-mix(in srgb, var(--tool-accent) 9%, var(--studio-paper));
+  border: 1px solid color-mix(in srgb, var(--tool-accent) 20%, var(--studio-paper));
+  font-weight: 600;
+}
+.studio-tools :is(.studio-manage, .studio-expert):hover:not(:disabled) {
+  color: var(--tool-accent);
+  background: color-mix(in srgb, var(--tool-accent) 16%, var(--studio-paper));
+  border-color: color-mix(in srgb, var(--tool-accent) 40%, var(--studio-paper));
+}
+.studio-tools .studio-expert[aria-pressed=true]:not(:disabled) {
+  color: var(--studio-paper);
+  background: var(--tool-accent);
+  border-color: var(--tool-accent);
+}
 .studio-library .studio-remove:hover:not(:disabled) { background: color-mix(in srgb,#c24436 10%,transparent); color: var(--st-danger, #c24436); }
 :root .dialog-surface.native-manage-dialog { width: min(740px, calc(100vw - 28px)); background: var(--studio-paper); }
 .native-manage-dialog :is(h2,.st-btn,.native-manage-name) { font-family: var(--studio-face); }
@@ -182,7 +202,6 @@
   .studio-library { display: contents; }
   .studio-tools .st-btn { font-size: 12px; padding-inline: 8px; }
 }
-.studio-tools .st-btn[aria-pressed=true] { background: var(--studio-mint); color: var(--studio-green); }
 .studio-footer {
   flex: none; max-height: 45%; overflow: auto; padding: 16px 32px; border-top: 1px solid var(--studio-line);
   background: var(--studio-paper);
