@@ -1,4 +1,13 @@
 {
+  "contextToRam": "Offload context to RAM",
+  "engramToSsd": "Offload Engram to SSD",
+  "engramMapped": "System managed",
+  "engramWhole": "All",
+  "modelCacheDefault": "Model default",
+  "contextGpuOnly": "GPU only",
+  "engramDirectRead": "Read from SSD",
+  "contextRamHint": "RAM holds the full context. The GPU keeps the most recent tokens.",
+  "modelStartupNoReply": "The model server didn’t return a reply during the startup check.",
   "agentReasoningFormat": "Reasoning format",
   "agentProgress5": "PolyStrata stopped after two attempts to recover the reply. Any work already finished is kept. Say “continue” to go on.",
   "agentProgress4": "The assistant kept repeating the same reasoning, so PolyStrata stopped this run. Say “continue” with the next step.",

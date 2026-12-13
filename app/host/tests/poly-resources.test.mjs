@@ -4,7 +4,7 @@ import {build} from 'esbuild';
 import {fileURLToPath} from 'node:url';
 import {flagValue} from '../server/native-user-args.mjs';
 import {validateNativeSettings} from '../server/native-settings.mjs';
-import {polyResources, engramMode, withEngram} from '../server/poly-resources.mjs';
+import {polyResources, engramMode, withEngram, contextMode, contextWindow, withContext} from '../server/poly-resources.mjs';
 
 const poly = {exe:'/engine/strata-poly',arch:'qwen4exp',backend:'hip',gpu:0,args:['--model','model.gguf','--kv-whole']};
 const card = {vendor:'amd',index:0,usable:true,vram_gb:24,reservation_driver:'amdgpu'};
@@ -13,7 +13,7 @@ const vram = '--vram-reserve-mib';
 const floor = '--conversation-cache-min-free-mib';
 const work = {resourceProfile:'work'};
 
-test('Poly applies the display reserve across architectures and only bypasses it on the selected Slate card',()=>{
+test('Poly leaves prefill room across architectures on the selected Slate card',()=>{
   for (const arch of ['qwen4exp','glm','deepseek']) {
     const cfg={...poly,arch};
     const saved=structuredClone(cfg);
@@ -21,7 +21,7 @@ test('Poly applies the display reserve across architectures and only bypasses it
     assert.equal(flagValue(launch.args,vram),'4915');
     assert.equal(flagValue(launch.args,floor),'24781');
     assert.ok(!launch.args.includes('--pool-workers'));
-    assert.equal(flagValue(polyResources({...cfg,gpu:1},work,hw).args,vram),'0');
+    assert.equal(flagValue(polyResources({...cfg,gpu:1},work,hw).args,vram),'4096');
     assert.equal(flagValue(polyResources(cfg,{resourceProfile:'performance'},hw).args,vram),'1024');
     assert.deepEqual(cfg,saved);
   }
@@ -84,4 +84,45 @@ test('Hy4 direct reads use the reader of the selected format, without Flash-Next
   const split={exe:'component:strata-engine',model_name:'qwen3.8-flash-next-iq3_s',args:['--native','shard1.gguf']};
   assert.ok(withEngram(split,'direct').args.includes('--ple-io'));
   assert.equal(engramMode({...split,args:['--no-ple']}),undefined);
+});
+
+test('only a primary Slate card gets the cache margin, without a RAM profile override',()=>{
+  const launch=polyResources({...poly,gpu:[0,1]},work,hw);
+  assert.equal(flagValue(launch.args,vram),'4096');
+  assert.equal(flagValue(launch.args,floor),'2560');
+  assert.equal(flagValue(polyResources({...poly,gpu:[1,0]},work,hw).args,vram),'4915');
+  assert.equal(flagValue(polyResources({...poly,gpu_roles:{0:'helper',1:'main'}},work,hw).args,vram),'4096');
+});
+
+test('context placement is independent of Engram and preserves model defaults', () => {
+  const cfg = {...poly,args:[...poly.args,'--max-context','393216','--ple-mmap','--draft-model','draft.gguf'],
+    user_args:['--kv-whole','--kv-resident','32768','--other','value'],context_io:'ram'};
+  const original = structuredClone(cfg);
+  assert.equal(contextMode(cfg),'ram');
+  assert.equal(withContext(cfg,'auto'),cfg);
+  const ram = withContext(withEngram(cfg,'direct'));
+  assert.equal(flagValue(ram.args,'--kv-resident'),'8192');
+  assert.equal(flagValue(ram.args,'--draft-model'),'draft.gguf');
+  assert.ok(!ram.args.includes('--kv-whole') && ram.args.includes('--ple-direct'));
+  assert.deepEqual(ram.user_args,['--other','value']);
+  const gpu = withContext(ram,'gpu');
+  assert.ok(gpu.args.includes('--kv-whole') && !gpu.args.includes('--kv-resident'));
+  assert.deepEqual(cfg,original);
+  for (const mode of ['auto','ram','gpu'])
+    assert.equal(validateNativeSettings({context_io:mode}).context_io,mode);
+  assert.throws(()=>withContext(cfg,'bogus'));
+});
+
+test('only offer context streaming on compatible engines and cache layouts', () => {
+  for(const arch of ['qwen4exp','qwen35moe','clover_moe'])
+    assert.equal(contextWindow({...poly,arch}),8192);
+  for(const patch of [{gpu_none:true},{backend:'metal'},{arch:'unknown'},{args:['--batch','2']},{user_args:['--kv-sparse']}]) {
+    assert.equal(contextMode({...poly,...patch}), undefined);
+    assert.throws(()=>withContext({...poly,...patch},'ram'));
+  }
+  const short = {...poly,args:[...poly.args,'--max-context','8192'],context_io:'ram'};
+  assert.equal(withContext(short),short);
+  const native = {...poly,exe:'component:strata-engine',args:['--max-context','131072']};
+  assert.equal(flagValue(withContext(native,'ram').args,'--kv-resident'),'32768');
+  assert.equal(flagValue(withContext(native,'gpu').args,'--kv-resident'),'0');
 });

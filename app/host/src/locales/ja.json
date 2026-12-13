@@ -1,4 +1,13 @@
 {
+  "contextToRam": "コンテキストを RAM にオフロード",
+  "engramToSsd": "Engram を SSD にオフロード",
+  "engramMapped": "システム管理",
+  "engramWhole": "すべて",
+  "modelCacheDefault": "モデルの既定値",
+  "contextGpuOnly": "GPU のみ",
+  "engramDirectRead": "SSD から読み込む",
+  "contextRamHint": "コンテキスト全体を RAM に保存し、最新のトークンを GPU に保持します。",
+  "modelStartupNoReply": "起動時の確認でモデルサーバーから応答がありませんでした。",
   "agentReasoningFormat": "推論形式",
   "agentProgress5": "回答の復旧を2回試みた後、PolyStrata は停止しました。完了した作業は保持されています。「続けて」と入力してください。",
   "agentProgress4": "同じ推論が繰り返されたため、PolyStrata は実行を停止しました。「続けて」と次の手順を入力してください。",

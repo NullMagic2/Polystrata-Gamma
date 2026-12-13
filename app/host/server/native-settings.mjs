@@ -16,7 +16,8 @@ export const NATIVE_FIELDS=[
  {id:'effort',label:'Effort by default',group:'Responses',type:'enum',choices:['off','low','high','xhigh'],hint:'How hard Qwen4-35B-A3B thinks when a request says nothing (the Reasoning menu of a chat does). Off answers straight away; Low, High and X-High think first, longer each step: slower, better on hard questions.'},
  {id:'q4_mtp',label:'Draft layer (MTP)',group:'Serving',type:'enum',choices:['auto','on','off'],hint:'Auto turns the draft layer on for graphics cards of 6 GB or more. On forces it, Off never loads it. The file is 0.4 GB.'},
  {id:'q4_loop',label:'Loop',group:'Serving',type:'enum',choices:['off','on','twice'],hint:'Passes are additional to normal execution. Thinking is controlled separately.'},
- {id:'engram_io',label:'Engram',group:'GPU & memory',type:'enum',choices:['auto','direct','mmap']},
+ {id:'context_io',label:'Offload context to RAM',group:'GPU & memory',type:'enum',choices:['auto','ram','gpu','ram25','ram50','ram75','ram32','max']},
+ {id:'engram_io',label:'Offload Engram to SSD',group:'GPU & memory',type:'enum',choices:['auto','direct','mmap']},
  {id:'flash_loop',label:'Loop',group:'Serving',type:'enum',choices:['off','on','twice'],hint:'Passes are additional to normal execution. Thinking is controlled separately.'},
  {id:'lora_adapter',label:'LoRA adapter',group:'Serving',type:'string',maxLength:1024,hint:'Path to a GGUF LoRA adapter file loaded at runtime, or leave blank for Off.'},
  {id:'lora_scale',label:'LoRA scale',group:'Serving',type:'number',min:0,max:2,decimal:true,hint:'Strength multiplier for the selected LoRA adapter (0 disables, 0.85 recommended).'},
@@ -88,7 +89,7 @@ export function setSpeedSwitch(env,id,on){
 /** What the settings answer carries: each switch that applies, with its words, its default, the entries it writes outside the default, and whether the feature is on. */
 export function speedSwitchRows(env,context){return SPEED_SWITCHES.filter(s=>speedSwitchApplies(s.id,context)).map(s=>({...s,on:speedSwitchIsOn(env,s.id)}));}
 /** Settings the app itself applies when it starts a model (they are not read from the engine's source, so the engine's text never says it supports them). */
-export const APP_OWNED_FIELDS=['engram_io','mtp','batchMtp','drafting','ling_mtp','ling_skip','lora_adapter','lora_scale','q4_mtp','q4_loop','flash_loop'];
+export const APP_OWNED_FIELDS=['context_io','engram_io','mtp','batchMtp','drafting','ling_mtp','ling_skip','lora_adapter','lora_scale','q4_mtp','q4_loop','flash_loop'];
 /** The families that have a Drafting choice and the model names the DFlash2 drafter was made for (strata_control/drafting.py SUPPORTED_FAMILIES, _SUPPORTED_NAME): Qwen3.8-Flash-Next, Gyro and Unsloth's quantizations of the same weights; not Swift, Coder or NVFP4. */
 export const DRAFTING_FAMILIES=GENERATED_DRAFTING_FAMILIES;
 const DFLASH2_MODEL=new RegExp(DFLASH2_MODEL_PATTERN,'i');
@@ -130,7 +131,7 @@ export function validateNativeSettings(values){
   if(field.type==='boolean'&&typeof value!=='boolean')throw new Error(`${field.label}: choose on or off.`);
   const maxLen=field.maxLength??256;
   if(field.type==='string'&&(typeof value!=='string'||value.length>maxLen||/[\r\n\0]/.test(value)))throw new Error(`${field.label}: enter at most ${maxLen} characters.`);
-  if(field.type==='enum'&&!(key==='drafting'&&(value==='dfly2'||value==='dspark'))&&!field.choices.includes(value))throw new Error(`${field.label}: choose a supported option.`);
+  if(field.type==='enum'&&!(key==='engram_io' && typeof value==='string' && /^ssd(0|[1-9][0-9]{0,5})$/.test(value))&&!(key==='drafting'&&(value==='dfly2'||value==='dspark'))&&!field.choices.includes(value))throw new Error(`${field.label}: choose a supported option.`);
   if(field.type==='array'&&(!Array.isArray(value)||value.length>24||value.some(v=>typeof v!=='string'||!v.trim()||v.length>80)||new Set(value).size!==value.length))throw new Error('Choose distinct model aliases, up to 80 characters each.');
   if(key==='layer_split'&&value!=='auto'){const points=value.split(',').map(Number);if(!points.length||points.some((n,i)=>!Number.isInteger(n)||n<1||n>=48||(i>0&&n<=points[i-1])))throw new Error('Layer split points must increase from 1 to 47, for example 16,32.');}
   result[key]=value;

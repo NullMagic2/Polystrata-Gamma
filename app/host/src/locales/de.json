@@ -1,4 +1,13 @@
 {
+  "contextToRam": "Kontext in den RAM auslagern",
+  "engramToSsd": "Engram auf die SSD auslagern",
+  "engramMapped": "Vom System verwaltet",
+  "engramWhole": "Alles",
+  "modelCacheDefault": "Modellvorgabe",
+  "contextGpuOnly": "Nur GPU",
+  "engramDirectRead": "Von SSD lesen",
+  "contextRamHint": "Der RAM enthält den gesamten Kontext. Die GPU hält die neuesten Tokens bereit.",
+  "modelStartupNoReply": "Der Modellserver hat bei der Startprüfung nicht geantwortet.",
   "agentReasoningFormat": "Reasoning-Format",
   "agentProgress5": "PolyStrata hat nach zwei Wiederherstellungsversuchen angehalten. Bereits erledigte Arbeit bleibt erhalten. Schreiben Sie „weiter“, um fortzufahren.",
   "agentProgress4": "Der Assistent hat seine Überlegungen wiederholt. PolyStrata hat den Lauf beendet. Schreiben Sie „weiter“ und nennen Sie den nächsten Schritt.",

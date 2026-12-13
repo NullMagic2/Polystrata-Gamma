@@ -39,7 +39,7 @@ test('Models carries the compatible drafting choice through planning and loading
   assert.match(row, /<Select ariaLabel=\{tr\("Drafting"\)\}/, 'the existing Select, no new component');
   assert.match(screen, /setDrafting\(installed\.drafting \?\? 'auto'\)/, 'a model shows what it was saved with');
   assert.match(screen, /const downloadValues = .*selectedDraft \? \{ drafting: selectedDraft/);
-  assert.match(screen, /const loadValues: Record<string, any> = \{\s+\.\.\.\(engramMode \? \{engram_io:engramMode\} : \{\}\),\s+\.\.\.\(selectedDraft \? \{ drafting: selectedDraft/);
+  assert.match(screen, /const loadValues: Record<string, any> = \{\s+\.\.\.offloadValues,\s+\.\.\.\(selectedDraft \? \{ drafting: selectedDraft/);
   assert.match(screen, /Choosing MTP downloads its drafter: about \{0\} GB, once\./);
   assert.match(screen, /Choosing DFlash2 downloads its drafter: about \{0\} GB, once\./);
   assert.match(screen, /resolveDrafter\(drafting, selectedSize\?\.sourceFamily \?\? selectedFamily\?\.family, native\?\.capabilities\?\.dflash2, splitCards\)/, 'the fit uses the drafter that is chosen, and the split word counts only with two or more cards');

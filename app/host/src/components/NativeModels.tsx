@@ -1,3 +1,4 @@
+import { contextSizes, offloadOptions } from '../lib/offload-options';
 import { driverManagesMemory } from '../lib/driver-reserve';
 import { ModelManager } from './ModelManager';
 import { useLocation } from '../lib/router';
@@ -78,8 +79,10 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const isGgufSelected = selectedFamily?.family === HY4_FAMILY && selectedSize?.format === 'gguf';        // AngelSlim's Hy4-Flash GGUF build (NVIDIA): its own Context-memory choice (INT8 or FP16)
     const installed = native?.installed?.models.find(m => m.model === selectedSize?.id), listPending = installedListPending(native);
     // The sizes this model offers for the conversation context; it opens at 128K (or its largest size when that is smaller).
-    const contextList = (isQ4Selected ? (q4?.contexts?.length ? q4.contexts : qwen4Contexts(selectedSize?.model)) : null) ?? native?.catalog?.contexts ?? [8192, 32768, 65536, 131072, 262144];        // Qwen4: its own menu, one maximum per source (qwen4_fit.contexts_for: UD GGUF up to 1M, .strata up to 512K)
-    useEffect(() => { const top = isQ4Selected && contextList.length ? Math.max(...contextList) : 0; if (top && context > top) setContext(top); }, [isQ4Selected, contextList, context]);        // a build with a smaller maximum takes the largest context it has
+    const listedContexts = (isQ4Selected ? (q4?.contexts?.length ? q4.contexts : qwen4Contexts(selectedSize?.model)) : null) ?? native?.catalog?.contexts ?? [8192, 32768, 65536, 131072, 262144];        // Qwen4: its own menu, one maximum per source (qwen4_fit.contexts_for: UD GGUF up to 1M, .strata up to 512K)
+    const contextList = contextSizes(listedContexts,installed?.modelLimit);
+    const maxContext = installed?.modelLimit ?? (isQ4Selected && contextList.length ? Math.max(...contextList) : undefined);
+    useEffect(() => { if (maxContext && context > maxContext) setContext(maxContext); }, [maxContext,context]);
     // The model that is running is shown as running, with Unload: not offered for loading again.
     const downloaded = native?.installed?.models ?? [], allSizes = catalog.flatMap(f => f.sizes);
     // A DeepSeek model of an earlier PolyStrata (Control: no longer run): one line with where its files are, nothing to load or delete here.
@@ -164,15 +167,26 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     // Control's plan says the all-cards split engine takes an Auto start on this computer (it runs the MTP draft layer); it needs two or more cards, so one card chosen in the roles is not it.
     const splitCards = native?.capabilities?.dflash2Split === true && cardsGpus.length !== 1;
     // The drafter this run loads (one per run): the fit and the plan use its graphics memory (DFlash2 0.89 GB, MTP 1.08 GB).
+    const [contextChoice,setContextChoice]=useState<{model:string,mode:string} | null>(null);
+    useEffect(() => { setContextChoice(null); }, [installed?.model, installed?.contextMode]);
+    const savedMode = installed?.contextMode && contextChoice?.model === installed.model
+        ? contextChoice.mode : installed?.contextMode;
+    const canOffload = !!installed?.contextWindow && context > installed.contextWindow;
     const [engramChoice,setEngramChoice]=useState<{model:string,mode:string} | null>(null);
     useEffect(() => { setEngramChoice(null); }, [installed?.model, installed?.engramMode]);
     const engramMode=installed?.engramMode && engramChoice && engramChoice.model===installed.model ? engramChoice.mode : installed?.engramMode;
+    const contextOptions = offloadOptions('context_io',undefined,installed,context);
+    const contextMode = contextOptions.some(o=>o.value===savedMode) ? savedMode : 'auto';
+    const offloadValues = {
+        ...(canOffload ? {context_io:contextMode} : {}),
+        ...(engramMode ? {engram_io:engramMode} : {}),
+    };
     const nowDrafter = q4Dflash || selectedSize?.polyDflash2 ? (drafting === 'auto' ? 'mtp' : drafting as 'mtp'|'dflash2'|'off') : draftingChoices ? resolveDrafter(drafting, selectedSize?.sourceFamily ?? selectedFamily?.family, native?.capabilities?.dflash2, splitCards) : 'mtp';
     // DFlash2 with the converted pack (the selector as Q4_0 rows) takes 175 MiB less graphics memory: the fit says the true number (Control's `selq4`, strata_control/drafting.py vram_gb).
     const fitDrafter = !q4Dflash && nowDrafter === 'dflash2' && native?.capabilities?.dflash2Selq4 === true ? 'dflash2_selq4' : nowDrafter;
     const selectedDraft = draftingChoices ? visibleDrafting(drafting, draftingChoices) : undefined;
     const values = useMemo(() => ({ family: selectedSize?.sourceFamily, model: selectedSize?.model, context, vision: selectedSize?.images ? vision : 'no', kv, low_ram: lowRam, resourceProfile, ...(cardsGpus.length > 1 ? { gpus: cardsGpus.join(',') } : cardsGpus.length === 1 ? { gpu: cardsGpus[0] } : {}), ...(roleCards.length > 1 && roles && (customRoles || savedDiffers) ? { gpuRoles: effectiveRoles } : {}), loadAfter: true, multiple: expert && multiple, ...(q4Own ? { kv: q4Kv } : {}) }), [selectedSize?.sourceFamily, selectedSize?.model, context, vision, kv, q4Own, q4Kv, lowRam, resourceProfile, cardsGpus.join(','), roles, customRoles, savedDiffers, expert, multiple]);
-    const downloadValues = { ...values, ...(engramMode ? {engram_io:engramMode} : {}), ...(installed?.hubManaged ? {hubModel:installed.model} : {}), ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(q4LoopReady ? {q4_loop:q4Loop} : {}), ...loraValues, ...(selectedDraft ? { drafting: selectedDraft } : {}), ...((isLingSelected || (isQ4Selected && !q4Dflash && qwen4MtpReady(selectedSize?.model, undefined, selectedSize?.qwen4?.backend))) && lingMtp !== 'auto' ? { mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== 'off' ? { loop: 'on' } : {}), ...(isLingSelected && lingSkip === 'medium' ? { ling_skip: lingSkip } : {}), vision: selectedSize?.images && vision !== 'no' ? 'yes' : 'no', loadVision: selectedSize?.images ? vision : 'no', ...(noReader ? { visionUnavailable: true } : {}), ...(contextPicked ? { contextChosen: true } : {}) };
+    const downloadValues = { ...values, ...offloadValues, ...(installed?.hubManaged ? {hubModel:installed.model} : {}), ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(q4LoopReady ? {q4_loop:q4Loop} : {}), ...loraValues, ...(selectedDraft ? { drafting: selectedDraft } : {}), ...((isLingSelected || (isQ4Selected && !q4Dflash && qwen4MtpReady(selectedSize?.model, undefined, selectedSize?.qwen4?.backend))) && lingMtp !== 'auto' ? { mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== 'off' ? { loop: 'on' } : {}), ...(isLingSelected && lingSkip === 'medium' ? { ling_skip: lingSkip } : {}), vision: selectedSize?.images && vision !== 'no' ? 'yes' : 'no', loadVision: selectedSize?.images ? vision : 'no', ...(noReader ? { visionUnavailable: true } : {}), ...(contextPicked ? { contextChosen: true } : {}) };
     useEffect(() => { if (!native?.catalog || family)
         return; const current = native.instances.find(i => i.id === native.defaultId); const rec = native.catalog.recommendation ?? { family: null, model: null }; const loadedFamily = families.find(f => f.sizes.some(s => s.id === current?.model)); const have = new Set((native.installed?.models ?? []).filter(m => m.ready).map(m => m.model)); const installedFamily = families.find(f => f.sizes.some(s => have.has(s.id))); const diskFamily = families.find(f => f.sizes.some(s => s.files_on_disk)); const f = loadedFamily ?? installedFamily ?? diskFamily ?? families.find(f => f.family === rec.family || f.sizes.some(s => s.sourceFamily === rec.family)) ?? families[0]; if (f) {
         setFamily(f.family);
@@ -259,7 +273,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     async function load() { if (!selectedSize || !installed?.ready)
         return; setPlan(null); setDrafterGb(null); await perform(async () => { if (installed?.ready && !needsDraftFile && context === installed.context && (!selectedSize?.images || vision === 'no' || picturesByLoad || installed.images && installed.images !== 'off') && (!installed.kv || kv === installed.kv || kv === tunedNow?.fields.kv) && (lowRam === (installed.lowRamMode ?? 'auto') || lowRam === tunedNow?.fields.lowRam) && !((isLingSelected || isQ4Selected) && lingMtp === 'on' && installed.draftLayer === false) && !(q4Own && !q4BundledLoop && q4Loop !== 'off' && installed.q4Loop === 'off')) {
         const loadValues: Record<string, any> = {
-            ...(engramMode ? {engram_io:engramMode} : {}),
+            ...offloadValues,
             ...(selectedDraft ? { drafting: selectedDraft, ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(isQ4Selected && q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? {q4_loop:q4Loop} : {}) } : isLingSelected && (lingMtp !== (installed?.lingMtp ?? 'auto') || lingSkip !== (installed?.lingSkip ?? 'off')) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { ling_mtp: lingMtp } : {}), ...(lingSkip !== (installed?.lingSkip ?? 'off') ? { ling_skip: lingSkip } : {}) } : isQ4Selected && (lingMtp !== (installed?.lingMtp ?? 'auto') || (q4Own && q4Loop !== (installed?.q4Loop ?? 'off'))) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { q4_mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? { q4_loop: q4Loop } : {}) } : {}),
             ...loraValues,
         };
@@ -357,13 +371,29 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
       {tr(fitState === 'ssd' && !isQ4Selected && !isLingSelected ? <p className="small muted native-spill-note"><Icon name="disk" size={16}/>{tr("may run slower")}</p> : null)}
       {tr(isGgufSelected && selectedSize?.hy4?.fit?.level === 'tight' ? <p className="small muted native-spill-note"><Icon name="warning" size={16}/>{tr("This build wants about {0} GB of RAM and this PC has {1} GB: the experts that do not fit are read from the SSD, which is much slower.", [selectedSize.hy4.ram_need_gb, Math.round(pcRam ?? 0)])}{tr(selectedSize.hy4.fit.suggest ? <> {tr("The less-RAM build needs about {0} GB.", [selectedFamily?.sizes.find(s => s.model === selectedSize.hy4!.fit!.suggest)?.ram_needed_gb])}</> : null)}</p> : null)}
             <div className="studio-fields">
-       <div className="native-choice__col"><span className="native-choice__label">{tr("Context")}</span><Select ariaLabel={tr("Conversation context")} value={String(context)} options={contextChoices(contextList, context).map(n => ({ value: String(n), label: n >= 1048576 && n % 1048576 === 0 ? `${n / 1048576}M` : n % 1024 === 0 ? `${n / 1024}K` : `${n.toLocaleString()} tokens` }))} onChange={n => { setContextPicked(true); setContext(Number(n)); }}/></div>
+       <div className="native-choice__col"><span className="native-choice__label">{tr("Context")}</span><Select ariaLabel={tr("Conversation context")} value={String(context)} options={contextChoices(contextList, Math.min(context,maxContext ?? context)).map(n => ({ value: String(n), label: n >= 1048576 && n % 1048576 === 0 ? `${n / 1048576}M` : n % 1024 === 0 ? `${n / 1024}K` : `${n.toLocaleString()} tokens` }))} onChange={n => { setContextPicked(true); setContext(Number(n)); }}/></div>
        {tr(!draftingChoices && draftLayerShown ? <div className="native-choice__col"><span className="native-choice__label">{tr("Drafting")}</span><Select ariaLabel={tr("Drafting")} value={draftLayerValue} disabled={!!active || draftLayerLocked} options={['auto', 'on', 'off'].map(v => ({ value: v, label: tr(draftLayerWords[v]) }))} onChange={v => setLingMtp(String(v))}/></div> : null)}
-       {engramMode && installed ? <div className="native-choice__col"><span className="native-choice__label">Engram</span><Select ariaLabel="Engram" value={engramMode} options={[{value:'auto',label:tr("Auto (recommended)")},{value:'direct',label:'SSD'},{value:'mmap',label:'mmap'}].filter(o=>installed.engramChoices?.includes(o.value))} disabled={!!active} onChange={v=>setEngramChoice({model:installed.model,mode:String(v)})}/></div> : null}
        {tr(draftingChoices ? <div className="native-choice__col"><span className="native-choice__label">{tr("Drafting")}</span><Select ariaLabel={tr("Drafting")} value={selectedDraft ?? 'auto'} disabled={!!active} options={draftingChoices.map(v => ({ value: v, label: loadedSelected?.drafterMissing?.kind === v && (v === 'mtp' || v === 'dflash2') ? tr("{0} (download {1} GB)", [tr(draftingWords[v]), String(loadedSelected.drafterMissing.gb ?? '')]) : tr(draftingWords[v]) }))} onChange={v => setDrafting(String(v))}/></div> : null)}
       {flashLoopReady ? <LoopPicker value={flashLoop} onChange={setFlashLoop} disabled={!!active}/> : null}
       {tr(q4 ? <Qwen4Plan selectedModel={selectedSize?.model} q4={q4} loop={q4Loop} onLoop={setQ4Loop} loopOffered={q4Own} bundledLoop={q4BundledLoop} disabled={!!active}/> : null)}
             </div>
+            {installed && (canOffload || engramMode) && (
+                <div className="studio-fields studio-offload">
+                    {canOffload && <div className="native-choice__col">
+                        <span className="native-choice__label">{tr("Offload context to RAM")}</span>
+                        <Select ariaLabel={tr("Offload context to RAM")} value={contextMode ?? 'auto'} disabled={!!active}
+                            options={contextOptions} onChange={v=>setContextChoice({model:installed.model,mode:String(v)})}/>
+                        {contextMode && !['gpu','auto'].includes(contextMode) &&
+                            <small>{tr("RAM holds the full context. The GPU keeps the most recent tokens.")}</small>}
+                    </div>}
+                    {engramMode && <div className="native-choice__col">
+                        <span className="native-choice__label">{tr("Offload Engram to SSD")}</span>
+                        <Select ariaLabel={tr("Offload Engram to SSD")} value={engramMode} disabled={!!active}
+                            options={offloadOptions('engram_io',installed.engramChoices,installed)}
+                            onChange={v=>setEngramChoice({model:installed.model,mode:String(v)})}/>
+                    </div>}
+                </div>
+            )}
        {tr(!driverReserve && (!isHy4Selected || isLingSelected || isQ4Selected) ? <div className="native-choice__col studio-resource"><span className="native-choice__label"><Icon name="gauge" size={17}/>{tr("Computer use")}</span><div className="native-resource-choice"><button aria-pressed={resourceProfile === 'work'} data-selected={resourceProfile === 'work'} onClick={() => setResourceProfile('work')}><Icon name="computer" size={20}/><span><strong>{tr("Leave room for my work")}</strong><small>{tr(isQ4Selected ? qwen4RamReserveHint("work") : "Keeps 5-8 GB of memory free for other programs.")}</small></span>{tr(resourceProfile === 'work' ? <Icon name="check" size={15}/> : null)}</button><button aria-pressed={resourceProfile === 'performance'} data-selected={resourceProfile === 'performance'} onClick={() => setResourceProfile('performance')}><Icon name="bolt" size={20}/><span><strong>{tr("Full performance")}</strong><small>{tr(isQ4Selected ? qwen4RamReserveHint("performance") : "Give PolyStrata priority")}</small></span>{tr(resourceProfile === 'performance' ? <Icon name="check" size={15}/> : null)}</button></div></div> : null)}
             <StudioSection icon="layers" label={tr('LoRA adapter')}
                 value={loraAdapter === 'off' ? tr('Off') : loraAdapter.split(/[\\/]/).pop()}>

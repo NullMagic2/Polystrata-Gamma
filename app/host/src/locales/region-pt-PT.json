@@ -1,4 +1,13 @@
 {
+  "contextToRam": "Transferir contexto para a RAM",
+  "engramToSsd": "Transferir Engram para o SSD",
+  "engramMapped": "Gerido pelo sistema",
+  "engramWhole": "Tudo",
+  "modelCacheDefault": "Predefinição do modelo",
+  "contextGpuOnly": "Apenas GPU",
+  "engramDirectRead": "Ler do SSD",
+  "contextRamHint": "A RAM guarda todo o contexto. A GPU mantém os tokens mais recentes.",
+  "modelStartupNoReply": "O servidor do modelo não respondeu durante a verificação de arranque.",
   "agentProgress1": "O assistente parou sem uma resposta final. Os resultados das ferramentas estão no registo de trabalho. Diga “continuar” para retomar.",
   "s7331": "Os resultados vêm do DuckDuckGo, ou do Bing quando o DuckDuckGo está ocupado. Não precisa de conta nem de chave.",
   "s7321": "A pesquisa na web está limitada agora, então parei de pesquisar e segui com o que tenho. Tente de novo em um minuto ou adicione uma chave de pesquisa em Definições → Ferramentas → Pesquisa na web.",

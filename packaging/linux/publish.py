@@ -20,19 +20,22 @@ for asset in assets[:-1]:
         raise ValueError(f"Local package checksum mismatch: {asset.name}")
 with sums.open("rb") as stream:
     expected[sums.name] = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
-if assets[0].name != "polystrata-gamma_0.2.28+poly.14-31_amd64.deb":
-    raise ValueError("Expected the revision 31 package")
+if assets[0].name != "polystrata-gamma_0.2.28+poly.14-35_amd64.deb":
+    raise ValueError("Expected the revision 35 package")
 os.environ["GH_REPO"] = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("debian", "Debian 13"), ("mint", "Linux Mint 22.3"), ("ubuntu", "Ubuntu 24.04 and 26.04 LTS")):
-    tag = f"v0.2.28-poly.14-31-{distro}"
-    release_title = f"Polystrata-γ · Revision 31 for {title}"
+    tag = f"v0.2.28-poly.14-35-{distro}"
+    release_title = f"Polystrata-γ · Revision 35 for {title}"
     notes = f"""Run local language models and chat on **{title} (amd64)** with Polystrata-γ. This release includes the Studio desktop interface and the PolyStrata poly.14 engine.
 
-## What’s new in revision 31
+## What’s new in revision 35
 
-- On AMD desktops, **Leave room for my work** now reaches the PolyStrata engine. Its expert cache and prompt buffers respect the requested graphics memory reserve. The conversation cache also checks available system RAM. Custom limits take priority, and Slate-XTX 7900 keeps managing reservations when it drives the primary GPU.
-- Choose **DFlash2** for supported models with a matching drafter, including ThinkingCap and Qwen4 GSQ-RCO. Gamma prepares the drafter separately when needed. Embedded MTP remains available.
-- Use **Models → Engram** or **Expert settings** to select direct SSD reads on engines with a compatible n-gram table. Available modes depend on the engine and model format. MoE expert placement remains automatic.
+- Choose **Offload context to RAM** in Models or Expert settings to keep a smaller portion of the conversation on the GPU. Your selected conversation length stays intact, up to the model’s maximum.
+- **Offload Engram to SSD** lets you choose the amount in 1 GiB steps or stream the entire table on compatible Qwen4 and Qwen3.8 Flash Next builds. The selector shows how much stays in RAM.
+- When Slate drives the primary GPU, the Poly engine allows a 4 GiB margin when sizing its GPU expert cache for the first prompt and other GPU work. System RAM remains driver-managed.
+- If the model server fails to answer the startup check, the desktop explains the problem in your language and keeps the diagnostic code under Details.
+
+This build passed automated tests and checks against local GGUF files. Live GPU generation has yet to be verified on revision 35.
 
 ## Install or upgrade
 

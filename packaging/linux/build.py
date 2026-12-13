@@ -14,7 +14,7 @@ from sampling.platform_policy import apply as integrate_platform
 from sampling.integrate import integrate
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14-31"
+VERSION = "0.2.28+poly.14-35"
 FILE_VERSION = VERSION.replace("~", ".")
 POLY_COMMIT = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d"
 DESKTOP_SHA = "bcac6276f3f131f69cf163eb8ee229d5258c9926f98b6fdca1d380a474dbacf3"
@@ -96,7 +96,7 @@ def build(seed, output, ui_dist):
         shutil.rmtree(host / "dist")
         shutil.copytree(ui_dist, host / "dist")
         shutil.copy2(repo / "packaging/ubuntu/polystrata_bridge.py", app / LIB / "integrations/polystrata_bridge.py")
-        for name in ("qwen4-work-policy.mjs", "poly-resources.mjs", "native-settings.mjs", "lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "hugging-face.mjs", "hub-transfer.mjs", "hub-pins.json", "index.mjs", "inference.mjs", "agent/llm-shape.mjs", "engine-step.mjs", "updates.mjs", "app-ui.mjs", "window-bridge.mjs", "polystrata-bridge.mjs", "model-resources.mjs", "qwen4-dflash2.mjs", "qwen4-loop-package.mjs", "flash-next-loop.mjs"):
+        for name in ("qwen4-work-policy.mjs", "poly-resources.mjs", "gguf.mjs", "native-settings.mjs", "lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "hugging-face.mjs", "hub-transfer.mjs", "hub-pins.json", "index.mjs", "inference.mjs", "agent/llm-shape.mjs", "engine-step.mjs", "updates.mjs", "app-ui.mjs", "window-bridge.mjs", "polystrata-bridge.mjs", "model-resources.mjs", "qwen4-dflash2.mjs", "qwen4-loop-package.mjs", "flash-next-loop.mjs"):
             shutil.copy2(repo / "app/host/server" / name, host / "server" / name)
         (host / "server/app-updater.mjs").unlink(missing_ok=True)
         for runtime in ("control", "terminal"):
@@ -122,7 +122,21 @@ def build(seed, output, ui_dist):
         if digest(poly) != "3fc6566a98ea83f6a90f369ce4fcdb110518a5db96ca5ca3f3e86e11e7cefdfb":
             raise ValueError("Rebuilt engine checksum failed: strata-poly")
         poly.chmod(0o755)
-        info["strata-poly_sha256"] = digest(poly)
+        # Apply the placement changes to the verified base engines.
+        for target, expected in [
+            (poly, "8d7accf5a59e284bd7c26fb34c9deca5cd72a950e89ad5e9251a8c308b42b701"),
+            (info_path.parent / "strata-flash-next", "43dc95b5ecba41475c4eab34a42337c9634d000b7c312c13887120f404cefbde"),
+            (info_path.parent / "strata", "244a90ab59f613c73dbdf56ba632226df542303ab8dbad45694a9aad77463505"),
+        ]:
+            new = target.with_suffix(".new")
+            subprocess.run(["zstd", "-qd", f"--patch-from={target}", HERE / (target.name + "-offload.zst"),
+                            "-o", new], check=True)
+            if digest(new) != expected:
+                raise ValueError(f"Offload engine checksum failed: {target.name}")
+            new.chmod(0o755)
+            new.replace(target)
+            info[target.name + "_sha256"] = expected
+        info["engram_ssd_bytes"] = True
         info["strata-poly_source_commit"] = POLY_COMMIT
         save_json(info_path, info)
         poly_home = terminal / "engine-poly"

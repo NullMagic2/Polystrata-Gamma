@@ -1,4 +1,13 @@
 {
+  "contextToRam": "Transferir contexto para a RAM",
+  "engramToSsd": "Transferir Engram para o SSD",
+  "engramMapped": "Gerenciado pelo sistema",
+  "engramWhole": "Tudo",
+  "modelCacheDefault": "Padrão do modelo",
+  "contextGpuOnly": "Somente GPU",
+  "engramDirectRead": "Ler do SSD",
+  "contextRamHint": "A RAM guarda todo o contexto. A GPU mantém os tokens mais recentes.",
+  "modelStartupNoReply": "O servidor do modelo não respondeu durante a verificação de inicialização.",
   "agentReasoningFormat": "Formato de raciocínio",
   "agentProgress5": "O PolyStrata parou após duas tentativas de recuperar a resposta. O trabalho concluído foi preservado. Diga “continuar” para retomar.",
   "agentProgress4": "O assistente repetiu o mesmo raciocínio. O PolyStrata parou a execução. Diga “continuar” e indique o próximo passo.",

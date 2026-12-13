@@ -1,4 +1,13 @@
 {
+  "contextToRam": "将上下文卸载到内存",
+  "engramToSsd": "将 Engram 卸载到 SSD",
+  "engramMapped": "由系统管理",
+  "engramWhole": "全部",
+  "modelCacheDefault": "模型默认设置",
+  "contextGpuOnly": "仅使用 GPU",
+  "engramDirectRead": "从 SSD 读取",
+  "contextRamHint": "RAM 保存完整上下文，GPU 保留最近的词元。",
+  "modelStartupNoReply": "模型服务器在启动检查期间没有响应。",
   "agentReasoningFormat": "推理格式",
   "agentProgress5": "PolyStrata 尝试恢复回复两次后停止。已完成的工作会保留。输入“继续”即可继续。",
   "agentProgress4": "助手反复进行相同的推理，PolyStrata 已停止本次运行。请输入“继续”并说明下一步。",

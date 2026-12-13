@@ -34,14 +34,21 @@ def main_uses_slate(cfg, env, sysfs=Path("/sys")):
 
 def launch_args(exe, args):
     result = list(args)
+    # Slate protects the desktop, but cannot size Poly's expert cache for its
+    # first prefill. Leave room for that work without pinning any memory.
+    engine = Path(exe).name
+    def margin(flag):
+        return "4096" if engine == "strata-poly" and flag == "--vram-reserve-mib" else "0"
+
     for i, arg in enumerate(result):
         if arg in FLAGS and i + 1 < len(result):
-            result[i + 1] = "0"
+            result[i + 1] = margin(arg)
         elif arg.partition("=")[0] in FLAGS and "=" in arg:
-            result[i] = arg.partition("=")[0] + "=0"
+            name = arg.partition("=")[0]
+            result[i] = name + "=" + margin(name)
     # These engines select a discretionary default when the option is omitted.
     flag = {"strata-poly": "--vram-reserve-mib", "strata-q4-lite": "--vram-reserve",
-            "strata": "--vram-reserve-mib", "strata-flash-next": "--vram-reserve-mib"}.get(Path(exe).name)
+            "strata": "--vram-reserve-mib", "strata-flash-next": "--vram-reserve-mib"}.get(engine)
     if flag and not any(a.partition("=")[0] == flag for a in result):
-        result.extend([flag, "0"])
+        result.extend([flag, margin(flag)])
     return result

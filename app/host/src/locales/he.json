@@ -1,4 +1,13 @@
 {
+  "contextToRam": "העברת ההקשר ל־RAM",
+  "engramToSsd": "העברת Engram ל־SSD",
+  "engramMapped": "בניהול המערכת",
+  "engramWhole": "הכול",
+  "modelCacheDefault": "ברירת המחדל של המודל",
+  "contextGpuOnly": "GPU בלבד",
+  "engramDirectRead": "קריאה מה־SSD",
+  "contextRamHint": "ההקשר המלא נשמר ב־RAM. הטוקנים האחרונים נשמרים ב־GPU.",
+  "modelStartupNoReply": "שרת המודל לא השיב במהלך בדיקת ההפעלה.",
   "agentReasoningFormat": "תבנית חשיבה",
   "agentProgress5": "PolyStrata עצרה אחרי שני ניסיונות לשחזר את התשובה. העבודה שכבר הושלמה נשמרת. יש לכתוב ״המשך״ כדי להמשיך.",
   "agentProgress4": "העוזר חזר על אותו נימוק, ולכן PolyStrata עצרה את הריצה. יש לכתוב ״המשך״ ולציין את הצעד הבא.",
