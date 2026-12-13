@@ -16,6 +16,7 @@ export const NATIVE_FIELDS=[
  {id:'effort',label:'Effort by default',group:'Responses',type:'enum',choices:['off','low','high','xhigh'],hint:'How hard Qwen4-35B-A3B thinks when a request says nothing (the Reasoning menu of a chat does). Off answers straight away; Low, High and X-High think first, longer each step: slower, better on hard questions.'},
  {id:'q4_mtp',label:'Draft layer (MTP)',group:'Serving',type:'enum',choices:['auto','on','off'],hint:'Auto turns the draft layer on for graphics cards of 6 GB or more. On forces it, Off never loads it. The file is 0.4 GB.'},
  {id:'q4_loop',label:'Loop',group:'Serving',type:'enum',choices:['off','on','twice'],hint:'Passes are additional to normal execution. Thinking is controlled separately.'},
+ {id:'engram_io',label:'Engram',group:'GPU & memory',type:'enum',choices:['auto','direct','mmap']},
  {id:'flash_loop',label:'Loop',group:'Serving',type:'enum',choices:['off','on','twice'],hint:'Passes are additional to normal execution. Thinking is controlled separately.'},
  {id:'lora_adapter',label:'LoRA adapter',group:'Serving',type:'string',maxLength:1024,hint:'Path to a GGUF LoRA adapter file loaded at runtime, or leave blank for Off.'},
  {id:'lora_scale',label:'LoRA scale',group:'Serving',type:'number',min:0,max:2,decimal:true,hint:'Strength multiplier for the selected LoRA adapter (0 disables, 0.85 recommended).'},
@@ -87,7 +88,7 @@ export function setSpeedSwitch(env,id,on){
 /** What the settings answer carries: each switch that applies, with its words, its default, the entries it writes outside the default, and whether the feature is on. */
 export function speedSwitchRows(env,context){return SPEED_SWITCHES.filter(s=>speedSwitchApplies(s.id,context)).map(s=>({...s,on:speedSwitchIsOn(env,s.id)}));}
 /** Settings the app itself applies when it starts a model (they are not read from the engine's source, so the engine's text never says it supports them). */
-export const APP_OWNED_FIELDS=['mtp','batchMtp','drafting','ling_mtp','ling_skip','lora_adapter','lora_scale','q4_mtp','q4_loop','flash_loop'];
+export const APP_OWNED_FIELDS=['engram_io','mtp','batchMtp','drafting','ling_mtp','ling_skip','lora_adapter','lora_scale','q4_mtp','q4_loop','flash_loop'];
 /** The families that have a Drafting choice and the model names the DFlash2 drafter was made for (strata_control/drafting.py SUPPORTED_FAMILIES, _SUPPORTED_NAME): Qwen3.8-Flash-Next, Gyro and Unsloth's quantizations of the same weights; not Swift, Coder or NVFP4. */
 export const DRAFTING_FAMILIES=GENERATED_DRAFTING_FAMILIES;
 const DFLASH2_MODEL=new RegExp(DFLASH2_MODEL_PATTERN,'i');

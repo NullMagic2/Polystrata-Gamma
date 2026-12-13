@@ -1991,10 +1991,26 @@ size_t Engine::projected_step_kv_bytes(const int* seqs, int n, const int32_t* gu
     return total_more;
 }
 
+// A positive HIP desktop reserve belongs to other applications. Only the
+// automatic engine margin may be lent to the expert cache or prompt buffers.
+static constexpr bool desktop_reserve(int requested) {
+#if defined(STRATA_USE_HIP) && defined(__linux__)
+    return requested > 0;
+#else
+    (void) requested;
+    return false;
+#endif
+}
+
+static constexpr size_t transient_margin(int requested, int reserve_mib) {
+    const size_t bytes = size_t(std::max(reserve_mib, 0)) << 20;
+    return desktop_reserve(requested) ? bytes : bytes / 4;
+}
+
 VramBudgetConfig Engine::vram_budget_config() const {
     VramBudgetConfig cfg{};
     // Preserve poly.8's hysteresis deadband so normal post-load CUDA graph/cuBLAS allocations (~180-200 MiB)
-    // and transient prompt buffers (take_prompt() leaves reserve_mib_/4) never trigger false panic shrink:
+    // and transient prompt buffers (take_prompt() keeps its margin) never trigger false panic shrink:
     //   - grow_reserve_bytes (`keep`): target headroom before growing the cache back.
     //     Explicit --vram-reserve-mib or tight host RAM honors the full reserve; otherwise half (min 128 MiB).
     //   - reserve_bytes (shrink floor): `keep / 2` (min 64 MiB), so only genuine external VRAM pressure shrinks
@@ -2014,6 +2030,9 @@ VramBudgetConfig Engine::vram_budget_config() const {
         constexpr int kPoolRuntimeCapMib = 512;
 #endif
         shrink_mib = std::min(shrink_mib, kPoolRuntimeCapMib);
+    }
+    if (desktop_reserve(opt_.vram_reserve_mib)) {
+        shrink_mib = std::max(shrink_mib, reserve_mib_);
     }
     cfg.reserve_bytes = (uint64_t) std::max(shrink_mib, 0) << 20;
     cfg.grow_reserve_bytes = (uint64_t) std::max(keep_mib, 0) << 20;
@@ -6302,7 +6321,7 @@ bool Engine::mind_card_vram(bool allow_grow) {
     // As shrink_cache(): a frozen answer's cache is the one its first token saw.
     if (freeze_experts_) return false;
     // Fast path for mid-generation checks (Engine::run / Engine::step): skip while transient prompt
-    // buffers are mapped (take_prompt() manages its own quarter-reserve margin and lend_prompt() gives
+    // buffers are mapped (take_prompt() manages its own margin and lend_prompt() gives
     // them back after prefill), and rate-limit before touching OnCard, kv_step_bytes, or cudaMemGetInfo.
     if (!allow_grow) {
         if (prompt_lends_ && !all_cached() && (!prompt_lent_ || (work_map_.base && !work_lent_))) return false;
@@ -6321,7 +6340,7 @@ bool Engine::mind_card_vram(bool allow_grow) {
         ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
         if (vram_physical_) free_b = sizing_free_bytes(free_b);   // --vram-physical: the card's own free VRAM (NVML)
         const int64_t free = (int64_t) (free_b >> 20);   // this card's
-        bool pressure = free < reserve_mib_ / 4;
+        bool pressure = free < (desktop_reserve(opt_.vram_reserve_mib) ? reserve_mib_ : reserve_mib_ / 4);
 #ifdef _WIN32
         if (!pressure && luid_valid_ && !vram_physical_) {   // --vram-physical: the budget is not the card's limit
             uint64_t budget = 0, usage = 0;
@@ -6580,9 +6599,9 @@ void Engine::take_prompt(int need_rows) {
 #endif
     if (vram_physical_) free_b = sizing_free_bytes(free_b);   // --vram-physical: the card's own free VRAM (NVML)
     if (pool_on_) free_b = vpool_bytes();
-    const size_t quarter = pool_on_ ? 0 : (size_t(std::max(reserve_mib_, 0)) << 20) / 4;
-    if (exp_ && free_b < want + quarter) {
-        const size_t need = want + quarter - free_b;
+    const size_t desktop_margin = pool_on_ ? 0 : transient_margin(opt_.vram_reserve_mib, reserve_mib_);
+    if (exp_ && free_b < want + desktop_margin) {
+        const size_t need = want + desktop_margin - free_b;
         const size_t had = arena_.mapped;
         shrink_cache(need);
         held_is_budget();
@@ -6671,10 +6690,10 @@ void Engine::widen_stage(bool two_layers) {
     ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
     if (vram_physical_) free_b = sizing_free_bytes(free_b);   // --vram-physical: the card's own free VRAM (NVML)
     if (pool_on_) free_b = vpool_bytes();   // what the card has is the pool's
-    const size_t quarter = pool_on_ ? 0 : (size_t(std::max(reserve_mib_, 0)) << 20) / 4;
-    if (exp_ && free_b < want + quarter) {
+    const size_t desktop_margin = pool_on_ ? 0 : transient_margin(opt_.vram_reserve_mib, reserve_mib_);
+    if (exp_ && free_b < want + desktop_margin) {
         const size_t had = arena_.mapped;
-        shrink_cache(want + quarter - free_b);
+        shrink_cache(want + desktop_margin - free_b);
         held_is_budget();
         stage_cut_ += had - arena_.mapped;
     }
@@ -20821,8 +20840,8 @@ bool Engine::read_groups(const Mark* marks, int n_marks, const std::function<boo
     ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
     if (vram_physical_) free_b = sizing_free_bytes(free_b);   // --vram-physical: the card's own free VRAM (NVML)
     if (pool_on_) free_b = vpool_bytes();
-    const size_t quarter = pool_on_ ? 0 : (size_t(std::max(reserve_mib_, 0)) << 20) / 4;
-    const size_t room = (free_b > quarter ? free_b - quarter : 0) +
+    const size_t desktop_margin = pool_on_ ? 0 : transient_margin(opt_.vram_reserve_mib, reserve_mib_);
+    const size_t room = (free_b > desktop_margin ? free_b - desktop_margin : 0) +
                         (exp_ && arena_.mapped > kArenaPiece ? arena_.mapped - kArenaPiece : 0);
     int g = (int) std::min<size_t>((size_t) n_calls, room / (per * sizeof(float)));
     float* base = nullptr;
@@ -20917,10 +20936,10 @@ float* Engine::carry_take(size_t bytes, size_t most) {
     ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
     if (vram_physical_) free_b = sizing_free_bytes(free_b);   // --vram-physical: the card's own free VRAM (NVML)
     if (pool_on_) free_b = vpool_bytes();
-    const size_t quarter = pool_on_ ? 0 : (size_t(std::max(reserve_mib_, 0)) << 20) / 4;
-    if (exp_ && free_b < want + quarter) {
+    const size_t desktop_margin = pool_on_ ? 0 : transient_margin(opt_.vram_reserve_mib, reserve_mib_);
+    if (exp_ && free_b < want + desktop_margin) {
         const size_t had = arena_.mapped;
-        shrink_cache(want + quarter - free_b);
+        shrink_cache(want + desktop_margin - free_b);
         held_is_budget();
         carry_cut_ += had - arena_.mapped;
     }
@@ -20952,10 +20971,10 @@ bool Engine::lend_map(Mapped& m, size_t bytes, size_t most, const char* what) {
     size_t free_b = 0, total_b = 0;
     ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
     if (pool_on_) free_b = vpool_bytes();
-    const size_t quarter = pool_on_ ? 0 : (size_t(std::max(reserve_mib_, 0)) << 20) / 4;
-    if (exp_ && free_b < want + quarter) {
+    const size_t desktop_margin = pool_on_ ? 0 : transient_margin(opt_.vram_reserve_mib, reserve_mib_);
+    if (exp_ && free_b < want + desktop_margin) {
         const size_t had = arena_.mapped;
-        shrink_cache(want + quarter - free_b);
+        shrink_cache(want + desktop_margin - free_b);
         held_is_budget();
         lend_cut_ += had - arena_.mapped;
     }

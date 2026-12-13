@@ -14,7 +14,7 @@ from sampling.platform_policy import apply as integrate_platform
 from sampling.integrate import integrate
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14-30"
+VERSION = "0.2.28+poly.14-31"
 FILE_VERSION = VERSION.replace("~", ".")
 POLY_COMMIT = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d"
 DESKTOP_SHA = "bcac6276f3f131f69cf163eb8ee229d5258c9926f98b6fdca1d380a474dbacf3"
@@ -96,7 +96,7 @@ def build(seed, output, ui_dist):
         shutil.rmtree(host / "dist")
         shutil.copytree(ui_dist, host / "dist")
         shutil.copy2(repo / "packaging/ubuntu/polystrata_bridge.py", app / LIB / "integrations/polystrata_bridge.py")
-        for name in ("lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "hugging-face.mjs", "hub-transfer.mjs", "hub-pins.json", "index.mjs", "inference.mjs", "agent/llm-shape.mjs", "engine-step.mjs", "updates.mjs", "app-ui.mjs", "window-bridge.mjs", "polystrata-bridge.mjs", "model-resources.mjs", "qwen4-dflash2.mjs", "qwen4-loop-package.mjs", "flash-next-loop.mjs"):
+        for name in ("qwen4-work-policy.mjs", "poly-resources.mjs", "native-settings.mjs", "lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "hugging-face.mjs", "hub-transfer.mjs", "hub-pins.json", "index.mjs", "inference.mjs", "agent/llm-shape.mjs", "engine-step.mjs", "updates.mjs", "app-ui.mjs", "window-bridge.mjs", "polystrata-bridge.mjs", "model-resources.mjs", "qwen4-dflash2.mjs", "qwen4-loop-package.mjs", "flash-next-loop.mjs"):
             shutil.copy2(repo / "app/host/server" / name, host / "server" / name)
         (host / "server/app-updater.mjs").unlink(missing_ok=True)
         for runtime in ("control", "terminal"):
@@ -119,7 +119,7 @@ def build(seed, output, ui_dist):
             info[name + "_sha256"] = expected
         poly = info_path.parent / "strata-poly"
         subprocess.run(["zstd", "-qd", HERE / "strata-poly.zst", "-o", poly], check=True)
-        if digest(poly) != "59ea41d455e1f638301eeba80b1029c01d64fed7deb0865882ae119ba2ed0da7":
+        if digest(poly) != "3fc6566a98ea83f6a90f369ce4fcdb110518a5db96ca5ca3f3e86e11e7cefdfb":
             raise ValueError("Rebuilt engine checksum failed: strata-poly")
         poly.chmod(0o755)
         info["strata-poly_sha256"] = digest(poly)

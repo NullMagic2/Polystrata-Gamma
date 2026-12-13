@@ -7,11 +7,11 @@ import {qwen4WorkReserve,qwen4ConfigRamReserve} from '../server/qwen4-work-polic
 const cfg={arch:'qwen4exp_q4_lite',model_name:'qwen4-35b-a3b-ud-iq4_xs',backend:'hip',gpu:0,args:['--native','/m/trunk40-UD-IQ4_XS.gguf','--vram-reserve-mib','512','--max-context','131072'],ui_resource_profile:'work'};
 const hw={ram_gb:121,cpu:{cores:8},gpus:[{index:0,vram_gb:24,uma:false}]};
 const value=(args,flag)=>args[args.indexOf(flag)+1];
-test('Work reaches the GGUF engine as a RAM keep environment variable and original 2 GiB VRAM headroom',()=>{
+test('Work reaches the GGUF engine as a RAM keep environment variable and 20% VRAM headroom on a 24 GiB card',()=>{
  const before=structuredClone(cfg);const out=qwen4GgufResources(cfg,'work',hw);
  assert.ok(Number(out.env.STRATA_RAM_KEEP_GIB)>=24.2);
  out.args=qwen4VramReserveArgs(out,'work',null,hw);
- assert.equal(value(out.args,'--vram-reserve-mib'),'2048');
+ assert.equal(value(out.args,'--vram-reserve-mib'),'4915');
  assert.equal(value(out.args,'--pool-workers'),'7');
  assert.ok(!out.args.includes('--ram-reserve-mib'),'the general engine uses its own supported RAM control');
  assert.deepEqual(cfg,before,'saved config is unchanged');

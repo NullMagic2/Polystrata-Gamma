@@ -1582,6 +1582,8 @@ QWEN4_FAMILIES["thinkingcap-qwen4"] = {
     "license": "Apache 2.0: " + THINKINGCAP["source"],
     "hf": hf(THINKINGCAP["repo"]), "file": "ThinkingCap-Qwen4-35B-A3B-{q}-0000{i}-of-00003.gguf",
     "shards": 3, "sha256": THINKINGCAP_FILES,
+    "dflash2_repo": QWEN4_DFLASH2_REPO, "dflash2_hf": hf(QWEN4_DFLASH2_REPO),
+    "dflash2_files": QWEN4_DFLASH2_FILES,
     "vision": True, "mmproj_hf": hf(THINKINGCAP["repo"]),
     "mmproj": "mmproj-ThinkingCap-Qwen4-35B-A3B-f16.gguf", "vision_gb": 0.9, "vision_vram_gb": 1.6,
     "windows": True, "models": THINKINGCAP["sizes"], "rec": ("Q4_K_M", "IQ4_XS"),

@@ -65,6 +65,9 @@ try:
                                 size.update(images=False, images_reader=None)
                             build = spec.get('models', {}).get(size['model'], {})
                             size['polyEngine'] = True
+                            if spec.get('dflash2_files') and s.hardware().get('engine_vendor') in ('amd','nvidia'):
+                                size['polyDflash2'] = True
+                                size['polyDraft'] = 'mtp'
                             shards = hub_shards(spec, size['model'])
                             if shards:
                                 size['polyHub'] = shards

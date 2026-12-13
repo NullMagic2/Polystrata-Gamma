@@ -80,7 +80,7 @@ test('the host sets up a GGUF build with the engine step, no drafting plan, and 
   assert.match(control, /\(!isHy4Family\(args\.family\)\|\|isHy4GgufModel\(args\.model\)\)&&!isInklingFamily/, 'the same job makes sure the PolyStrata engine is there');
   assert.match(control, /args\.contextChosen===true\?\{\}:\{context:undefined\}/, 'no context chosen: the engine\'s own fit');
   assert.match(control, /isHy4Gguf\(readJson\(configFile\)\)\)return null/, 'no Qwen draft pack is planned for a GGUF build');
-  assert.match(control, /&&isHy4Gguf\(cfg\)&&Array\.isArray\(cfg\.args\)\)cfg\.args=withoutHy4GgufDrafting\(cfg\.args\)/);
+  assert.match(control, /cfg\.drafting==='off'\) && isHy4Gguf\(cfg\)\) \{\s*cfg\.args = withoutHy4GgufDrafting\(cfg\.args\)/);
   assert.match(control, /if\(isHy4Gguf\(config\)\)return asked\|\|shard\?/, 'a missing picture reader is not fetched as a .strata file');
   assert.match(src('server/native-settings.mjs'), /arch==='hy4flash'\|\|arch==='hy4-flash'/, 'the Qwen environment switches do not apply to it');
 });

@@ -32,14 +32,14 @@ test('Off leaves the draft layer out of every start, the same as "Draft layer (M
 
 test('Models carries the compatible drafting choice through planning and loading', () => {
   const screen = read('../src/components/NativeModels.tsx');
-  assert.match(screen, /draftingOptions\(selectedSize\.sourceFamily \?\? selectedFamily\?\.family, native\?\.capabilities\?\.dflash2, selectedSize\.format, selectedSize\.polyDraft\)/);
+  assert.match(screen, /draftingOptions\(selectedSize\.sourceFamily \?\? selectedFamily\?\.family, native\?\.capabilities\?\.dflash2, selectedSize\.format, selectedSize\.polyDraft, selectedSize\.polyDflash2\)/);
   assert.match(screen, /draftingWords, visibleDrafting/);
   const row = screen.slice(screen.indexOf('<div className="studio-fields">'), screen.indexOf('{roleCards.length > 1 ? <GpuRoles'));
   assert.ok(row.indexOf('Conversation context') < row.indexOf('tr("Drafting")') && row.indexOf('tr("Drafting")') < row.indexOf('Computer use'), 'below the model, between context and computer use');
   assert.match(row, /<Select ariaLabel=\{tr\("Drafting"\)\}/, 'the existing Select, no new component');
   assert.match(screen, /setDrafting\(installed\.drafting \?\? 'auto'\)/, 'a model shows what it was saved with');
   assert.match(screen, /const downloadValues = .*selectedDraft \? \{ drafting: selectedDraft/);
-  assert.match(screen, /const loadValues: Record<string, any> = \{\s+\.\.\.\(selectedDraft \? \{ drafting: selectedDraft/);
+  assert.match(screen, /const loadValues: Record<string, any> = \{\s+\.\.\.\(engramMode \? \{engram_io:engramMode\} : \{\}\),\s+\.\.\.\(selectedDraft \? \{ drafting: selectedDraft/);
   assert.match(screen, /Choosing MTP downloads its drafter: about \{0\} GB, once\./);
   assert.match(screen, /Choosing DFlash2 downloads its drafter: about \{0\} GB, once\./);
   assert.match(screen, /resolveDrafter\(drafting, selectedSize\?\.sourceFamily \?\? selectedFamily\?\.family, native\?\.capabilities\?\.dflash2, splitCards\)/, 'the fit uses the drafter that is chosen, and the split word counts only with two or more cards');

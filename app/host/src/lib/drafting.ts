@@ -22,8 +22,9 @@ export const draftingWords: Record<string, string> = {
 
 /** Both model screens use the installation family, including versions grouped under another name. */
 export function draftingChoices(family: string | null | undefined, served: boolean | null | undefined,
-                                format?: string, polyDraft?: string): string[] | null {
+                                format?: string, polyDraft?: string, externalDflash2?: boolean): string[] | null {
   const name = family ?? '';
+  if (externalDflash2 && polyDraft === 'mtp') return ['auto','mtp','dflash2','off'];
   if (polyDraft) return ['auto', polyDraft, 'off'];
   if (name === 'inkling-2-mini') return ['auto', 'dflash2', 'off'];
   if (name === 'hy4-flash') return ['auto', format === 'gguf' ? 'mtp' : 'dfly2', 'off'];

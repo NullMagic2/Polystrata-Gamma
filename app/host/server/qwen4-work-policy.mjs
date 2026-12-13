@@ -5,7 +5,8 @@ export function qwen4WorkReserve(profile, ramGiB, gpuGiB, userRamGiB = null, use
   const ramMiB = userRamGiB !== null && userRamGiB !== undefined && userRamGiB !== '' && Number.isFinite(Number(userRamGiB)) && Number(userRamGiB) >= 0 ? Math.round(Number(userRamGiB) * 1024)
     : profile === 'performance' ? 2048 : positive(ramGiB) ? Math.round(Number(ramGiB) * 1024 * .2) : 0;
   const ownGpu = userGpuMiB !== null && userGpuMiB !== undefined && userGpuMiB !== '' && Number.isFinite(Number(userGpuMiB)) && Number(userGpuMiB) >= 0;
-  const gpuMiB = ownGpu ? Math.round(Number(userGpuMiB)) : shared ? 0 : profile === 'work' ? 2048 : 0;
+  const workMiB = Number(gpuGiB) > 16 ? Math.floor(Number(gpuGiB) * 1024 * .2) : 2048;
+  const gpuMiB = ownGpu ? Math.round(Number(userGpuMiB)) : shared ? 0 : profile === 'work' ? workMiB : 0;
   return { ramGiB: ramMiB / 1024, gpuMiB };
 }
 
