@@ -1292,7 +1292,9 @@ ${note.text}`, key: note.key, values: note.values, noteReason: 'cut' });
         if (!turn.stopping) {
           if (open.some(c => !c.noticed && Date.now() - c.endedAt < 8000)) { armSettle(); return; }
           // An armed goal starts its next round as soon as the agent is idle: the run is not over until the goal stops.
-          const current = await goalGet();
+          // A previous goal can still be armed in this session. Its state must
+          // not keep an ordinary completed reply open, or delay it on a slow RPC.
+          const current = turn.goalRun || turn.goalRound != null ? await goalGet() : null;
           if (turn.finished || turn.parentOpen || [...turn.children.values()].some(c => !c.done)) return;
           if (turn.pendingSteers.size) { armSettle(); return; }
           if (current && current.phase === 'active' && current.activation === 'armed') { turn.settleTimer = after(700, armSettle); return; }
@@ -2135,7 +2137,9 @@ ${note.text}
   function attach({ chatId, requestId = null, onFrame, signal }) {
     const c = chats.get(chatId);
     const turn = c?.turn;
-    if (turn && !turn.finished && typeof turn.reattach === 'function') {
+    // During final metrics collection the follow stream is already closed
+    // but the terminal frame has not reached c.last. Subscribe to it here.
+    if (turn && typeof turn.reattach === 'function') {
       if (requestId && turn.requestId !== requestId) return null;
       turn.reattach({ onFrame, signal });
       return { ended: turn.ended.promise.then(() => undefined), live: true };

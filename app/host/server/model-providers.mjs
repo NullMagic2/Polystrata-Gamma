@@ -262,30 +262,32 @@ export function createModelProviders({ directory, changed = () => {}, fetchImpl 
     }
     const reader = res.body.getReader(), decoder = new TextDecoder();
     const stopListening = cancelOnAbort(reader, requestSignal);   // the connection closes when the person leaves, even if fetch's own abort is not heard (stream-abort.mjs)
-    let buffer = '', eventData = [];
+    // OpenAI chat can send usage after finish_reason, before [DONE].
+    let buffer = '', eventData = [], terminal = false;
     const line = value => {
       if (!value) {
         if (!eventData.length) return;
         const raw = eventData.join('\n'); eventData = [];
-        if (raw === '[DONE]') { finished = true; return; }
+        if (raw === '[DONE]') { finished = terminal = true; return; }
         let data; try { data = JSON.parse(raw); } catch { fail('The model API sent an invalid stream event. Partial output is preserved.'); }
         consume(data);
+        if (finished && protocol !== 'openai-chat') terminal = true;
       } else if (value.startsWith('data:')) eventData.push(value.slice(5).trimStart());
     };
     try {
-      for (;;) {
+      while (!terminal) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         if (buffer.length > 4 * 1024 * 1024) fail('The model API sent an oversized stream event.');
         let end;
-        while ((end = buffer.indexOf('\n')) >= 0) { line(buffer.slice(0, end).replace(/\r$/, '')); buffer = buffer.slice(end + 1); }
+        while (!terminal && (end = buffer.indexOf('\n')) >= 0) { line(buffer.slice(0, end).replace(/\r$/, '')); buffer = buffer.slice(end + 1); }
       }
-      if (buffer) line(buffer.replace(/\r$/, '')); line('');
+      if (!terminal) { if (buffer) line(buffer.replace(/\r$/, '')); line(''); }
       requestSignal.throwIfAborted();
       if (!finished) fail('The API connection ended early. Partial output is preserved; try again.');
       if (!textLength) fail('The model returned no text. Choose a model that supports text chat.');
-    } finally { stopListening(); await reader.cancel().catch(() => {}); reader.releaseLock(); }
+    } finally { stopListening(); void reader.cancel().catch(() => {}); reader.releaseLock(); }
     const durationMs = Date.now() - started;
     const result = { tokensIn, tokensOut, usageSource: tokensIn !== null && tokensOut !== null ? 'reported' : 'unavailable', durationMs, ttftMs: firstToken, tps: answerSpeed(tokensOut, durationMs, firstToken) };
     onFrame({ type: 'done', ...result }); return result;

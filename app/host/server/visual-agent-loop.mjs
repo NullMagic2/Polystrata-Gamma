@@ -124,21 +124,23 @@ async function streamOpenAiStep({
   };
 
   try {
-    for (;;) {
+    packets: for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      buffer += done ? decoder.decode() + '\n' : decoder.decode(value, { stream: true });
       let nl;
       while ((nl = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, nl).trim();
         buffer = buffer.slice(nl + 1);
         if (!line.startsWith('data:')) continue;
         const payload = line.slice(5).trim();
-        if (!payload || payload === '[DONE]') continue;
+        if (payload === '[DONE]') break packets;
+        if (!payload) continue;
         try { handlePacket(JSON.parse(payload)); } catch { /* ignore comment/partial */ }
       }
+      if (done) break;
     }
   } finally {
+    void reader.cancel().catch(() => {});
     try { reader.releaseLock(); } catch {}
   }
 

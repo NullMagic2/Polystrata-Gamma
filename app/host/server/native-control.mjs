@@ -1,13 +1,14 @@
 import { createHubTransfer } from './hub-transfer.mjs';
 import { hubReceipts } from './hugging-face.mjs';
-import {prepareModelResources,relocateModelResources} from './model-resources.mjs';
+import {polyReaderKind, preparePolyReader, prepareModelResources,relocateModelResources} from './model-resources.mjs';
+import {displayOnlyRadeons} from './display-gpus.mjs';
 import {isFlashNext,flashNextLoopReady,withFlashNextLoop,FLASH_LOOP_CHOICES} from './flash-next-loop.mjs';
 import {qwen4LoopPackageReady} from './qwen4-loop-package.mjs';
 import {qwen4Dflash2Ready,withQwen4Dflash2} from './qwen4-dflash2.mjs';
 import {defaultLoraFolder,validateLoraFolder,scanLoraFolder,loraConfigOf,withLoraConfig,applyLoraLaunch,routeLoraEngine} from './lora-adapters.mjs';
 import {hipMemoryGuard} from './hip-memory-guard.mjs';
 import {qwen4ConfigRamReserve} from './qwen4-work-policy.mjs';
-import {modelLimit,engramBytes,offloadPatch,contextWindow,contextMode,withContext,engramChoices,engramMode,withEngram,polyResources} from './poly-resources.mjs';
+import {modelLimit,engramBytes,offloadPatch,contextWindow,contextMode,offloadLaunch,engramChoices,engramMode,polyResources} from './poly-resources.mjs';
 import {createPolyBridge,POLY_FAMILIES,isPolyConfig} from './polystrata-bridge.mjs';
 /** Native PolyStrata control plane. All user actions are explicit; opening the UI only reads state. */
 import {missingFilesError,missingNames} from './missing-files.mjs';
@@ -122,6 +123,23 @@ export function createNativeControl({directory,requests=()=>[],changed=()=>{},sp
  const settingsPath=join(directory,'native-host.json');
  const polyBridge=createPolyBridge(()=>installRoot(),{log:text=>console.warn(text)});let polyInstall=false;
  let preferences=readJson(settingsPath,{repo:defaultRepo});
+ function offloadBudget(){
+  const total = os.totalmem()/2**20;
+  const maxMiB = Math.floor(total*.9);
+  const saved = preferences.offloadBudgetMiB;
+  return {maxMiB,defaultMiB:Math.floor(total*.4),mib:Number.isSafeInteger(saved)&&saved>0?Math.min(saved,maxMiB):null};
+ }
+ function saveOffloadBudget(mib){
+  if(mib!==null && (!Number.isSafeInteger(mib)||mib<1||mib>offloadBudget().maxMiB))
+   throw new Error('Offload RAM limit reached.');
+  const next={...preferences,offloadBudgetMiB:mib};
+  const temp=settingsPath+'.offload-tmp';
+  writeFileSync(temp,JSON.stringify(next,null,2),{mode:0o600});
+  renameSync(temp,settingsPath);
+  preferences=next;
+  emit();
+  return offloadBudget();
+ }
  function ramReserve(){
   const value=preferences.ramReserveGiB;
   return {gib:validRamReserve(value)?value:null};
@@ -313,7 +331,7 @@ export function createNativeControl({directory,requests=()=>[],changed=()=>{},sp
  function computeFields(source){return NATIVE_FIELDS.map(field=>({...field,supported:APP_OWNED_FIELDS.includes(field.id)||field.id.startsWith('vision_')||field.id.startsWith('mcp_')||field.id==='vram_reserve_mib'||field.id==='prompt_cache_spread'||source.includes(field.id)}));}
  function sourceMeta(){try{const path=join(packaged?control.control.dir:repo(),'serve/server.py'),time=statSync(path).mtimeMs;if(sourceCache.path===path&&sourceCache.time===time&&sourceCache.fields)return sourceCache;const text=readFileSync(path,'utf8');sourceCache={path,time,fields:computeFields(text),responses:text.includes('/v1/responses')};return sourceCache;}catch{return {path:'',time:-1,fields:computeFields(''),responses:false};}}
  function nativeFields(){return sourceMeta().fields.map(f=>({...f}));}
- function state(){const checking=!everRead&&failedReads<READ_TRIES;const folder=preferences.downloadDirectory??(modelsDirectory?modelsDirectory():snapshot.installed?.data_folder),space=folder?diskSpace(folder):null;const meta=sourceMeta();return {...snapshot,checking,hubTransfer:hubTransfer?.state(),ramReserveGiB:ramReserve().gib,lora:loraState(),downloadDirectory:folder,downloadFreeBytes:space?.free??null,downloadTotalBytes:space?.total??null,fields:meta.fields.map(f=>({...f})),instances:[...instances.values()].map(({key,configPath,fingerprint,mcpServers,loadArgs,lastFullRequestsTotal,lastMcp,pollTicks,...i})=>structuredClone(i)),defaultId,stoppedForUpdate:stoppedForUpdate?{updated:stoppedForUpdate.updated,at:stoppedForUpdate.at,models:stoppedForUpdate.instances.map(i=>({id:i.id,label:i.label}))}:null,jobs:[...jobs.values()].slice(-12).map(({process,abort,engineAbort,rawResult,...j})=>j.state==='cancelling'?{...j,state:'running',summary:'Stopping…'}:j),capabilities:{responses:meta.responses,updates:!!snapshot.available,rollback:previousEngine(),componentUpdates:packaged&&typeof control.update==='function',calibration:packaged?false:snapshot.hardware?.gpus?.some(g=>/nvidia/i.test(g.name??''))??false,flashNextLoop:flashNextLoopReady(snapshot.hardware),qwen4Dflash2:qwen4Dflash2Ready(snapshot.hardware),qwen4Dflash2Loop:qwen4Dflash2Ready(snapshot.hardware)&&qwen4LoopPackageReady(),ggufLora:true,dflash2:dflash2Served===true,dflash2Support,dflash2Selq4,dflash2Split}};}
+ function state(){const checking=!everRead&&failedReads<READ_TRIES;const folder=preferences.downloadDirectory??(modelsDirectory?modelsDirectory():snapshot.installed?.data_folder),space=folder?diskSpace(folder):null;const meta=sourceMeta();return {...snapshot,checking,hubTransfer:hubTransfer?.state(),offloadBudget:offloadBudget(),ramReserveGiB:ramReserve().gib,lora:loraState(),downloadDirectory:folder,downloadFreeBytes:space?.free??null,downloadTotalBytes:space?.total??null,fields:meta.fields.map(f=>({...f})),instances:[...instances.values()].map(({key,configPath,fingerprint,mcpServers,loadArgs,lastFullRequestsTotal,lastMcp,pollTicks,...i})=>structuredClone(i)),defaultId,stoppedForUpdate:stoppedForUpdate?{updated:stoppedForUpdate.updated,at:stoppedForUpdate.at,models:stoppedForUpdate.instances.map(i=>({id:i.id,label:i.label}))}:null,jobs:[...jobs.values()].slice(-12).map(({process,abort,engineAbort,rawResult,...j})=>j.state==='cancelling'?{...j,state:'running',summary:'Stopping…'}:j),capabilities:{responses:meta.responses,updates:!!snapshot.available,rollback:previousEngine(),componentUpdates:packaged&&typeof control.update==='function',calibration:packaged?false:snapshot.hardware?.gpus?.some(g=>/nvidia/i.test(g.name??''))??false,flashNextLoop:flashNextLoopReady(snapshot.hardware),qwen4Dflash2:qwen4Dflash2Ready(snapshot.hardware),qwen4Dflash2Loop:qwen4Dflash2Ready(snapshot.hardware)&&qwen4LoopPackageReady(),ggufLora:true,dflash2:dflash2Served===true,dflash2Support,dflash2Selq4,dflash2Split}};}
  const modelArena=id=>({arenaGb:(snapshot.catalog?.families??[]).flatMap(f=>f.sizes??[]).find(s=>s.id===id)?.experts_gb,engineVersion:snapshot.engine?.version??snapshot.installed?.engine?.version??null});
  /* A start that ends with `server_exited` carries the engine's last log line with it; the app turns the code into words and
     keeps this text under "Details" (src/lib/plain-errors.ts). */
@@ -426,7 +444,7 @@ export function createNativeControl({directory,requests=()=>[],changed=()=>{},sp
      is refreshed in the background. Only the first read, and a forced one after an operation, waits. */
   if(refreshing)return !force&&snapshot.available?state():force?refreshing.then(()=>refresh(true)):refreshing;      /* a forced read that meets one already running (started before an engine update finished) waits for it and reads again, so it never settles on the old answer */if(!force&&Date.now()-lastRead<45000)return state();
   probeDrafting();
-  refreshing=(async()=>{try{const [catalog,status]=packaged?await (async()=>{const s=await tool('strata_status',{hardware:true});const c=await tool('strata_models').catch(error=>({families:[],contexts:[],recommendation:{family:null,model:null},context_note:'',error:error.message}));return [c,s];})():await Promise.all([tool('strata_models'),tool('strata_status',{hardware:true})]);let visionReader=false;if(packaged){try{const e=await control.engine();const root=e?.engine?.root??(e?.engine?.exe?dirname(e.engine.exe):'');visionReader=!!root&&['strata-vision','strata-vision.exe'].some(n=>existsSync(join(root,n)));}catch{visionReader=snapshot.visionReader===true;}}const markImages=c=>markPictures(c,visionReader);const enrichedCatalog=markLocalFilesOnDisk(markEngine(packaged?markImages(catalog):catalog,status.engine),currentModelsFolder());snapshot={available:true,repo:packaged?status.installDir:repo(),version:packaged?(control.version??null):await execute('git',['describe','--tags','--always'],repo()).then(s=>s.trim()).catch(()=>null),summary:status.summary,catalog:enrichedCatalog,engineInfo:{version:status.engine?.version??null,source:status.engine?.source??null},visionReader:packaged?visionReader:true,installed:installedInfo(status.installed,catalog,status.hardware),hardware:status.hardware,error:null,install:status.install,external:status.running??null,...(packaged?{packaged:true,installDir:status.installDir,engine:status.engine,installerError:status.installerError}:{})};lastRead=Date.now();everRead=true;failedReads=0;if(status.install?.running&&![...jobs.values()].some(j=>j.state==='running'))begin('install',j=>watchInstall(j,status.install));maybeAutoLoadLastModel();}catch(error){failedReads++;snapshot={...snapshot,available:false,error:error.message};lastRead=!everRead&&failedReads<READ_TRIES?Date.now()-45000+RETRY_MS:Date.now();}emit();return state();})().finally(()=>{refreshing=null;});const run=refreshing;if(!force&&snapshot.available){run.catch(()=>{});return state();}return run;
+  refreshing=(async()=>{try{const [catalog,status]=packaged?await (async()=>{const s=await tool('strata_status',{hardware:true});const c=await tool('strata_models').catch(error=>({families:[],contexts:[],recommendation:{family:null,model:null},context_note:'',error:error.message}));return [c,s];})():await Promise.all([tool('strata_models'),tool('strata_status',{hardware:true})]);let visionReader=false;if(packaged){try{const e=await control.engine();const root=e?.engine?.root??(e?.engine?.exe?dirname(e.engine.exe):'');visionReader=!!root&&['strata-vision','strata-vision.exe'].some(n=>existsSync(join(root,n)));}catch{visionReader=snapshot.visionReader===true;}}const markImages=c=>markPictures(c,visionReader);const enrichedCatalog=markLocalFilesOnDisk(markEngine(packaged?markImages(catalog):catalog,status.engine),currentModelsFolder());snapshot={available:true,repo:packaged?status.installDir:repo(),version:packaged?(control.version??null):await execute('git',['describe','--tags','--always'],repo()).then(s=>s.trim()).catch(()=>null),summary:status.summary,catalog:enrichedCatalog,engineInfo:{version:status.engine?.version??null,source:status.engine?.source??null},visionReader:packaged?visionReader:true,installed:installedInfo(status.installed,catalog,status.hardware),hardware:status.hardware && process.platform==="linux" ? {...status.hardware,displayOnly:displayOnlyRadeons()} : status.hardware,error:null,install:status.install,external:status.running??null,...(packaged?{packaged:true,installDir:status.installDir,engine:status.engine,installerError:status.installerError}:{})};lastRead=Date.now();everRead=true;failedReads=0;if(status.install?.running&&![...jobs.values()].some(j=>j.state==='running'))begin('install',j=>watchInstall(j,status.install));maybeAutoLoadLastModel();}catch(error){failedReads++;snapshot={...snapshot,available:false,error:error.message};lastRead=!everRead&&failedReads<READ_TRIES?Date.now()-45000+RETRY_MS:Date.now();}emit();return state();})().finally(()=>{refreshing=null;});const run=refreshing;if(!force&&snapshot.available){run.catch(()=>{});return state();}return run;
  }
  function configure({repository}){if(packaged){if(instances.size||[...jobs.values()].some(j=>j.state==='running'))throw new Error('Unload models and finish operations before changing the installation.');const next=realpathSync(String(repository));if(!statSync(next).isDirectory())throw new Error('Choose the folder that holds your PolyStrata model configurations.');preferences={...preferences,installDir:next};packagedInstall=null;invalidateDiskSpace();disconnect();writeFileSync(settingsPath,JSON.stringify(preferences,null,2),{mode:0o600});lastRead=0;return refresh(true);}if(instances.size||[...jobs.values()].some(j=>j.state==='running'))throw new Error('Unload models and finish operations before changing the installation.');const next=realpathSync(String(repository));const old=preferences;preferences={...preferences,repo:next};try{repo();}catch(e){preferences=old;throw e;}invalidateDiskSpace();disconnect();writeFileSync(settingsPath,JSON.stringify(preferences,null,2),{mode:0o600});lastRead=0;return refresh(true);}
  function setDownloadDirectory(input,{insideJob=false}={}){if(hubTransfer?.state())throw new Error('Finish or discard the current download first.');if(!insideJob&&[...jobs.values()].some(j=>j.state==='running'))throw new Error('Finish the current operation before changing the folder.');if(typeof input!=='string'||!input.trim()||/[\r\n\0]/.test(input))throw new Error('Choose a model folder.');let path;try{path=realpathSync(input.trim());}catch{throw new Error('That folder does not exist. Check the path, or that the drive is connected.');}if(!statSync(path).isDirectory())throw new Error('Choose a folder, not a file.');/* A whole drive (D:\) is not filled with models: D:\PolyStrata is made and used. */if(isDriveRoot(path)){const own=dataFolderFromPick(path).path;makeFolder(own);path=realpathSync(own);}try{accessSync(path,constants.R_OK|constants.W_OK);}catch{throw new Error('PolyStrata cannot write in that folder. Choose a folder you can save files in.');}preferences={...preferences,downloadDirectory:path};/* the same choice for the installer and the Terminal: the Control settings file */if(packaged)rememberDataFolder(controlSettingsFile(),path,Date.now()/1000,true);writeFileSync(settingsPath,JSON.stringify(preferences,null,2),{mode:0o600});shareDataFolder();invalidateDiskSpace();disconnect();lastRead=0;emit();void refresh(true);return state();}
@@ -617,6 +635,11 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
  function buildConfig(args,config,drafter=null){
   if(isPolyConfig(config)){
    const run = structuredClone(config);
+   const visionPreferences = !args.visionUnavailable && args.vision!==undefined && (config.vision || polyReaderKind(config))
+     ? {ui_vision_enabled:args.vision!=='no',ui_vision_device:args.vision==='no'?config.ui_vision_device??'yes':args.vision,ui_vision_chosen:true} : {};
+   if(args.visionUnavailable || args.vision==='no' || (args.vision===undefined && config.ui_vision_enabled===false))
+     delete run.vision;
+   else if(run.vision && args.vision==='cpu') run.vision.gpu=false;
    const values = validateNativeSettings(args.values ?? {});
    if (values.drafting != null) run.drafting = values.drafting;
    if (run.drafting) reconcileDrafting(run, run.drafting);
@@ -631,7 +654,7 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
        throw new Error('DFlash2 requires a single GPU and a single sequence.');
    }
    const launch=polyResources(applyLoraLaunch(cfg,snapshot.hardware),args,snapshot.hardware,ramReserve().gib);
-   return {cfg:withContext(withEngram(launch,values.engram_io,snapshot.hardware),values.context_io),resources:null,visionPreferences:{},parallelChoice:null,parallelNote:null};
+   return {cfg:offloadLaunch(launch,values,snapshot.hardware,cfg,ramReserve().gib,offloadBudget().mib),resources:null,visionPreferences,parallelChoice:null,parallelNote:null};
   }
   /* `visionUnavailable`: this engine has no picture reader, so the run goes without pictures but nothing is saved: the model's own setting stays what the person had (it used to save "off", and the model stayed off after the engine got the reader). */
   const noReader=args.visionUnavailable===true;
@@ -683,6 +706,8 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   for(const arg of cfg.args??[])if(arg.endsWith('.gguf')&&!existsSync(resolve(repo(),arg)))throw new Error('An engine argument names a missing GGUF. Restore the saved arguments or repair the files.');
   for(const arg of cfg.args??[])if(isNativeStrata(cfg)&&arg.endsWith('.strata')&&!existsSync(resolve(repo(),arg)))throw new Error(isInkling(cfg)?'An Inkling-2-Mini file is missing. Restore the saved arguments or download the model again.':isLing32(cfg)?'A Ling-3.2-Air file is missing. Restore the saved arguments or download the model again.':isQwen4(cfg)?'A Qwen4-35B-A3B file is missing. Restore the saved arguments or download the model again.':'A Hy4-Flash file is missing. Restore the saved arguments or download the model again.');
   /* The app's own choice of request slots (4, fewer where the card has no room) is part of the configuration, so a tune measures the engine a load will start: slots take VRAM from the expert cache. */
+  // Validate only the final placement. Saved ordinals may predate a driver change.
+  if (isFlashNext(cfg) && args.values?.flash_loop !== undefined) cfg.flash_loop=args.values.flash_loop;
   const flashLaunch=withFlashNextLoop(cfg,snapshot.hardware);
   Object.assign(cfg,routeLoraEngine(flashLaunch,snapshot.hardware));
   const parallelChoice=packaged&&!cfg.polystrata_flash_loop_engine&&!isHy4(cfg)&&!isLing32(cfg)&&!isQwen4(cfg)?chooseParallel({config:cfg,values:args.values??{},drafter,hardware:snapshot.hardware?.gpus?.length?snapshot.hardware:{gpus:hardwareProbe()??[]}}):null;
@@ -725,7 +750,7 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
    if(spread)launch.args=withPromptCacheSpread(launch.args);
    else if(launch.prompt_cache_spread===false)launch.args=withoutPromptCacheSpread(launch.args);
   }
-  return {cfg:withContext(withEngram(applyLoraLaunch(withQwen4Dflash2(launch,snapshot.hardware),snapshot.hardware),args.values?.engram_io,snapshot.hardware),args.values?.context_io),resources,visionPreferences,parallelChoice,parallelNote};
+  return {cfg:offloadLaunch(applyLoraLaunch(withQwen4Dflash2(launch,snapshot.hardware),snapshot.hardware),args.values,snapshot.hardware,cfg,ramReserve().gib,offloadBudget().mib),resources,visionPreferences,parallelChoice,parallelNote};
  }
  /* One drafter per run. Control (strata_control/drafting.py) says which one this load runs and whether its file is on this computer: the plan of the saved model file with the choice the Load carries. */
  /* The engines this Load is about to unload (the load below unloads every instance unless it adds one beside them): their graphics memory is given back before the new engine starts, so Control must not count it as busy memory when it asks whether the all-cards split engine fits (`--engines-unloading`; the Terminal does the same, Runner.card_probe). A model added beside the others (`multiple`) keeps their memory busy. */
@@ -849,7 +874,30 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
  function pictureCard(config){const make=snapshot.hardware?.engine_vendor,named=Array.isArray(config.gpu)?config.gpu:config.gpu===undefined||config.gpu===null?null:[config.gpu];const cards=(snapshot.hardware?.gpus??[]).filter(g=>g.usable!==false&&(!make||!g.vendor||g.vendor===make)&&(!named||named.includes(g.index)));const best=[...cards].sort((a,b)=>(Number(b.vram_gb)||0)-(Number(a.vram_gb)||0))[0];return best?{vram_gb:Number(best.vram_gb)||0,make:best.vendor??make??null,arch:best.arch??null}:null;}
  async function ensurePictures(job,args,configFile,config,{strict=false,missing=false}={}){
   const keep={config,args,note:null};
-  if(!packaged||args.visionUnavailable===true)return keep;
+  if(!packaged||args.visionUnavailable===true||args.vision==='no'||
+     (args.vision===undefined && config.ui_vision_enabled===false))return keep;
+  const readerKind=isPolyConfig(config) && polyReaderKind(config);
+  if(readerKind){
+   job.abort??=new AbortController();
+   job.summary=PICTURES_WORDS.check;emit();
+   try {
+    const {engine}=await control.engine();
+    const vision=await preparePolyReader(config,readerKind,engine?.root || (engine?.exe && dirname(engine.exe)),{
+     signal:job.abort.signal,progress:()=>{job.summary=PICTURES_WORDS.download;emit();}
+    });
+    if(job.state!=='running')return keep;
+    const next={...config,vision};
+    if(JSON.stringify(config.vision)!==JSON.stringify(vision))writeModelConfig(configFile,next);
+    job.summary=PICTURES_WORDS.loading;emit();
+    return {...keep,config:next};
+   }catch(error){
+    if(job.state!=='running')return keep;
+    append(args.model,`Picture files: ${error.message}`);
+    if(strict)throw error;
+    job.summary=PICTURES_WORDS.loading;emit();
+    return {config,args:{...args,vision:'no',visionUnavailable:true},note:PICTURES_WORDS.failed};
+   }
+  }
   if(isNativeStrata(config)){
    const pictureFamily=isLing32(config)?'ling-3.2-air':isQwen4(config)?'qwen4-35b-a3b':isInkling(config)?'inkling-2-mini':'hy4-flash';
    const shard=nativeStrataVisionShard(config),asked=askedPictures(args.vision);
@@ -986,11 +1034,6 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   /* Ling-3.2-Air's Expert skip chosen in this Load is saved with the model, as the Terminal's `--expert-skip` saves it (the pair in the args and in user_args), so it is still there after a restart and in the Terminal. A Load that carries no choice leaves the saved config alone. */
   if(isLing32(config)&&LING32_SKIP_CHOICES.includes(args.values?.ling_skip)&&ling32SkipChoice(config)!==args.values.ling_skip){const saved=ling32WithSkip(config,args.values.ling_skip);try{writeConfigExact(configFile,saved);config=saved;}catch{/* a read-only folder: this start still carries the choice (buildConfig) */}}
   /* Qwen4's Loop (2 steps) chosen in this Load is saved with the model (the key and the two flags, in the args and in user_args), so it is there after a restart and in the Terminal. A Load with no choice leaves the saved config alone. */
-  if(isFlashNext(config)&&FLASH_LOOP_CHOICES.includes(args.values?.flash_loop)){
-   const saved={...config,flash_loop:args.values.flash_loop};
-   withFlashNextLoop({...saved,drafting:args.values?.drafting??saved.drafting},snapshot.hardware);
-   writeConfigExact(configFile,saved);config=saved;
-  }
   const q4LoopWant=qwen4LoopReadyFor(config)?args.values?.q4_loop:(isQwen4(config)&&qwen4LoopChoice(config)!=='off'?'off':undefined);   /* Loop is coming for this build on this backend: nothing is turned on, and a key an earlier version saved is stripped */
   if(isQwen4(config)&&QWEN4_LOOP_CHOICES.includes(q4LoopWant)&&qwen4LoopChoice(config)!==q4LoopWant){const path=qwen4LoopPath(config,repo());if(q4LoopWant!=='off'&&!path)throw new Error(QWEN4_LOOP_MISSING);const saved=qwen4WithLoop(config,q4LoopWant,path);try{writeConfigExact(configFile,saved);config=saved;}catch{/* a read-only folder: this start still carries the choice (buildConfig) */}}
   /* Off is Off: Loop Off with Loop flags still in the saved file (an older On, a setup run that put the app's copy back, either spelling) is written Off again before the start, whatever the Load carried. */
@@ -1014,6 +1057,10 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   /* A plain load (the Models screen's own Load carries its choice and fetches below): Auto on a set that has the tuned drafter fetches it now, so the start uses it. Not on this computer and not reachable: the MTP or the stock drafter runs as before. */
   if(args.downloadDrafter===true&&args.values?.drafting===undefined&&drafts?.needed===true){const got=await fetchAutoDrafter(job,args,configFile,drafts,{noSplit,after:'Loading the model…'});if(job.state!=='running')return;if(got){drafts=await draftPlan(args,configFile,{noSplit});if(job.drafterNote===MTP_OFFLINE_NOTE){job.drafterNote=undefined;emit();}}}
   const drafterOffer=drafterOfferOf(drafts,config,args),drafterMissing=drafterOfferOf(drafts,config,args,true);const {cfg,resources,visionPreferences,parallelChoice,parallelNote:chosenNote}=buildConfig(args,config,drafts?.choice??null);/* (a drafter that is not here and will not be fetched by this load: the MTP runs, and the request slots stay) */
+  if (isFlashNext(config) && FLASH_LOOP_CHOICES.includes(cfg.flash_loop) && config.flash_loop !== cfg.flash_loop) {
+   config={...config,flash_loop:cfg.flash_loop};
+   writeConfigExact(configFile,config);
+  }
   let parallelNote=chosenNote;
   await prepareDrafter(job,args,cfg,configFile,drafts,{noSplit});if(job.state!=='running')return;
   const fingerprint=createHash('sha256').update(JSON.stringify({...cfg,api_key:undefined,port:undefined})).digest('hex');
@@ -1269,7 +1316,7 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   const next={...current.config,...values,ui_resource_profile:args.profile};
   writeModelConfig(current.path,next);
   job.summary='Applying your resource preference and loading the model…';emit();
-  const loaded=await loadEngine(job,{model:args.model,multiple:false,vision:(isNativeStrata(current.config)||current.config.vision)?args.vision:'no',...(args.visionUnavailable===true?{visionUnavailable:true}:{})});
+  const loaded=await loadEngine(job,{model:args.model,multiple:false,vision:(isNativeStrata(current.config)||current.config.vision||polyReaderKind(current.config))?args.vision:'no',...(args.visionUnavailable===true?{visionUnavailable:true}:{})});
   if(job.state!=='running'||!loaded?.instanceId)return;
   job.summary='Checking your model’s speed…';emit();
   const measured=await benchmark(job,{instanceId:loaded.instanceId});
@@ -1467,5 +1514,5 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
  // Remove nonserializable process references from public jobs.
  const publicState=()=>{const value=state();value.jobs=value.jobs.map(({process,engineAbort,rawResult,...job})=>job);return value;};
  async function localPreview(path){if(!packaged)throw new Error('Checking local model files is part of the PolyStrata app.');if(typeof path!=='string'||!path.trim()||[...path].some(c=>c.charCodeAt(0)<32))throw new Error('Choose a folder.');return control.importPlan(path.trim());}
- return {state:publicState,hubTransfer,hasPendingResume:()=>existsSync(resumePath),writeUpdateResume,ramReserve,saveRamReserve,loraState,saveLoraFolder,modelPort,saveModelPort,promptCacheSpread,savePromptCacheSpread,autoLoad,saveAutoLoad,settingsHints,tuneStatus,tuneEffective,tuneOff,tunePresets:{list:()=>autotuner.list(),action:(kind,id,extra)=>autotuner.action(kind,id,extra),undoFor:async args=>withTuneConfig(directory,tuneConfig(args),path=>autotuner.undoFor(path))},refresh,localPreview,configure,setDownloadDirectory,planModelsFolder,startModelsFolder,interruptedMove,finishInterruptedMove,leaveInterruptedMove,plan,settings,save,settingsFile,openSettingsFile,operation,dismissRestart,cancel,unload,resolveInstance,poll,hasPollTimer:()=>timer!==null,hasMcpClient:()=>child!==null,logs:()=>logs.slice(),benchmarkReport:()=>readJson(join(directory,'native-benchmark.json'),null),setDefault(id){defaultId=resolveInstance(id).id;emit();return publicState();},hasLive:()=>[...instances.values()].some(i=>i.status==='ready'),hasActiveWork:()=>[...instances.values()].some(i=>i.status==='loading'||(i.status==='ready'&&i.phase&&i.phase!=='idle'&&i.phase!=='unavailable'))||busy(requests().filter(r=>instances.has(r.instanceId))),readyInstances:()=>[...instances.values()].filter(i=>i.status==='ready'),defaultInstanceId:()=>defaultId,close};
+ return {state:publicState,hubTransfer,hasPendingResume:()=>existsSync(resumePath),writeUpdateResume,offloadBudget,saveOffloadBudget,ramReserve,saveRamReserve,loraState,saveLoraFolder,modelPort,saveModelPort,promptCacheSpread,savePromptCacheSpread,autoLoad,saveAutoLoad,settingsHints,tuneStatus,tuneEffective,tuneOff,tunePresets:{list:()=>autotuner.list(),action:(kind,id,extra)=>autotuner.action(kind,id,extra),undoFor:async args=>withTuneConfig(directory,tuneConfig(args),path=>autotuner.undoFor(path))},refresh,localPreview,configure,setDownloadDirectory,planModelsFolder,startModelsFolder,interruptedMove,finishInterruptedMove,leaveInterruptedMove,plan,settings,save,settingsFile,openSettingsFile,operation,dismissRestart,cancel,unload,resolveInstance,poll,hasPollTimer:()=>timer!==null,hasMcpClient:()=>child!==null,logs:()=>logs.slice(),benchmarkReport:()=>readJson(join(directory,'native-benchmark.json'),null),setDefault(id){defaultId=resolveInstance(id).id;emit();return publicState();},hasLive:()=>[...instances.values()].some(i=>i.status==='ready'),hasActiveWork:()=>[...instances.values()].some(i=>i.status==='loading'||(i.status==='ready'&&i.phase&&i.phase!=='idle'&&i.phase!=='unavailable'))||busy(requests().filter(r=>instances.has(r.instanceId))),readyInstances:()=>[...instances.values()].filter(i=>i.status==='ready'),defaultInstanceId:()=>defaultId,close};
 }

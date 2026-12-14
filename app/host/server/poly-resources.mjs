@@ -50,7 +50,7 @@ export function engramChoices(cfg,hardware) {
 
 export function engramMode(cfg,hardware) {
   const choices = engramChoices(cfg,hardware);
-  if (choices && ggufQ4(cfg) && !cfg.engram_io && !cfg.args?.includes('--ple-io') && !cfg.user_args?.includes('--ple-io')) return 'direct';
+  if (choices && !choices.includes('ssd0') && ggufQ4(cfg) && !cfg.engram_io && !cfg.args?.includes('--ple-io') && !cfg.user_args?.includes('--ple-io')) return 'direct';
   return choices?.includes(cfg.engram_io) ? cfg.engram_io : choices?.[0];
 }
 
@@ -231,6 +231,43 @@ export function withContext(cfg, choice, size = cfg.context_k) {
     next.args = [...args,'--kv-whole'];
   } else {
     next.args = [...args,'--kv-resident','0'];
+  }
+  return next;
+}
+
+// Set only on the launch copy. Linux reads MemTotal at allocation time, so
+// an absent/stale hardware snapshot cannot weaken the 10% minimum headroom.
+export function offloadLaunch(launch, values, hardware, original, keepGiB, budgetMiB = null) {
+  const bundled = splitEngine(launch,hardware);
+  const mode = values?.engram_io ?? engramMode(launch,hardware);
+  const adaptive = bundled && mode === 'auto' && engramChoices(launch,hardware)?.includes('ssd0');
+  const io = withEngram(launch,adaptive ? 'direct' : mode,hardware);
+  let context = values?.context_io ?? contextMode(io);
+  const length = Number(flagValue(io.user_args,'--max-context') ?? flagValue(io.args,'--max-context'));
+  const flags = [...(io.args??[]),...(io.user_args??[])];
+  if (bundled && context === 'auto' && length > 32768 && contextWindow(io)
+      && !io.user_args?.includes('--kv-whole') && !flags.includes('--kv-resident')) context = 'ram32';
+  const cfg = withContext(io,context);
+  const resident = Number(flagValue(cfg.user_args,'--kv-resident') ?? flagValue(cfg.args,'--kv-resident'));
+  const split = cfg.env?.GAMMA_ENGRAM_SSD_BYTES != null;
+  if (!adaptive && !split && !(resident > 0)) return cfg;
+  const reserves = [Number(keepGiB)*1024];
+  for (const key of ['STRATA_RAM_KEEP_GIB','STRATA_RESIDENT_HEADROOM_GIB'])
+    reserves.push(Number(original.env?.[key])*1024);
+  for (const args of [original.args,original.user_args]) {
+    reserves.push(Number(flagValue(args,'--ram-keep-gib'))*1024,
+      Number(flagValue(args,'--ram-reserve-mib')), Number(flagValue(args,'--conversation-cache-min-free-mib')));
+  }
+  const keep = Math.ceil(Math.max(0,...reserves.filter(Number.isFinite)));
+  const next = {...cfg,env:{...cfg.env,GAMMA_OFFLOAD_KEEP_MIB:String(keep)}};
+  next.env.GAMMA_OFFLOAD_BUDGET_MIB = String(budgetMiB ?? 0);
+  if (adaptive) {
+    next.exe = bundled;
+    next.env.GAMMA_ENGRAM_SSD_BYTES = 'auto';
+  }
+  // A component can otherwise resolve to a stock engine without the RAM guard.
+  if (resident > 0 && cfg.exe?.startsWith('component:') && contextWindow(cfg)) {
+    if (bundled) next.exe = bundled;
   }
   return next;
 }

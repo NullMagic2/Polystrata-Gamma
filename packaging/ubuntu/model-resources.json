@@ -1,4 +1,28 @@
 {
+  "gsqVision": {
+    "mode": "copy",
+    "prefix": "qwen4-gsq",
+    "files": [
+      {
+        "name": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+        "url": "https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/resolve/5ad37d0645bfce69cab202c1077fad1243e25bed/mmproj-Qwen4-35B-A3B-BF16.gguf",
+        "bytes": 902822048,
+        "sha256": "93d26db1c905ea7fe0635cd85ff7622c477b94dc5d6fbe3f9926a14ad123d69a"
+      }
+    ]
+  },
+  "thinkingcapVision": {
+    "mode": "copy",
+    "prefix": "thinkingcap-qwen4",
+    "files": [
+      {
+        "name": "mmproj-ThinkingCap-Qwen4-35B-A3B-f16.gguf",
+        "url": "https://huggingface.co/bottlecapai/ThinkingCap-Qwen4-35B-A3B-GGUF/resolve/1bb8fafba00efaa3f359f4737611066bde334f61/mmproj-ThinkingCap-Qwen4-35B-A3B-f16.gguf",
+        "bytes": 899283104,
+        "sha256": "46856dbc7ba507cc86f5dd1775b83cbf60ba4e308aa1742cef5d6ce177d735bd"
+      }
+    ]
+  },
   "q4draft": {
     "mode": "draft",
     "output": "qwen4-dflash2.pack",

@@ -15,7 +15,7 @@ const instance = id => ({ id, label: 'S', baseUrl: 'http://127.0.0.1:9', modelId
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 
 /** A bridge over fake runtimes: every start of the "Harness" is recorded, every stop too; a gateway that answers what the start of a turn asks. */
-function rig(t, { instances, hold = null, holdPrompt = null, ...options } = {}) {
+function rig(t, { instances, hold = null, holdPrompt = null, goalView = null, ...options } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'strata-race-'));
   const ws = join(dir, 'ws'); mkdirSync(ws, { recursive: true });
   const current = { list: instances ?? [instance('i1')] };
@@ -29,6 +29,7 @@ function rig(t, { instances, hold = null, holdPrompt = null, ...options } = {}) 
       closed: false,
       close() { gw.closed = true; },
       async rpc(method, args = {}) {
+        if (method === 'goals/get') return goalView;
         if (method === 'session/create') { const id = `sess-${number}-${sessions.size + 1}`; sessions.set(id, number); return { sessionId: id }; }
         if (method === 'session/selectModel') { if (hold) await hold(args); return {}; }
         if (method === 'session/prompt' && holdPrompt) await holdPrompt(args);
@@ -212,4 +213,22 @@ test('an ordinary turn recovers committed text when every live chunk was lost', 
   assert.ok(await untilEnded(x, 2000));
   await x.done;
   assert.deepEqual(x.frames.filter(f => f.type === 'delta').map(f => f.text), ['Recovered answer.']);
+});
+
+test('an armed goal from an earlier request cannot hold an ordinary completed reply open', async t => {
+  const prompt = deferred();
+  const r = rig(t, { holdPrompt: () => prompt.resolve(), goalView: { phase: 'active', activation: 'armed' } });
+  const x = r.turn('chat-normal');
+  await prompt.promise;
+  let seq = 0;
+  const send = (type, data) => r.push(0, { type: 'event', event: { seq: ++seq, type, data } });
+  send('user/message', { source: { rpcId: 'req-chat-normal' } });
+  send('step/start', { turn: 1, step: 1 });
+  send('assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'final' }] } });
+  send('step/end', { turn: 1, step: 1 });
+  assert.equal(x.ended(), false);
+  send('turn/end', { turn: 1, reason: { kind: 'completed' } });
+  assert.ok(await untilEnded(x, 2000));
+  assert.equal(x.frames.at(-1).type, 'done');
+  assert.equal(r.bridge.turnOf('chat-normal'), null);
 });

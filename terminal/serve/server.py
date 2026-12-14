@@ -372,6 +372,7 @@ from strata_control import gpu_roles  # noqa: E402
 from serve import ready as ready_file  # noqa: E402
 from serve import owner_guard  # noqa: E402
 from serve import launch_identity  # noqa: E402
+from serve import live_steering
 from serve import global_sampling
 from serve import slate_memory
 from serve import logit_bias as bias_api  # noqa: E402
@@ -6715,6 +6716,8 @@ class Service:
                             self.engine.picture_allow_s = float(getattr(self.embeddings, "inkling_allow", 0.0) or 0.0)   # #7043 (read once by generate)
                         gen = global_sampling.generate(self.engine, self.tok, prompt, max_new - n,
                                                        pass_sampling, cancel, embeddings=emb)
+                        live = getattr(cancel, "_gamma_live", None)
+                        correction = None
                         recover_prompt = None
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
@@ -6804,6 +6807,12 @@ class Service:
                                     elif parser.state == "content" and parser.clean and not detok.pending():
                                         opens = True
                                         break
+                                if (live is not None and live.pending is not None and not cancel.is_set()
+                                        and not emb and not force and parser.state in ("reasoning", "content")
+                                        and parser.clean and not detok.pending()):
+                                    correction = live.take(self.tok, parser.state, max_new - n)
+                                    if correction is not None:
+                                        break
                         except EngineNonFinite:
                             nonfinite = True
                         except EngineDied as e:
@@ -6834,6 +6843,14 @@ class Service:
                             segment_done = getattr(self.engine, "last", None)
                             if segment_done is not None and segment_done is not segment_before:
                                 segments.append(dict(segment_done))
+                        if correction is not None and not cancel.is_set():
+                            # The previous pass is drained. Preserve tokens, parser, FIFO
+                            # ownership and thinking budget across the next decode pass.
+                            message, extra = correction
+                            prompt = prompt + seg + extra
+                            max_new -= len(extra)
+                            yield "gamma_follow_up", message
+                            continue
                         if nonfinite and not cancel.is_set():
                             # #879: the engine emitted none of the poisoned window's tokens and reads its next prompt
                             # from token 0.  Nothing sent yet: the same request once more, unseen by the client
@@ -7439,6 +7456,9 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             if pp is not None:
                 yield from first()
             yield None if pp is None else {**chunk({}), "prompt_progress": pp}
+        elif kind == "gamma_follow_up":
+            yield from first()
+            yield {**chunk({}), "gamma_follow_up": x}
         elif kind == "mcp":
             yield from first()
             c = chunk({})
@@ -8426,6 +8446,10 @@ def make_handler(svc: Service):
                 req = json.loads(self._body() or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
+                if path == "/v1/gamma/steer":
+                    delivered = live_steering.submit(self.server, req)
+                    self._json(200 if delivered else 409, {"delivered": delivered})
+                    return
                 if path.startswith("/v1/responses/"):        # retrieve/delete/cancel/compact: nothing is stored
                     self._json(404, responses_error_body("this server keeps no responses (stateless); send the "
                                                          "whole conversation to POST /v1/responses", code="not_found"))
@@ -8497,7 +8521,8 @@ def make_handler(svc: Service):
                 elif path == "/completion":
                     self._hy4_flash_completion(req)
                 elif path == "/v1/chat/completions":
-                    self._openai(req)
+                    with live_steering.listen(self.server, req.pop("gamma_live_id", None)) as self._gamma_live:
+                        self._openai(req)
                 elif path == "/v1/messages":
                     self._anthropic(req)
                 elif path == "/v1/messages/count_tokens":
@@ -8921,6 +8946,8 @@ def make_handler(svc: Service):
             svc.validate_loop_request(req)                    # ... and an unsupported loop_passes value
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
+            if req.get("stream") and not tools and not use_mcp and validator is None:
+                cancel._gamma_live = getattr(self, "_gamma_live", None)
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,

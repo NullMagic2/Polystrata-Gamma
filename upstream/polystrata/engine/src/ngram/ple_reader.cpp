@@ -1,3 +1,4 @@
+#include "strata/core/offload_ram.hpp"
 // src/ngram/ple_reader.cpp - see include/strata/ngram/ple_reader.hpp.
 #include "strata/ngram/ple_reader.hpp"
 #include "strata/platform/aux_cpus.hpp"
@@ -125,46 +126,48 @@ struct PleReader::Impl {
     std::unordered_map<uint32_t, TicketState> tickets;
     uint32_t next_ticket = 1;
     RowCache cache;
-    // A fixed portion owned for the lifetime of this model. These rows never
-    // pass through the replacement cache or the SSD submission queue.
-    std::unique_ptr<uint8_t[]> resident;
-    uint64_t resident_rows = 0;
+    offload::Prefix resident;
 
     void place_table(const std::string& path) {
         const char* value = std::getenv("GAMMA_ENGRAM_SSD_BYTES");
         if (!value || !*value) return;
-        const auto end = value + std::strlen(value);
-        uint64_t ssd = 0;
-        const auto result = std::from_chars(value, end, ssd);
-        if (result.ec != std::errc{} || result.ptr != end || ssd > n_rows * row_bytes)
-            throw std::runtime_error("Invalid Engram SSD size");
-        // Never charge RAM for a fractional row at the boundary.
-        const uint64_t rows = n_rows - ssd / row_bytes - (ssd % row_bytes != 0);
-        if (!rows) return;
-        if (rows > SIZE_MAX / row_bytes) throw std::runtime_error("Engram table is too large");
-        const size_t bytes = rows * row_bytes;
-#ifdef __linux__
-        // An explicit split must not exhaust RAM when another workload is running.
-        std::ifstream mem("/proc/meminfo");
-        std::string field, unit;
-        uint64_t kib = 0;
-        while (mem >> field >> kib >> unit && field != "MemAvailable:") {}
-        if (field != "MemAvailable:" || kib * 512 < bytes || kib * 1024 < bytes + (4ull << 30))
-            throw std::runtime_error("Not enough available RAM for Engram. Choose a larger SSD allocation.");
-#endif
-        std::ifstream input(path, std::ios::binary);
-        if (!input.seekg(table_offset)) throw std::runtime_error("Cannot read Engram table");
-        auto data = std::unique_ptr<uint8_t[]>(new uint8_t[bytes]);
-        for (size_t done = 0; done < bytes;) {
-            const auto n = std::min<size_t>(bytes - done, 4u << 20);
-            if (!input.read(reinterpret_cast<char*>(data.get() + done), n))
-                throw std::runtime_error("Incomplete Engram table");
-            done += n;
+        auto& pool = offload::pool();
+        std::lock_guard<std::mutex> guard(pool.mutex);
+        const auto memory = offload::memory();
+        const auto limit = std::min(memory.room(),pool.remaining(memory));
+        const uint64_t bytes = n_rows * row_bytes;  // bounded by file size in open()
+        resident.automatic = std::strcmp(value,"auto") == 0;
+        uint64_t ssd = bytes - std::min(bytes,limit);
+        if (!resident.automatic) {
+            const auto end = value + std::strlen(value);
+            const auto result = std::from_chars(value,end,ssd);
+            if (result.ec != std::errc{} || result.ptr != end || ssd > bytes)
+                throw std::runtime_error("Invalid Engram SSD size");
         }
-        resident = std::move(data);
-        resident_rows = rows;
-        std::fprintf(stderr, "Engram: %llu rows in RAM (%zu MiB), %llu rows from SSD (%s bytes requested)\n",
-                     (unsigned long long) rows, bytes >> 20, (unsigned long long) (n_rows - rows), value);
+        const uint64_t rows = (bytes - ssd) / row_bytes;
+        if (rows * row_bytes > limit) throw std::runtime_error(offload::limit_error);
+        if (!rows) return;
+        std::ifstream input(path,std::ios::binary);
+        if (!input.seekg(table_offset)) throw std::runtime_error("Cannot read Engram table");
+        resident.width = row_bytes;
+        resident.block_rows = (16 * offload::MiB) / row_bytes;
+        while (resident.rows < rows) {
+            const auto count = std::min(rows-resident.rows,resident.block_rows);
+            const auto n = count * row_bytes;
+            if (offload::memory().room() < n) {
+                if (resident.automatic) break;
+                throw std::runtime_error(offload::limit_error);
+            }
+            auto data = std::unique_ptr<uint8_t[]>(new uint8_t[n]);
+            if (!input.read(reinterpret_cast<char*>(data.get()),n))
+                throw std::runtime_error("Incomplete Engram table");
+            resident.blocks.push_back(std::move(data));
+            resident.rows += count;
+        }
+        pool.tables.push_back(&resident);
+        std::fprintf(stderr,"Engram: initial RAM %llu MiB, SSD %llu MiB, shared budget %llu MiB\n",
+            (unsigned long long)(resident.bytes() >> 20), (unsigned long long)((bytes-resident.bytes()) >> 20),
+            (unsigned long long)(memory.budget() >> 20));
     }
     ReaderStats stats;
     size_t ring_pos = 0;
@@ -416,7 +419,8 @@ bool PleReader::open(const std::string& path, uint64_t table_offset, uint64_t n_
         close();
         throw;
     }
-    impl_->cache.init(impl_->resident_rows == n_rows ? 0 : cache_rows, row_bytes);
+    // With a bounded prefix, the reader must not allocate a second RAM cache.
+    impl_->cache.init(impl_->resident.automatic || impl_->resident.rows ? 0 : cache_rows, row_bytes);
     impl_->error.clear();
     impl_->keep_us = 0;
     impl_->last_issue_us = impl_->last_read_us = 0;
@@ -472,8 +476,12 @@ void PleReader::close() {
     m.delayed.clear();
     m.inflight.clear();
     m.free_slots.clear();
-    m.resident.reset();
-    m.resident_rows = 0;
+    {
+        auto& pool = offload::pool();
+        std::lock_guard<std::mutex> guard(pool.mutex);
+        std::erase(pool.tables, &m.resident);
+        m.resident = {};
+    }
     m.cache.init(0);
     m.threaded = false;
     m.stop = false;
@@ -488,6 +496,8 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
     Impl& m = *impl_;
     std::unique_lock<std::mutex> lk(m.mu, std::defer_lock);
     if (m.threaded) lk.lock();
+    std::unique_lock<std::mutex> placement(offload::pool().mutex,std::defer_lock);
+    if (m.resident.automatic) placement.lock();
     const uint32_t id = m.next_ticket++;
     if (m.next_ticket == 0) m.next_ticket = 1;
     const double now = now_us();
@@ -525,8 +535,8 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
                 std::memset(dst, 0, rb);
                 continue;
             }
-            if (rows[i] < m.resident_rows) {
-                std::memcpy(dst, m.resident.get() + (size_t) rows[i] * rb, rb);
+            if (rows[i] < m.resident.rows) {
+                std::memcpy(dst, m.resident.row(rows[i]), rb);
                 continue;
             }
             if (const uint8_t* hit = m.cache.find(rows[i])) {
@@ -574,8 +584,8 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
                 std::memset(dst, 0, rb);
                 continue;
             }
-            if (rows[i] < m.resident_rows) {
-                std::memcpy(dst, m.resident.get() + (size_t) rows[i] * rb, rb);
+            if (rows[i] < m.resident.rows) {
+                std::memcpy(dst, m.resident.row(rows[i]), rb);
                 continue;
             }
             if (const uint8_t* hit = m.cache.find(rows[i])) {
@@ -659,7 +669,7 @@ void PleReader::set_keepalive(double period_ms, double window_s) {
     Impl& m = *impl_;
     {
         std::lock_guard<std::mutex> lk(m.mu);
-        m.keep_us = m.resident_rows < m.n_rows && m.threaded && period_ms > 0 ? period_ms * 1000.0 : 0.0;
+        m.keep_us = (m.resident.automatic || m.resident.rows < m.n_rows) && m.threaded && period_ms > 0 ? period_ms * 1000.0 : 0.0;
         m.keep_window_us = window_s > 0 ? window_s * 1e6 : 0.0;
     }
     m.cv_work.notify_all();

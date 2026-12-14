@@ -220,9 +220,11 @@ test('the desktop consumer ignores a frame type it does not know (so beat change
   const start = store.indexOf("if (type === 'delta' || type === 'reasoning') { queueText");
   const doneAt = store.indexOf("} else if (type === 'done') {", start);
   assert.ok(start > 0 && doneAt > start, 'found the frame handler');
-  // the chain is if / else if only and its last branch is `done`: no final `else` follows it, so an unknown type falls through silently
-  assert.match(store.slice(doneAt, doneAt + 2500), /flushSessions\(\);\s*\}\s*\},/);
+  // turn-reattach also drives the actual handler with a beat between two text deltas.
+  const end = store.indexOf('turnAbort.signal,', doneAt);
+  assert.ok(end > doneAt);
+  assert.doesNotMatch(store.slice(doneAt + 1, end), /}\s*else\b/);
   assert.ok(!store.slice(start, doneAt).includes("type === 'beat'"), 'no special case is needed');
   const client = readFileSync(resolve(import.meta.dirname, '..', 'src', 'lib', 'client.ts'), 'utf8');
-  assert.match(client, /onFrame\(JSON\.parse\(line\)/);
+  assert.match(client, /onFrame\(frame\);\s*return frame\.type === 'done' \|\| frame\.type === 'error';/);
 });

@@ -18,6 +18,24 @@ spec.loader.exec_module(resources)
 
 
 class ResourceTests(unittest.TestCase):
+    def test_repair_same_size_corrupt_projector(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'integrations').mkdir()
+            cache = root / 'cache'
+            cache.mkdir()
+            source = root / 'mmproj.gguf'
+            source.write_bytes(b'projector')
+            recipe = dict(mode='copy', prefix='example', files=[dict(
+                name=source.name, url=source.as_uri(), bytes=source.stat().st_size,
+                sha256=hashlib.sha256(source.read_bytes()).hexdigest())])
+            (root / 'integrations/model-resources.json').write_text(json.dumps({'testVision': recipe}))
+            resources.ensure(root, cache, 'testVision')
+            dest = cache / 'example' / source.name
+            dest.write_bytes(b'corrupted')
+            resources.ensure(root, cache, 'testVision')
+            self.assertEqual(dest.read_bytes(), source.read_bytes())
+
     def test_verified_download_is_cached_and_incomplete_files_are_repaired(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

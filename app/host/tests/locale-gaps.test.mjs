@@ -92,3 +92,33 @@ test('Studio actions, accessible labels and generated model messages follow the 
     await setTranslationLanguage('en');
   }
 });
+
+test('generation controls and the history picker are localized in both Portuguese variants and all other languages', async () => {
+  const controls = [
+    'Flash Next Loop needs a single gfx1100 GPU.',
+    'Set the gfx1100 card to Main and all other cards to Off, or turn off Loop.',
+    'Display only · unavailable for inference',
+    'Force send',
+    'Send a correction during this response',
+    'Could not send during this response. Your draft is still here.',
+
+    'Generation settings', 'Restore defaults', 'Temperature', 'More precise', 'More creative',
+    'Reduce repetition (DRY)', 'Stronger', 'Off', 'DRY settings', 'DRY base',
+    'Allowed repetition (tokens)', 'History', 'Full context', 'Custom', 'DRY history (−1 uses the full context)',
+    'All local models', 'Save', 'Saved', 'Search…', 'No matches found', 'Clear search',
+  ];
+  try {
+    for (const language of [...languages, 'pt-PT']) {
+      await setTranslationLanguage(language);
+      if (language === 'en') continue;
+      for (const label of controls) assert.notEqual(tr(label), label, language + ' · ' + label);
+      if (language.startsWith('pt')) {
+        assert.equal(tr('Reduce repetition (DRY)'), 'Reduzir Repetições (DRY)');
+        assert.equal(tr('Allowed repetition (tokens)'), 'Repetição permitida (tokens)');
+      }
+      assert.ok(tr('{0} tokens', [512]).includes('512'));
+    }
+  } finally {
+    await setTranslationLanguage('en');
+  }
+});

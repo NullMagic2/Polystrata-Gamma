@@ -6,7 +6,6 @@ import { Icon } from './ui';
 
 /** Files dropped on the chat go where the attach button would put them: the composer reads the 'strata:drop-files' event. */
 export const DROP_EVENT = 'strata:drop-files';
-export { pastedFiles } from '../lib/pasted-files';
 const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
 
 /** A file dropped outside the chat must not take the window to that file: the page ignores it (called once at start). */

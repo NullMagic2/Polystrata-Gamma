@@ -41,14 +41,56 @@ export async function searchHub(query, fetcher = fetch, token) {
   return { results: results.filter(m => safeRepo(m.id) && (token || !m.private && !m.gated)).map(m => ({id:m.id, downloads:Number(m.downloads) || 0})) };
 }
 
+const safePath = path => typeof path==='string' &&
+  path.split('/').every(s => /^[\p{L}\p{N}_][\p{L}\p{N}_.+() -]{0,240}$/u.test(s));
+
+// A projector is a separate download, never another language-model shard.
+// Match the reader by digest and length, even if a mirror renamed the file.
+function projectorFiles(rows) {
+  return (rows ?? []).flatMap(row=>{
+    const path=row.rfilename, bytes=row.size ?? row.lfs?.size, hash=row.lfs?.sha256;
+    if (!safePath(path) || !/\.(gguf|strata)$/i.test(path) ||
+        !/(?:^|[-_. /])(?:mmproj\w*|vision|projector)(?:$|[-_. /])/i.test(path) ||
+        !Number.isSafeInteger(bytes) || bytes<=0 || !/^[a-f0-9]{64}$/i.test(hash)) return [];
+    return [{path,bytes,hash:hash.toLowerCase()}];
+  });
+}
+
+function withProjector(listing,file,info,expected) {
+  if (!['verified','likely'].includes(info.status)) return {file,info,restricted:listing.restricted};
+  const matches=new Map();
+  for (const [sha,size,name,source] of expected ?? []) {
+    let part=listing.projectors?.find(p=>p.hash===sha && p.bytes===size);
+    if (!part && info.status==='verified' && source && safeRepo(source.repo) &&
+        revision.test(source.revision) && safePath(source.path)) {
+      part={path:source.path,hash:sha,bytes:size,source};
+    }
+    if (part && safePath(name) && basename(name)===name && !file.parts.some(p=>basename(p.path)===name))
+      matches.set(sha,{...part,name});
+  }
+  if (matches.size===1) {
+    const [projector]=matches.values();
+    file={...file,projector};
+    info={...info,projectorBytes:projector.bytes};
+  }
+  return {file,info,restricted:listing.restricted};
+}
+function transferSet(file) {
+  return file.projector ? {...file,parts:[...file.parts,file.projector],bytes:file.bytes+file.projector.bytes} : file;
+}
+const localName = part=>part.name ?? basename(part.path);
+
 // Present one choice per complete set. Auxiliary weights cannot be installed as a model.
 export function modelFiles(siblings) {
   const groups = new Map();
   for (const row of siblings ?? []) {
     const path = row.rfilename;
+    // Some full Tiel builds name the embedded MTP layer before the quant.
+    const isAuxMtp = /(?:^|[-_. /])mtp(?:$|[-_. /])/i.test(path) &&
+      !/^Tiel-Coder-35B-A3B-MTP-UD-I?Q[0-9_]+[A-Z_]*\.gguf$/i.test(path);
     if (typeof path !== 'string' || !/\.(gguf|strata)$/i.test(path) ||
-        !path.split('/').every(s => /^[\p{L}\p{N}_][\p{L}\p{N}_.+() -]{0,240}$/u.test(s)) ||
-        /(?:^|[-_. /])(?:mmproj\w*|mtp|dflash2?|draft(?:er)?|lora|adapter|imatrix|projector|vision|tokenizer|vocab|clip|embedding|ple|loop)(?:$|[-_. /])/i.test(path)) continue;
+        !safePath(path) || isAuxMtp ||
+        /(?:^|[-_. /])(?:mmproj\w*|dflash2?|draft(?:er)?|lora|adapter|imatrix|projector|vision|tokenizer|vocab|clip|embedding|ple|loop)(?:$|[-_. /])/i.test(path)) continue;
     const match = /-(\d{5})-of-(\d{5})\.gguf$/i.exec(path);
     const count = match ? Number(match[2]) : 1, index = match ? Number(match[1]) : 1;
     if (index < 1 || index > count || count > 1024) continue;
@@ -77,6 +119,8 @@ const downloadError = 'Hugging Face download failed.';
 const integrity = 'File integrity check failed.';
 const changed = 'The repository changed. Search again.';
 const pins = JSON.parse(readFileSync(new URL('./hub-pins.json',import.meta.url),'utf8'));
+const pinFor=file=>pins.find(row=>row.parts.length===file.count &&
+  row.parts.every(([hash,size],i)=>file.parts[i].hash===hash && file.parts[i].bytes===size));
 const metadataCache = new Map();
 const cacheKey = (repo,token) => repo+'@'+createHash('sha256').update(token || '').digest('hex');
 
@@ -85,7 +129,7 @@ export async function hubFiles(repo, fetcher = fetch, signal, token) {
   const data = await metadata('/' + repo + '?blobs=true', fetcher, signal, token);
   check(typeof data.sha === 'string' && revision.test(data.sha));
   check(!data.private && !data.gated || token, accessError);
-  const listing={revision:data.sha, files:modelFiles(data.siblings),restricted:!!(data.private || data.gated)};
+  const listing={revision:data.sha, files:modelFiles(data.siblings),projectors:projectorFiles(data.siblings),restricted:!!(data.private || data.gated)};
   // Short-lived, scoped to the credential digest. Do not retain credentials.
   if (metadataCache.size >= 12) metadataCache.delete(metadataCache.keys().next().value);
   metadataCache.set(cacheKey(repo,token),{listing,expires:Date.now()+180000});
@@ -164,8 +208,13 @@ function polyMatch(catalog, repo, path, file) {
       if (!expected || expected.count!==source.siblings.length || expected.path!==path) continue;
       if (file && (file.count!==expected.count || !expected.parts.every((p,i)=>
         p.path===file.parts[i].path && p.bytes===file.parts[i].bytes && p.hash===file.parts[i].hash.toLowerCase()))) continue;
+      // Exact digest verification also covers Poly architectures outside Control's probe list.
+      for (const p of expected.parts) p.polyVerified=true;
       const status=family.available===false || version.needsNewerEngine || version.offered===false ? 'unsupported':'verified';
-      return {file:expected,revision:source.revision,info:{status,family:family.family,model:version.model,extra:0,arch:'qwen4exp'}};
+      const [reader]=source.projector ? projectorFiles([source.projector]) : [];
+      const projectors=reader && version.imagesCapable!==false && version.images!==false ?
+        [[reader.hash,reader.bytes,basename(reader.path)]] : [];
+      return {file:expected,projectors,revision:source.revision,info:{status,family:family.family,model:version.model,extra:0,arch:source.arch}};
     }
   }
 }
@@ -175,11 +224,12 @@ function polyMatch(catalog, repo, path, file) {
 export function completedPolyTransfer(record,catalog) {
   if (!record.dir || record.restricted) return;
   const match=polyMatch(catalog,record.repo,record.path);
-  if (!match || record.revision!==match.revision || record.parts.length!==match.file.count) return;
-  if (match.file.parts.every((p,i)=>record.parts[i]===p.path &&
-      lstatSync(join(record.dir,p.path),{throwIfNoEntry:false})?.size===p.bytes)) {
-    return {...match,restricted:false};
-  }
+  if (!match || record.revision!==match.revision) return;
+  const offline={restricted:false,projectors:match.projectors.map(([hash,bytes,path])=>({hash,bytes,path}))};
+  const result=withProjector(offline,match.file,match.info,match.projectors);
+  const {parts}=transferSet(result.file);
+  if (record.parts.length===parts.length && parts.every((p,i)=>record.parts[i]===localName(p) &&
+      lstatSync(join(record.dir,localName(p)),{throwIfNoEntry:false})?.size===p.bytes)) return result;
 }
 
 export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSignal.timeout(18000), fresh=false) {
@@ -190,14 +240,13 @@ export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSigna
   let listing=!fresh && cached?.expires>Date.now() ? cached.listing : await hubFiles(repo,fetcher,signal,token);
   if(fresh==='resume' && listing.revision!==sha){
     const pinned=await metadata('/'+repo+'/revision/'+sha+'?blobs=true',fetcher,signal,token);
-    listing={revision:pinned.sha,files:modelFiles(pinned.siblings),restricted:!!(pinned.private || pinned.gated)};
+    listing={revision:pinned.sha,files:modelFiles(pinned.siblings),projectors:projectorFiles(pinned.siblings),restricted:!!(pinned.private || pinned.gated)};
   }
   const file=listing.files.find(f=>f.path===path);
   check(file && sha===listing.revision,changed);
   const poly=polyMatch(catalog,repo,path,file);
-  if (poly) return {file,restricted:listing.restricted,info:poly.info};
-  const pin=pins.find(row=>row.parts.length===file.count &&
-    row.parts.every(([hash,size],i)=>file.parts[i].hash===hash && file.parts[i].bytes===size));
+  if (poly) return withProjector(listing,poly.file,poly.info,poly.projectors);
+  const pin=pinFor(file);
   const layout=pins.find(row=>row.parts.length===file.count && row.parts.every(([,size],i)=>file.parts[i].bytes===size));
   const available=(catalog?.families??[]).filter(f=>f.available!==false && f.sizes?.length);
   let status='unknown',family,model,extra=0,arch;
@@ -229,7 +278,11 @@ export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSigna
       else throw e;
     }
   }
-  return {file,restricted:listing.restricted,info:{status,family,model,extra,arch}};
+  const version=available.find(f=>f.family===family)?.sizes.find(v=>v.model===model);
+  const compatible=pin ? [pin] : pins.filter(row=>row.family===family && (!model || row.model===model));
+  const readers=version?.images===false ? [] : compatible.flatMap(row=>row.projectors??[])
+    .filter(([, ,name])=>name.split('.').pop().toLowerCase()===path.split('.').pop().toLowerCase());
+  return withProjector(listing,file,{status,family,model,extra,arch},readers);
 }
 
 class Retryable extends Error {}
@@ -291,7 +344,11 @@ async function receive(part,path,url,token,fetcher,signal,progress,marks) {
           check(offset+chunk.length<=part.bytes,integrity);
           if(header) {
             header=Buffer.concat([header,chunk.subarray(0,65536-header.length)]);
-            if(header.length===65536 || offset+chunk.length===part.bytes){checkHeader(header);header=null;}
+            if(header.length===65536 || offset+chunk.length===part.bytes){
+              if (part.polyVerified) check(header.toString('ascii',0,4)==='GGUF',incompatible);
+              else checkHeader(header);
+              header=null;
+            }
           }
           for(let i=0;i<chunk.length;){
             const {bytesWritten}=await out.write(chunk,i,chunk.length-i,offset+i);
@@ -333,7 +390,8 @@ export async function downloadHub(args, root, signal, progress, fetcher=fetch, s
   const parent=await realpath(root);
   const dir=saved?.dir || await mkdtemp(join(parent,'hf-'));
   check(dirname(dir)===parent && /^hf-[\w-]{6}$/.test(basename(dir)) && await realpath(dir)===dir);
-  const paths=file.parts.map(part=>join(dir,basename(part.path)));
+  const set=transferSet(file);
+  const paths=set.parts.map(part=>join(dir,localName(part)));
   const cleanup=async()=>{
     if(await realpath(dir).catch(()=>null)!==dir)return;
     for(const p of paths)await unlink(p).catch(e=>{if(e.code!=='ENOENT')throw e;});
@@ -341,17 +399,18 @@ export async function downloadHub(args, root, signal, progress, fetcher=fetch, s
   };
   let done=0;
   try {
-    saved?.start(dir,file);
+    saved?.start(dir,set);
     const sizes=await Promise.all(paths.map(statPart));
     const disk=await statfs(dir);
-    check(file.bytes-sizes.reduce((a,b)=>a+b,0)+(saved?.extra??0)<=disk.bavail*disk.bsize,'Not enough free disk space.');
-    for(const [i,part] of file.parts.entries()){
+    check(set.bytes-sizes.reduce((a,b)=>a+b,0)+(saved?.extra??0)<=disk.bavail*disk.bsize,'Not enough free disk space.');
+    for(const [i,part] of set.parts.entries()){
       signal.throwIfAborted();
-      const report=n=>progress(basename(part.path),done+n,file.bytes);
+      const report=n=>progress(localName(part),done+n,set.bytes);
       report(sizes[i]);
       for(let attempt=0;;attempt++){
         try {
-          await receive(part,paths[i],remote(repo,sha,part),token,fetcher,signal,report,saved?.marks);
+          const url=part.source ? remote(part.source.repo,part.source.revision,part) : remote(repo,sha,part);
+          await receive(part,paths[i],url,part.source ? undefined : token,fetcher,signal,report,saved?.marks);
           break;
         } catch(e) {
           if(!saved || signal.aborted || !canRetry(e) || attempt>=3)throw e;
@@ -371,19 +430,24 @@ export async function downloadHub(args, root, signal, progress, fetcher=fetch, s
 export async function hubSelection(control, download, signal, catalog) {
   const {dir,paths,name,repo,file} = download;
   signal.throwIfAborted();
-  const options = {vision:'no',context:131072,kv:'int8',drafting:'off',loadAfter:false};
+  const options = {vision:file?.projector?'yes':'no',context:131072,kv:'int8',drafting:'off',loadAfter:false};
   const match=file && polyMatch(catalog,repo,file.path,file);
   if (match) {
     const {status,family,model}=match.info;
     check(status==='verified',incompatible);
-    check(paths.length===file.count && match.file.parts.every((p,i)=>paths[i]===join(dir,p.path)),integrity);
+    const set=transferSet(file);
+    check(paths.length===set.parts.length && set.parts.every((p,i)=>paths[i]===join(dir,localName(p))),integrity);
+    if(file.projector)check(match.projectors.some(([sha,size,name])=>file.projector.hash===sha &&
+        file.projector.bytes===size && file.projector.name===name),integrity);
     return {...options,family,model,gguf_dir:dir};
   }
-  const scan = await control.scan(dir,{pictures:false,draft:false,signal});
+  const flash=file && pinFor(file);
+  if(flash && ['qwen','coder','swift','gyro','unsloth'].includes(flash.family)) return {...options,family:flash.family,model:flash.model,gguf_dir:dir};
+  const scan = await control.scan(dir,{pictures:!!file?.projector,draft:false,signal});
   signal.throwIfAborted();
-  const build = scan.builds?.find(b => b.can_start && !b.custom && b.family && b.files?.some(f=>paths.includes(f.path)));
+  const build = scan.builds?.find(b => b.can_start && !b.custom && b.family && b.files?.some(f=>paths.slice(0,file?.count ?? paths.length).includes(f.path)));
   if (build && build.files.every(f=>paths.includes(f.path) && ['size','yes'].includes(f.verified))) {
-    const roles = Object.fromEntries(build.files.filter(f=>/^shard[12]$/.test(f.role)).map(f=>[f.role,f.path]));
+    const roles = Object.fromEntries(build.files.filter(f=>/^(?:shard[12]|mmproj)$/.test(f.role)).map(f=>[f.role,f.path]));
     const q4 = build.family === 'qwen4-35b-a3b' && roles.shard1;
     return {...options,family:build.family,model:build.model,...(build.family==='inkling-2-mini'?{context:32768}:{}),gguf_dir:q4 || paths.length>1 ? dir : paths[0],...(q4?{gguf_files:roles}:{})};
   }

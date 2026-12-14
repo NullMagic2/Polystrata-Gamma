@@ -20,22 +20,22 @@ for asset in assets[:-1]:
         raise ValueError(f"Local package checksum mismatch: {asset.name}")
 with sums.open("rb") as stream:
     expected[sums.name] = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
-if assets[0].name != "polystrata-gamma_0.2.28+poly.14-35_amd64.deb":
-    raise ValueError("Expected the revision 35 package")
+if assets[0].name != "polystrata-gamma_0.2.28+poly.14-40_amd64.deb":
+    raise ValueError("Expected the revision 40 package")
 os.environ["GH_REPO"] = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("debian", "Debian 13"), ("mint", "Linux Mint 22.3"), ("ubuntu", "Ubuntu 24.04 and 26.04 LTS")):
-    tag = f"v0.2.28-poly.14-35-{distro}"
-    release_title = f"Polystrata-γ · Revision 35 for {title}"
+    tag = f"v0.2.28-poly.14-40-{distro}"
+    release_title = f"Polystrata-γ · Revision 40 for {title}"
     notes = f"""Run local language models and chat on **{title} (amd64)** with Polystrata-γ. This release includes the Studio desktop interface and the PolyStrata poly.14 engine.
 
-## What’s new in revision 35
+## What’s new in revision 40
 
-- Choose **Offload context to RAM** in Models or Expert settings to keep a smaller portion of the conversation on the GPU. Your selected conversation length stays intact, up to the model’s maximum.
-- **Offload Engram to SSD** lets you choose the amount in 1 GiB steps or stream the entire table on compatible Qwen4 and Qwen3.8 Flash Next builds. The selector shows how much stays in RAM.
-- When Slate drives the primary GPU, the Poly engine allows a 4 GiB margin when sizing its GPU expert cache for the first prompt and other GPU work. System RAM remains driver-managed.
-- If the model server fails to answer the startup check, the desktop explains the problem in your language and keeps the diagnostic code under Details.
-
-This build passed automated tests and checks against local GGUF files. Live GPU generation has yet to be verified on revision 35.
+- Chat clears Stop and saves the final reply when the completion event arrives, even if the connection stays open.
+- Reopening a chat can recover a finished reply from a running host when the last saved token count was an estimate.
+- An earlier goal can no longer keep an ordinary completed reply open.
+- Use **Ctrl+V** to paste screenshots and prepare attachments while a reply streams. Compatible models can load a vision projector through **Read pictures**.
+- Set a shared RAM budget for context and Engram offloading. Automatic uses 40% of system RAM and you can choose a custom limit up to 90%.
+- The assistant can preview Linux GUI applications in a private display.
 
 ## Install or upgrade
 

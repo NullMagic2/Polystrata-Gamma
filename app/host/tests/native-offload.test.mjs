@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { withEngram, engramBytes, engramChoices, contextWindow, withContext } from '../server/poly-resources.mjs';
+import { createNativeControl } from '../server/native-control.mjs';
+import { offloadLaunch, withEngram, engramBytes, engramChoices, contextWindow, withContext } from '../server/poly-resources.mjs';
 import { nativeFixture, finishJob } from './helpers/native-fixture.mjs';
 
 // Minimal GGUF with a single 128-element Q4_0 row (72 payload bytes).
@@ -78,6 +79,22 @@ test('a split GGUF offers exact maximum plus whole GiB values below it, on compa
       assert.throws(()=>withEngram(model,'ssd-1',hw));
       assert.equal(withEngram(model,'direct',hw).env?.GAMMA_ENGRAM_SSD_BYTES,undefined);
     }
+    for (const model of [cfg,native,flash]) {
+      const base = {...model,args:[...model.args,'--max-context','393216','--kv-whole']};
+      const automatic = offloadLaunch(base,{},hw,base,24);
+      assert.equal(automatic.env.GAMMA_OFFLOAD_KEEP_MIB,'24576');
+      assert.equal(automatic.env.GAMMA_OFFLOAD_BUDGET_MIB,'0');
+      assert.equal(automatic.env.GAMMA_ENGRAM_SSD_BYTES,'auto');
+      assert.equal(automatic.args[automatic.args.indexOf('--kv-resident')+1],'32768');
+      assert.equal(automatic.args[automatic.args.indexOf('--max-context')+1],'393216');
+      assert.ok(!automatic.args.includes('--kv-whole'));
+      const explicit = offloadLaunch(base,{context_io:'gpu',engram_io:'ssd0'},hw,base,null,8192);
+      assert.equal(explicit.env.GAMMA_OFFLOAD_BUDGET_MIB,'8192');
+      assert.equal(explicit.env.GAMMA_ENGRAM_SSD_BYTES,'0');
+      assert.ok(explicit.args.includes('--kv-whole') || explicit.args[explicit.args.indexOf('--kv-resident')+1]==='0');
+      assert.ok(base.args.includes('--kv-whole'));
+      assert.equal(base.env,undefined);
+    }
     assert.equal(contextWindow(native),32768);
     assert.equal(contextWindow({...native,exe:'strata-q4-lite'}),undefined);
     assert.equal(engramChoices(native,{gpus:[]}).includes('ssd0'),false);
@@ -111,4 +128,19 @@ test('the picker caps context by model and offloads without shortening the conve
       }
     }
   }
+});
+
+test('custom offload budget persists globally, rejects oversized values and resets to 40%',async()=>{
+  const f=nativeFixture();
+  try {
+    const {maxMiB,defaultMiB,mib}=f.control.offloadBudget();
+    assert.equal(mib,null);
+    assert.ok(Math.abs(defaultMiB-maxMiB*4/9)<1);
+    for(const bad of [0,-1,1.3,'4096',maxMiB+1]) assert.throws(()=>f.control.saveOffloadBudget(bad));
+    f.control.saveOffloadBudget(maxMiB);
+    const restart=createNativeControl({directory:f.directory,defaultRepo:f.repo});
+    assert.equal(restart.state().offloadBudget.mib,maxMiB);
+    restart.saveOffloadBudget(null);
+    assert.equal(createNativeControl({directory:f.directory,defaultRepo:f.repo}).offloadBudget().mib,null);
+  } finally {await f.cleanup();}
 });

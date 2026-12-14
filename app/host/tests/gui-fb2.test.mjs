@@ -15,7 +15,7 @@ globalThis.window ??= globalThis; globalThis.localStorage ??= { getItem: () => n
 const { COMPACT_FILES_FROM, deliveryFolder, dirOf, rootOf } = await bundle('deliverables.ts');
 const LANGS = ['en', 'zh', 'ja', 'de', 'es', 'ru', 'pt', 'ko', 'fr', 'he'];
 
-test('1: Read pictures is a plain checkmark: no explanation, no download button; Load does the rest', () => {
+test('1: Read pictures is a visible switch: no explanation, no download button; Load does the rest', () => {
   const models = src('src/components/NativeModels.tsx');
   assert.match(models, /<strong>\{tr\("Read pictures"\)\}<\/strong>/);
   for (const gone of ['Understand photos, screenshots and charts', 'Turn it off to save memory', 'On by default', 'Download picture-reading files', 'Picture reading needs a few more files'])

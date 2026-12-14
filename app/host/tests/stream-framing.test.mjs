@@ -170,3 +170,62 @@ test('an error frame is surfaced rather than silently ending the turn', async ()
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test('local completion ends on [DONE] even if the engine leaves HTTP open', async () => {
+  const { proxyCompletion, home } = await loadCompletion();
+  const fixture = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(line('final') + 'data: {"choices":[{"finish_reason":"stop"}]}\n\n');
+    res.write('data: {"choices":[],"usage":{"completion_tokens":8,"prompt_tokens":11}}\n\ndata: [DO');
+    setImmediate(() => res.write('NE]\r\n\r\n'));
+  });
+  const port = await listen(fixture);
+  try {
+    const frames = [];
+    await proxyCompletion({ baseUrl: `http://127.0.0.1:${port}`, message: 'x',
+      onFrame: f => frames.push(f), signal: AbortSignal.timeout(1800) });
+    assert.equal(frames.filter(f => f.type === 'done').length, 1);
+    assert.equal(frames.at(-1).tokensOut, 8);
+    assert.equal(frames.at(-1).finishReason, 'stop');
+  } finally {
+    fixture.closeAllConnections();
+    fixture.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('visual and provider streams finish without waiting for a socket or reader cancellation', { timeout: 5000 }, async () => {
+  const { runVisualBrowserTurn } = await import('../server/visual-agent-loop.mjs');
+  const { createModelProviders } = await import('../server/model-providers.mjs');
+  const directory = await mkdtemp(join(tmpdir(), 'strata-end-'));
+  const chat = line('final') + 'data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":8}}\n\ndata: [DONE]\n\n';
+  const fixtures = {
+    visual: chat,
+    'openai-chat': chat,
+    'openai-responses': 'data: {"type":"response.output_text.delta","delta":"final"}\n\ndata: {"type":"response.completed","response":{"usage":{"output_tokens":8}}}\n\n',
+    anthropic: 'data: {"type":"content_block_delta","delta":{"text":"final"}}\n\ndata: {"type":"message_delta","usage":{"output_tokens":8}}\n\ndata: {"type":"message_stop"}\n\n',
+  };
+  try {
+    for (const [protocol, payload] of Object.entries(fixtures)) {
+      let cancelled = false;
+      const fetcher = async () => new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode(payload)); },
+        cancel() { cancelled = true; return new Promise(() => {}); },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+      const frames = [];
+      const options = { message: 'question', onFrame: f => frames.push(f), signal: AbortSignal.timeout(1500) };
+      const baseUrl = 'http://127.0.0.1:9876/v1';
+      if (protocol === 'visual') {
+        await runVisualBrowserTurn({ ...options, visualBrowser: { getState: () => null }, sessionId: 's', endpoint: { baseUrl, modelId: 'm' }, fetcher });
+      } else {
+        const service = createModelProviders({ directory, fetchImpl: fetcher });
+        const connection = service.save({ kind: 'custom', name: protocol, baseUrl, protocol, models: [{ id: 'm' }] }).connections.at(-1);
+        await service.stream({ ...options, selection: { connectionId: connection.id, modelId: 'm' } });
+      }
+      assert.equal(frames.at(-1).type, 'done', protocol);
+      assert.equal(frames.at(-1).tokensOut, 8, protocol);
+      assert.ok(cancelled, protocol);
+    }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

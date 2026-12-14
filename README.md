@@ -6,24 +6,24 @@ Polystrata-γ is a fork of [PolyStrata](https://github.com/simplexai-labs/PolySt
 - **Integrated desktop and chat.** Gamma restores the graphical interface that upstream PolyStrata removed. You can open the app, choose a model from your existing Strata library, set aside memory for other apps, and chat in the same window. [Upstream release notes](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.1)
 - **LoRA adapters.** In **Models**, choose a GGUF adapter trained for your base model and set its strength. The model manager provides an adapter selector across model families. Compatible gfx1100 engines apply the adapter in memory, so you only need one copy of the model on disk. Support depends on the model format and the tensors the adapter changes.
 - **Automatic desktop rendering.** Gamma lets WebKit and Mesa select rendering from the system’s EGL/GBM capabilities, including custom kernel drivers. If window startup fails, Gamma retries once with software rendering, smooth scrolling and simpler visual effects. [Rendering and troubleshooting](docs/GAMMA_RENDERING.md).
-- **Generation settings.** Adjust temperature and the DRY repetition penalty in **Models** or **Settings → Models**. Use the plus and minus buttons to change values by 0.1. The app shows how fractional token counts round to whole tokens. Save once to use the settings across local models.
+- **Generation settings.** Adjust temperature and the DRY repetition penalty in **Models** or **Settings → Models**. The sliders move in steps of 0.1. Expand **DRY settings** to adjust the base, allowed repetition and history. Save once to use the settings across local models.
 
 ![Polystrata-γ Studio showing an installed Qwen4 model and live VRAM and RAM readings](docs/images/polystrata-gamma-model-manager.png)
 
 ## Install on Linux
 
-Choose the release for your **amd64 (x86-64)** desktop. **Gamma revision 35** includes the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
+Choose the release for your **amd64 (x86-64)** desktop. **Gamma revision 40** includes the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
 
 | Distribution | Download |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-35-ubuntu) |
-| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-35-mint) |
-| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-35-debian) |
+| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-40-ubuntu) |
+| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-40-mint) |
+| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-40-debian) |
 
 Download the desktop package and `SHA256SUMS` from your release page. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14-35_amd64.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14-40_amd64.deb
 ```
 
 The bundled PolyStrata engine supports **gfx1100, gfx1101, gfx1102 and gfx1151**. Gamma’s additional Qwen4 DFlash2, Loop and LoRA engine builds target **gfx1100**, including the Radeon RX 7900 XTX. Install or select your base model in the app.
@@ -51,6 +51,8 @@ The catalog includes **ThinkingCap Qwen4-35B-A3B** with IQ4_XS, Q4_K_M, Q6_K, Q8
 ## Memory and storage
 
 In **Models**, choose your conversation length up to the model’s maximum. When **Offload context to RAM** is available, choose how much of that history stays on the GPU. For example, a 384K conversation can keep 32K on the GPU and use RAM for up to 352K more tokens. Longer prompts can take more time to process.
+
+**RAM for offloading** sets a shared budget for context and Engram across local models. Automatic uses 40% of system RAM. You can choose a custom limit up to 90%, and Gamma remembers it.
 
 **Offload Engram to SSD** controls how the engine reads a model’s Engram table. Keep the model on an SSD for fast direct reads. On compatible builds, choose the amount to read from disk in 1 GiB steps or select **All** for the entire table. The selector shows how much remains in RAM. The engine manages MoE expert placement separately.
 

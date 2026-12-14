@@ -22,3 +22,15 @@ test('a screenshot that is only in clipboard items is attached (#3748)', () => {
   assert.equal(pastedFiles({ files: [png], items: [{ kind: 'file', type: 'image/png', getAsFile: () => png }] }).length, 1, 'never twice');
   assert.deepEqual(pastedFiles({ files: [], items: [{ kind: 'string', type: 'text/plain', getAsFile: () => null }] }), []);
 });
+
+test('WebKit clipboard fallback picks one encoding per picture and skips text', async () => {
+  const { readPastedPictures } = await load('pasted-files');
+  const files = await readPastedPictures({ read: async () => [
+    { types: ['text/plain'] },
+    { types: ['image/jpeg', 'image/png'], getType: async type => new Blob([type], { type }) },
+    { types: ['image/webp'], getType: async type => new Blob([type], { type }) },
+  ] });
+  assert.deepEqual(files.map(f => f.type), ['image/png', 'image/webp']);
+  assert.equal(await files[0].text(), 'image/png');
+  assert.match(files[1].name, /-2.webp$/);
+});

@@ -310,7 +310,7 @@ export async function proxyCompletion({ baseUrl, message, history = [], systemPr
     : null;
 
   try {
-    for (;;) {
+    packets: for (;;) {
       const { done, value } = await reader.read();
       buffer += done ? decoder.decode() + '\n' : decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
@@ -320,7 +320,7 @@ export async function proxyCompletion({ baseUrl, message, history = [], systemPr
         const trimmed = line.trim();
         if (!trimmed.startsWith('data:')) continue;
         const payload = trimmed.slice(5).trim();
-        if (payload === '[DONE]') continue;
+        if (payload === '[DONE]') break packets;
         let parsed;
         try {
           parsed = JSON.parse(payload);
@@ -328,6 +328,7 @@ export async function proxyCompletion({ baseUrl, message, history = [], systemPr
           continue;
         }
         if (parsed.error) throw new Error(parsed.error.message ?? 'Inference failed.');
+        if(extra.gamma_live_id && parsed.gamma_follow_up) onFrame({type:'agent-follow-up',message:parsed.gamma_follow_up});
         if(parsed.strata_mcp)onFrame({type:'native-tool',event:parsed.strata_mcp});
         if(parsed.timings)timings=parsed.timings;
         if(parsed.choices?.[0]?.finish_reason)finishReason=parsed.choices[0].finish_reason;
@@ -363,6 +364,7 @@ export async function proxyCompletion({ baseUrl, message, history = [], systemPr
     streaming = false;
     if (metricsTicker) clearInterval(metricsTicker);
     stopListening();
+    void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 

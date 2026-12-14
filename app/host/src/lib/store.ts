@@ -284,6 +284,7 @@ const browserStorage: StorageLike = {
   key: index => localStorage.key(index),
   get length() { return localStorage.length; },
 };
+const interruptedReply = 'Response interrupted. Ask again to retry; the partial answer is kept.';
 /** A chat as the page works with it: a reply that was streaming when the page went away is marked interrupted, not left running. */
 function fixSession(raw: Session): Session {
   const session = repairSession(raw);   // a damaged or older chat file must never take the page down (missing date, title, message text)
@@ -294,7 +295,7 @@ function fixSession(raw: Session): Session {
     messages: (session.messages ?? []).map(message => message.streaming ? {
       ...message,
       streaming: false,
-      error: message.error ?? 'Response interrupted. Ask again to retry; the partial answer is kept.',
+      error: message.error ?? interruptedReply,
     } : message),
   };
 }
@@ -2289,7 +2290,7 @@ export async function approvePlan(sessionId: string, planId: string) {
 /** "Start as goal" (and Resume on a paused plan): the host streams the run like any chat turn. */
 export async function startPlanGoal(planId: string) { await sendMessage('', { planId }); }
 
-export async function sendMessage(text: string, options: { fromLoop?: boolean; goalAction?: 'resume'; planId?: string; shown?: string; title?: string; markdown?: boolean; reattach?: string; requestId?: string; wake?: boolean } = {}) {
+export async function sendMessage(text: string, options: { parked?: boolean; fromLoop?: boolean; goalAction?: 'resume'; planId?: string; shown?: string; title?: string; markdown?: boolean; reattach?: string; requestId?: string; wake?: boolean } = {}) {
   // `reattach`: a turn the host is still running for this chat (or finished while the page was away) is taken over again after a reload, not started.
   const reattach = options.reattach;
   if (state.streaming && !reattach) {
@@ -2320,8 +2321,9 @@ export async function sendMessage(text: string, options: { fromLoop?: boolean; g
     if (why) { pushToast('info', why.title, why.message); return; }
   }
   const pictureCheck=pictureStatus(nativeState(),state.remoteModel,state.providers);
-  if(!reattach&&pendingChatPhotos(state.activeSession).length&&!pictureCheck.ok){pushToast('error','This model cannot read pictures',tr(pictureCheck.message));return;}
-  const pictures=reattach?[]:takeChatPhotos(state.activeSession);
+  const useDraftPictures=!reattach && !options.parked && !options.fromLoop && !resume && !planStart;
+  if(useDraftPictures&&pendingChatPhotos(state.activeSession).length&&!pictureCheck.ok){pushToast('error','This model cannot read pictures',tr(pictureCheck.message));return;}
+  const pictures=useDraftPictures?takeChatPhotos(state.activeSession):[];
   const body=text.trim()||(pictures.length?'Describe this picture.':'');
   if(!body&&!resume&&!planStart&&!reattach)return;
 
@@ -2363,7 +2365,7 @@ export async function sendMessage(text: string, options: { fromLoop?: boolean; g
     .slice(-40);
   const provisionalTitle = shortTitle(body);
   const shouldAutoTitle = !reattach && !resume && !planStart && !options.title && prior.length === 0 && (state.sessions.find((s) => s.id === sessionId)?.messages.length ?? 0) === 0;
-  let turnFinished = false;
+  let terminal: 'done' | 'error' | undefined;
 
   patchSession(sessionId, (s) => reattach ? ({
     ...s,
@@ -2439,6 +2441,7 @@ export async function sendMessage(text: string, options: { fromLoop?: boolean; g
         workspaceId: workspaceIdForSession(state.workspaces, state.sessions.find(s => s.id === sessionId)) ?? state.activeWorkspace,
       },
       (frame) => {
+        if (terminal) return;
         // A line from the app itself carries `key` (the English sentence): shown in the person's language.
         if (frame.type === 'delta' && typeof frame.key === 'string') frame = { ...frame, text: tr(frame.key, Array.isArray(frame.values) ? frame.values : undefined) };
         const type = frame.type as string;
@@ -2581,37 +2584,45 @@ export async function sendMessage(text: string, options: { fromLoop?: boolean; g
           const said = typeof frame.key === 'string' ? tr(frame.key, Array.isArray(frame.values) ? frame.values : undefined) : failure!.message;
           const detail = typeof frame.details === 'string' && frame.details ? frame.details : failure && failure.kind !== 'plain' && failure.detail && failure.detail !== said ? failure.detail : undefined;
           patchAssistant((m) => ({ ...m, drafts: undefined, error: said, streaming: false, ...(typeof frame.code === 'string' ? { errorCode: frame.code } : {}), ...(detail ? { errorDetail: detail } : {}) }));
+          terminal = 'error';
         } else if (type === 'done') {
-          clearStatus(sessionId);
-          workFinished(state.doneSound, Number(frame.durationMs ?? performance.now() - started));
-          patchSession(sessionId, (sess) => ({
+          // Commit the last words, message state and usage in one session revision.
+          const durationMs = Number(frame.durationMs ?? performance.now() - started);
+          patchSession(sessionId, sess => ({
             ...sess,
+            updatedAt: new Date().toISOString(),
             tokensIn: sess.tokensIn + Number(frame.tokensIn ?? 0),
             tokensOut: sess.tokensOut + Number(frame.tokensOut ?? 0),
             statsAvailable: typeof frame.tokensIn === 'number' && typeof frame.tokensOut === 'number' && sess.messages.filter(m=>m.role==='assistant'&&!m.streaming).every(m=>typeof m.inputTokens==='number'),
+            messages: sess.messages.map((m): ChatMessage => m.id !== assistantId ? m : ({
+              ...m,
+              streaming: false,
+              drafts: undefined,
+              durationMs,
+              tokens: typeof frame.tokensOut === 'number' ? frame.tokensOut : undefined,
+              ttftMs: typeof frame.ttftMs === 'number' ? frame.ttftMs : undefined,
+              inputTokens: typeof frame.tokensIn === 'number' ? frame.tokensIn : undefined,
+              contextUsed: typeof frame.contextTokens === 'number' ? frame.contextTokens : undefined,
+              usageSource: frame.usageSource === 'reported' || frame.usageSource === 'demo' ? frame.usageSource : 'unavailable',
+              tps: typeof frame.tps === 'number' ? frame.tps : m.tps,
+              promptTps: typeof frame.promptTps === 'number' ? frame.promptTps : m.promptTps,
+            })),
           }));
-          patchAssistant((m) => ({
-            ...m,
-            streaming: false,
-            drafts: undefined,
-            durationMs: Number(frame.durationMs ?? performance.now() - started),
-            tokens: typeof frame.tokensOut === 'number' ? frame.tokensOut : undefined,
-            ttftMs: typeof frame.ttftMs === 'number' ? frame.ttftMs : undefined,
-            inputTokens: typeof frame.tokensIn === 'number' ? frame.tokensIn : undefined,
-            contextUsed: typeof frame.contextTokens === 'number' ? frame.contextTokens : undefined,
-            usageSource: frame.usageSource === 'reported' || frame.usageSource === 'demo' ? frame.usageSource : 'unavailable',
-            tps: typeof frame.tps === 'number' ? frame.tps : m.tps,
-            promptTps: typeof frame.promptTps === 'number' ? frame.promptTps : m.promptTps,
-          }));
-          turnFinished = true;
-          // The final text is in `state`: write it once now instead of waiting for the coalescing timer.
-          flushSessions();
+          terminal = 'done';
+          void flushSessions();
+          if (!frame.cancelled) workFinished(state.doneSound, durationMs);
         }
       },
       turnAbort.signal,
     );
+    if (!terminal) {
+      flushWaiting();
+      patchAssistant(m => ({ ...m, streaming: false, drafts: undefined,
+        error: turnAbort.signal.aborted ? m.error : m.error ?? interruptedReply }));
+    }
   } catch (err) {
     flushWaiting();
+    if (terminal) return; // a late transport or notification failure cannot undo a terminal frame
     if (reattach && (err as { status?: number } | null)?.status === 404) {
       // Nothing to take over (the turn ended and the host no longer holds it): the reply stays as the page had it.
       patchAssistant((m) => ({ ...m, streaming: false }));
@@ -2627,9 +2638,14 @@ export async function sendMessage(text: string, options: { fromLoop?: boolean; g
     }
   } finally {
     flushWaiting();
-    // A cancelled or failed turn is still worth keeping.
-    flushSessions();
-    if (turnFinished && state.autoChatTitle && shouldAutoTitle) {
+    // Release this turn before any optional work, even if the transport failed.
+    if (liveTurns.get(sessionId)?.abort === turnAbort) {
+      markTurn(sessionId, null);
+      clearStatus(sessionId);
+      removeAgentAsk(sessionId);
+    }
+    if (terminal !== 'done') void flushSessions();
+    if (terminal === 'done' && state.autoChatTitle && shouldAutoTitle) {
       const sessNow = state.sessions.find(s => s.id === sessionId);
       const reply = sessNow?.messages.find(m => m.id === assistantId);
       if (sessNow && sessNow.title === provisionalTitle && reply && !reply.error && reply.content.trim()) {
@@ -2646,9 +2662,6 @@ export async function sendMessage(text: string, options: { fromLoop?: boolean; g
         }).catch(() => {});
       }
     }
-    clearStatus(sessionId);
-    markTurn(sessionId, null);
-    removeAgentAsk(sessionId);
     const next = releasedMessages.get(sessionId)?.shift();
     if (next !== undefined) { if (!releasedMessages.get(sessionId)?.length) releasedMessages.delete(sessionId); setTimeout(() => void sendMessage(next), 0); }
   }
@@ -2771,7 +2784,7 @@ async function takeOverTurns() {
   // Cut-off replies of chats with no turn running: the most recent few, asked once each.
   const cut = state.sessions.filter(s => !live.has(s.id) && !liveTurns.has(s.id)).slice().sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)).slice(0, 12).flatMap(s => {
     const last = s.messages[s.messages.length - 1];
-    return last?.role === 'assistant' && last.requestId && last.usageSource === undefined && !last.local ? [{ id: s.id, requestId: last.requestId }] : [];
+    return last?.role === 'assistant' && last.requestId && (last.usageSource === undefined || (last.usageSource === 'estimated' && !!last.error)) && !last.local ? [{ id: s.id, requestId: last.requestId }] : [];
   });
   await Promise.allSettled(cut.map(c => sendMessage('', { reattach: c.id, requestId: c.requestId })));
 }

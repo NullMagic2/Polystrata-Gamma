@@ -25,9 +25,10 @@ test('what came in decides what the notice says', async () => {
 test('the composer says so when it cannot take a drop, and still takes it when idle', () => {
   const c = src('components/ComposerControls.tsx');
   assert.match(c, /import \{ busyDropKind \} from '\.\.\/lib\/busy-drop';/);
-  assert.match(c, /if \(!streaming && !reading\) \{ void addFilesLatest\.current\(incoming\); return; \}/);
+  assert.match(c, /if \(!reading\) \{ void addFilesLatest\.current\(incoming\); return; \}/);
   assert.ok(c.includes(`pushToast('warn', tr('${TITLE}'), tr('${BODY}'))`));
-  assert.doesNotMatch(c, /const dropped = \(e: Event\) => \{ if \(!streaming && !reading\) void/);
+  assert.match(c, /className="composer-add"[^>]+disabled=\{reading\}/);
+  assert.doesNotMatch(c, /!streaming && !reading/);
 });
 
 test('both sentences are in the catalog in all ten languages, with the language rules', () => {

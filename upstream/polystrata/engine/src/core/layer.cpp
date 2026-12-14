@@ -1,3 +1,4 @@
+#include "strata/core/offload_ram.hpp"
 
 // src/core/layer.cpp - the GDN layer, composed.  See the header for the operation order and its traps.
 #include "strata/core/layer.hpp"
@@ -927,6 +928,12 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         const uint64_t bytes = (uint64_t) pages * strata::kernels::kv_block_bytes(s, qsa_kv_format(st)) + 4 * 256;
         uint8_t* h = nullptr;
         uint8_t* d = nullptr;
+        auto& budget = strata::offload::pool();
+        std::lock_guard<std::mutex> guard(budget.mutex);
+        if (!budget.prepare(bytes, strata::offload::memory())) {
+            std::fprintf(stderr, "strata: %s\n", strata::offload::limit_error);
+            return 0;
+        }
         if ((h = kv_host_alloc(bytes)) == nullptr ||
             cudaHostGetDevicePointer((void**) &d, h, 0) != cudaSuccess) {
             // both cudaHostRegister and cudaHostAlloc were refused (kv_host_alloc): usually not enough free RAM
@@ -936,6 +943,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
                                  (double) g_kv_host_bytes / 1073741824.0);
             return 0;
         }
+        budget.pinned.emplace(h,bytes); // native host KV lives for the process
         g_kv_host_bytes += bytes;
         st.host_cpu_base = h;
         st.host_device_base = d;

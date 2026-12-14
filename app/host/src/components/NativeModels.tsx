@@ -2,6 +2,7 @@ import { contextSizes, offloadOptions } from '../lib/offload-options';
 import { driverManagesMemory } from '../lib/driver-reserve';
 import { ModelManager } from './ModelManager';
 import { useLocation } from '../lib/router';
+import { OffloadBudgetPicker } from "./OffloadBudgetPicker";
 import { GlobalSampling } from "./GlobalSampling";
 import { LoopPicker } from "./LoopPicker";
 import { LoraPicker, DEFAULT_LORA_SCALE } from "./LoraPicker";
@@ -243,7 +244,16 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
                 setContext(defaultContext(contextList));
         }
     }, [selectedSize?.id, installed?.model, installed?.ready, installed?.context, installed?.contextChosen, installed?.kv, installed?.lowRamMode, installed?.drafting, installed?.lingMtp, installed?.lingSkip, installed?.q4Loop, installed?.flashLoop, installed?.loraAdapter, installed?.loraScale, installed?.resourceProfile]);    // drafting too: the saved choice that arrives after the page opened (an app restart) is the one shown, not Auto (0.2.15 release test)
-    const pickVision = (next: string) => { if (selectedSize) visionPicks.current.set(selectedSize.id, next); setVision(next); };
+    const visionDevices = useRef(new Map<string, string>());
+    const pickVision = (next: string) => {
+        if (selectedSize) {
+            if (next === 'no' && vision !== 'no') visionDevices.current.set(selectedSize.id, vision);
+            visionPicks.current.set(selectedSize.id, next);
+        }
+        setVision(next);
+    };
+    const readingPictures = !noReader && vision !== 'no';
+    const visionChanged = loadedSelected && !noReader && !!loadedSelected.vision !== readingPictures;
     useEffect(() => { if (jobId && job?.state === 'done' && job.id !== toastedJob && (job.kind === 'load' || job.kind === 'install')) {
         setToastedJob(job.id);
         selectRemoteModel(null);
@@ -277,7 +287,8 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
             ...(selectedDraft ? { drafting: selectedDraft, ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(isQ4Selected && q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? {q4_loop:q4Loop} : {}) } : isLingSelected && (lingMtp !== (installed?.lingMtp ?? 'auto') || lingSkip !== (installed?.lingSkip ?? 'off')) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { ling_mtp: lingMtp } : {}), ...(lingSkip !== (installed?.lingSkip ?? 'off') ? { ling_skip: lingSkip } : {}) } : isQ4Selected && (lingMtp !== (installed?.lingMtp ?? 'auto') || (q4Own && q4Loop !== (installed?.q4Loop ?? 'off'))) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { q4_mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? { q4_loop: q4Loop } : {}) } : {}),
             ...loraValues,
         };
-        const result = await nativeAction<NativeJob>('operations', { kind: 'load', args: { model: selectedSize.id, resourceProfile, vision: selectedSize?.images ? vision : 'no', ...(noReader ? { visionUnavailable: true } : {}), ...(contextPicked && !installed.contextChosen ? { contextChosen: true } : {}), multiple: expert && multiple, ...(Object.keys(loadValues).length ? { values: loadValues } : {}), ...(roleCards.length > 1 ? (roles && (customRoles || savedDiffers) ? { gpuRoles: effectiveRoles, ...(!isHy4Selected ? { layerSplit: expert && cardsGpus.length > 1 ? split : 'auto' } : {}) } : cardsGpus.length ? { gpus: cardsGpus, gpusFromRecommendation: true, ...(!isHy4Selected ? { layerSplit: expert && cardsGpus.length > 1 ? split : 'auto' } : {}) } : {}) : {}) } });
+        const result = await nativeAction<NativeJob>('operations', { kind: 'load', args: { model: selectedSize.id, resourceProfile, vision: selectedSize?.images ? vision : 'no', ...(noReader ? { visionUnavailable: true } : {}), ...(contextPicked && !installed.contextChosen ? { contextChosen: true } : {}), multiple: expert && multiple, ...(Object.keys(loadValues).length ? { values: loadValues } : {}), ...(flashLoopReady && flashLoop !== 'off' && roleCards.length === 1 ? { gpus: [roleCards[0].index] } :
+                roleCards.length > 1 ? (flashLoopReady && flashLoop !== 'off' || roles && (customRoles || savedDiffers) ? { gpuRoles: effectiveRoles, ...(!isHy4Selected ? { layerSplit: expert && cardsGpus.length > 1 ? split : 'auto' } : {}) } : cardsGpus.length ? { gpus: cardsGpus, gpusFromRecommendation: true, ...(!isHy4Selected ? { layerSplit: expert && cardsGpus.length > 1 ? split : 'auto' } : {}) } : {}) : {}) } });
         setJobId(result.id);
     }
     else {
@@ -379,6 +390,8 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
             </div>
             {installed && (canOffload || engramMode) && (
                 <div className="studio-fields studio-offload">
+                    {native?.offloadBudget && (canOffload || installed.engramChoices?.includes('ssd0')) &&
+                        <OffloadBudgetPicker budget={native.offloadBudget} disabled={!!active}/>}
                     {canOffload && <div className="native-choice__col">
                         <span className="native-choice__label">{tr("Offload context to RAM")}</span>
                         <Select ariaLabel={tr("Offload context to RAM")} value={contextMode ?? 'auto'} disabled={!!active}
@@ -395,6 +408,23 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
                 </div>
             )}
        {tr(!driverReserve && (!isHy4Selected || isLingSelected || isQ4Selected) ? <div className="native-choice__col studio-resource"><span className="native-choice__label"><Icon name="gauge" size={17}/>{tr("Computer use")}</span><div className="native-resource-choice"><button aria-pressed={resourceProfile === 'work'} data-selected={resourceProfile === 'work'} onClick={() => setResourceProfile('work')}><Icon name="computer" size={20}/><span><strong>{tr("Leave room for my work")}</strong><small>{tr(isQ4Selected ? qwen4RamReserveHint("work") : "Keeps 5-8 GB of memory free for other programs.")}</small></span>{tr(resourceProfile === 'work' ? <Icon name="check" size={15}/> : null)}</button><button aria-pressed={resourceProfile === 'performance'} data-selected={resourceProfile === 'performance'} onClick={() => setResourceProfile('performance')}><Icon name="bolt" size={20}/><span><strong>{tr("Full performance")}</strong><small>{tr(isQ4Selected ? qwen4RamReserveHint("performance") : "Give PolyStrata priority")}</small></span>{tr(resourceProfile === 'performance' ? <Icon name="check" size={15}/> : null)}</button></div></div> : null)}
+            {selectedSize?.images || noReader ? <>
+                <div className="studio-vision">
+                    <span id="studio-vision-label"><Icon name="image" size={17}/><strong>{tr("Read pictures")}</strong></span>
+                    {expert && !isHy4Selected && selectedSize?.images_reader !== 'cpu' && readingPictures ?
+                        <Select ariaLabel={tr("Image encoder device")} value={vision} disabled={!!active || pending}
+                            options={[{ value: 'yes', label: 'Automatic' }, { value: 'gpu', label: 'GPU' }, { value: 'cpu', label: 'CPU' }]} onChange={pickVision}/> : null}
+                    {visionChanged && <Btn size="sm" icon="refresh" disabled={pending || listPending || !installed?.ready || !native?.available || !!active}
+                        onClick={() => void load()}>{tr("Reload to apply")}</Btn>}
+                    <button type="button" className="studio-vision-switch" role="switch" aria-labelledby="studio-vision-label"
+                        aria-checked={readingPictures} disabled={noReader || !!active || pending}
+                        title={noReader ? tr("Needs an engine update") : undefined}
+                        onClick={() => pickVision(readingPictures ? 'no' : visionDevices.current.get(selectedSize?.id ?? '') ?? installed?.visionDevice ?? 'yes')}>
+                        {tr(readingPictures ? "On" : "Off")}
+                    </button>
+                </div>
+                {vision !== 'no' && !noReader && !active && loadedSelected?.picturesNote ? <p className="small muted native-vision-note" role="status">{tr(loadedSelected.picturesNote)}</p> : null}
+            </> : null}
             <StudioSection icon="layers" label={tr('LoRA adapter')}
                 value={loraAdapter === 'off' ? tr('Off') : loraAdapter.split(/[\\/]/).pop()}>
       {selectedSize ? <LoraPicker adapter={loraAdapter} scale={loraScale} lora={native?.lora} disabled={!!active} onAdapterChange={setLoraAdapter} onScaleChange={setLoraScale}/> : null}
@@ -403,10 +433,12 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
           </> : null}
           <StudioSection icon="cpu" label={tr('This computer')} value={mainCard?.name}>
             <PcComputer memoryReserve={driverReserve ? {ramGiB: 0, gpuMiB: 0} : isQ4Selected ? qwen4WorkReserve(resourceProfile,pcRam,pcVram,native?.ramReserveGiB??installed?.ramReserveGiB,installed?.vramReserveMiB,q4?.backend === 'metal' || pcGpu?.uma === true) : undefined} gpuName={pcGpu?.name} {...memory} loaded={loadedModels} selectedLoaded={!!selectedSize && loadedModels.some(m => m.id === selectedSize.id)} inUse={keptModels.length ? { ramGb: Math.round(keptRam), vramGb: Math.round(keptVramOn(chosenCards)) } : null} fit={selectedSize ? fitOn(selectedSize, labelHardware, true, { context, kv }) : null}/>
+            {native?.hardware?.displayOnly?.map(card => <p key={card.render} className="small muted native-cards__note">
+              <strong>{card.name}</strong> · {card.driver} · {tr('Display only · unavailable for inference')}
+            </p>)}
             {selectedSize && <>
       {roleCards.length > 1 ? <GpuRoles cards={roleCards} roles={effectiveRoles} custom={customRoles} recommendedRoles={recommended.roles} vendor={engineVendor} disabled={!!active} onChange={changeRoles} onBack={backToRecommended} memoryGb={selectedSize ? memoryNeeded(selectedSize) || null : null} ramGb={pcRam} spillGb={selectedSize ? fitOn(selectedSize, fitHardware).spillGb : 0} usedBy={i => usedBy([i])}/> : null}
       {tr(roleCards.length > 1 && (native?.hardware?.gpus ?? []).length > roleCards.length ? <p className="small muted native-cards__note">{tr('Not used: {0} (another make of graphics card than this engine drives).', [(native?.hardware?.gpus ?? []).filter(g => !roleCards.some(r => r.index === g.index && r.vendor === g.vendor)).map(g => g.name).join(', ')])}</p> : null)}
-      {tr(selectedSize?.images || noReader ? <><div className="native-image-reading"><label title={noReader ? tr("Needs an engine update") : undefined}><input type="checkbox" checked={!noReader && vision !== 'no'} disabled={noReader || !!active} onChange={e => pickVision(e.target.checked ? 'yes' : 'no')}/><span><strong>{tr("Read pictures")}</strong></span></label>{tr(expert && !isHy4Selected && vision !== 'no' ? <Select ariaLabel={tr("Image encoder device")} value={vision === 'yes' ? 'yes' : vision} options={[{ value: 'yes', label: 'Automatic' }, { value: 'gpu', label: 'GPU' }, { value: 'cpu', label: 'CPU' }]} onChange={pickVision}/> : null)}</div>{tr(vision !== 'no' && !noReader && !active && loadedSelected?.picturesNote ? <p className="small muted native-vision-note" role="status">{tr(loadedSelected.picturesNote)}</p> : null)}</> : null)}
             </>}
           </StudioSection>
           {selectedSize && <>

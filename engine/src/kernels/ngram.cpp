@@ -1,3 +1,4 @@
+#include "strata/core/offload_ram.hpp"
 // src/kernels/ngram.cpp - P2.S4: the PLE n-gram hash and the IQ4_NL table read.
 //
 // See include/strata/kernels/ngram.hpp for the semantics, the rival readings, and the note on MADV_RANDOM.
@@ -526,7 +527,10 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
                 std::fprintf(stderr, "strata: the memory this program may lock was %llu MiB; raised to %llu MiB for the PLE table\n",
                              (unsigned long long) (rl.rlim_cur >> 20), (unsigned long long) (want >> 20));
         }
-        if (mlock((const void*) a0, a1 - a0) == 0) {
+        if (!strata::offload::fits(a1 - a0)) {
+            // Automatic RAM mode may fall back to reclaimable file pages.
+            std::fprintf(stderr, "strata: keeping Engram pages reclaimable to preserve RAM headroom\n");
+        } else if (mlock((const void*) a0, a1 - a0) == 0) {
             impl_->locked = true;
         } else {
             const int why = errno;

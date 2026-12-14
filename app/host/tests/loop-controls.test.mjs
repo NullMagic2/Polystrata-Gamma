@@ -41,3 +41,16 @@ test('Flash Next uses its own adapter, both extra-pass choices and one drafter',
  assert.equal(flashNextLoopReady({gpus:[]},root),false);
  const other={...cfg,model_name:'qwen4-35b-a3b-ud-iq4_xs',flash_loop:'on'};assert.equal(withFlashNextLoop(other,hw,root),other);
 }));
+test('Flash Next validates the active HIP card independently of desktop memory coordination',()=>fixture(root=>{
+ const cfg={backend:'hip',model_name:'qwen3.8-flash-next-iq3_s',flash_loop:'on',drafting:'off'};
+ for(const index of [0,1]){
+  const gpu={index,arch:'gfx1100',usable:true,vendor:'amd',reservation_driver:'slate_xtx_7900'};
+  const hardware={gpus:[{index:1-index,arch:'gfx1103',usable:false},gpu]};
+  for(const selection of [{},{gpu:index},{gpu:[String(index)]}]){
+   assert.equal(withFlashNextLoop({...cfg,...selection},hardware,root).gpu,index);
+  }
+  for(const selection of [{gpu:1-index},{gpu:[0,1]},{gpu:[]},{gpu_none:true},{gpu:index,hip_ordinal:1-index}]){
+   assert.throws(()=>withFlashNextLoop({...cfg,...selection},hardware,root),/GPU selection failed/);
+  }
+ }
+}));

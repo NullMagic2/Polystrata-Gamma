@@ -77,8 +77,11 @@ export function agentPromptFor(platform = process.platform, { modelNames = false
  */
 export function standardPreset({ platform = process.platform, search = false, off = new Set(), skillsDir = null, skillTool = true, compaction = [], compactionLimits = {}, modelNames = false } = {}) {
   const windows = platform === 'win32';
+  const preview = platform === 'linux' && !off.has('shell') && !off.has('files')
+    ? '\n\nTo inspect a native Linux GUI, run `polystrata-preview -- ./program [args]` in the shell. It uses a private display, waits for a window, saves a PNG and closes the program. Inspect the returned path with read_image if available. For manual Xvfb tests force GDK_BACKEND=x11 and QT_QPA_PLATFORM=xcb.'
+    : '';
   const plugins = [
-    { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: agentPromptFor(platform, { modelNames }), complete: true, includeRuntimeContext: false } },
+    { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: agentPromptFor(platform, { modelNames }) + preview, complete: true, includeRuntimeContext: false } },
     { id: 'agent-instructions', name: '@deepseek-ai/dsh-agent-instructions', config: { maxBytes: 65536 } },
     { id: 'time-context', name: '@deepseek-ai/dsh-time-context' },
     windows

@@ -83,11 +83,12 @@ export function createHubTransfer({directory,root,installRoot,control,catalog,in
       dir:record.dir,extra:info.extra,checked,
       marks:info.status==='verified' && installRoot ? join(installRoot(),'marks') : null,
       start(dir,set){
-        const parts=set.parts.map(p=>basename(p.path));
+        const parts=set.parts.map(p=>p.name ?? basename(p.path));
         const identities=record.identities??{};
+        if(record.dir && record.parts.some((name,i)=>name!==parts[i]))throw new Error('File integrity check failed.');
         for(const name of parts){
           const path=join(dir,name);
-          if(!record.dir){
+          if(!record.dir || (name===set.projector?.name && !record.parts.includes(name))){
             closeSync(openSync(path,'wx',0o600));
             identities[name]=identity(path);
           }

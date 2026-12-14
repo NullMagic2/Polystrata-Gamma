@@ -99,27 +99,30 @@ export async function streamPost(
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let idx: number;
-    while ((idx = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, idx).trim();
-      buffer = buffer.slice(idx + 1);
-      if (!line) continue;
-      try {
-        onFrame(JSON.parse(line) as Record<string, unknown>);
-      } catch {
-        /* ignore partial frame */
+  // A chat response has its own end marker. A proxy can keep HTTP open after
+  // that marker, and even cancelling the reader can take another round trip.
+  const dispatch = (line: string) => {
+    if (!line) return false;
+    let frame: Record<string, unknown>;
+    try { frame = JSON.parse(line); } catch { return false; }
+    if (!frame || typeof frame !== 'object') return false;
+    onFrame(frame);
+    return frame.type === 'done' || frame.type === 'error';
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      buffer += done ? decoder.decode() + '\n' : decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (dispatch(line)) return;
       }
+      if (done) return;
     }
-  }
-  if (buffer.trim()) {
-    try {
-      onFrame(JSON.parse(buffer.trim()) as Record<string, unknown>);
-    } catch {
-      /* ignore */
-    }
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }

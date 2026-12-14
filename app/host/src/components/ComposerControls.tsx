@@ -130,8 +130,9 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
                     skipped++;
                     continue;
                 }
-                if (!directory && photoTypes.test(file.name) && pictures.ok) {
+                if (!directory && ['image/png','image/jpeg','image/webp'].includes(file.type)) {
                     await attachChatPhoto(file, session?.id);
+                    if (!pictures.ok) pushToast('info', tr(pictures.message));
                     continue;
                 }
                 if (!directory && session?.id && /\.pdf$/i.test(file.name) && file.size <= 12 * 1024 * 1024) {
@@ -146,7 +147,7 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
                 if (!directory && (photoTypes.test(file.name) || /\.pdf$/i.test(file.name))) {
                     await openFile(file);
                     if (photoTypes.test(file.name))
-                        onError(`${pictures.ok ? '' : tr(pictures.message)} ${tr('It is open in preview.')}`);
+                        onError(tr('It is open in preview.'));
                     continue;
                 }
                 if (!textTypes.test(file.name) || bytes + file.size > 256 * 1024) {
@@ -178,7 +179,7 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
     useEffect(() => {
         folder.current?.setAttribute('webkitdirectory', '');
         const key = (e: KeyboardEvent) => {
-            if (!e.defaultPrevented && (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a' && !document.querySelector('.dialog-layer') && !streaming && !reading) {
+            if (!e.defaultPrevented && (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a' && !document.querySelector('.dialog-layer') && !reading) {
                 e.preventDefault();
                 files.current?.click();
             }
@@ -187,8 +188,8 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
         const preview = () => previewFile.current?.click();
         const dropped = (e: Event) => {
             const incoming = (e as CustomEvent<File[]>).detail ?? [];
-            if (!streaming && !reading) { void addFilesLatest.current(incoming); return; }
-            // #5960: not taken while an answer is written or a file is read; it used to vanish without a word.
+            if (!reading) { void addFilesLatest.current(incoming); return; }
+            // Give feedback if a previous file is still being read.
             const kind = busyDropKind(incoming);
             if (kind === 'picture') pushToast('warn', tr('Picture not added'), tr('PolyStrata is still busy with this chat. Add the picture again when it is done.'));
             else if (kind === 'file') pushToast('warn', tr('The file was not added'), tr('Try dropping it again.'));
@@ -198,13 +199,13 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
         window.addEventListener('strata:open-website', website);
         window.addEventListener('strata:open-preview', preview);
         return () => { window.removeEventListener('strata:drop-files', dropped); window.removeEventListener('keydown', key); window.removeEventListener('strata:open-website', website); window.removeEventListener('strata:open-preview', preview); };
-    }, [streaming, reading]);
+    }, [reading]);
     return <>
     <Dialog open={toolsOpen} compact title={tr("Enable connected tools?")} onClose={() => setToolsOpen(false)} actions={<><Btn onClick={() => setToolsOpen(false)}>{tr("Keep tools off")}</Btn><Btn variant="primary" onClick={() => { setChatPreferences(session?.id, mode.value === 'chat' || mode.value === 'plan' ? { useTools: true, mode: 'manual' } : { useTools: true }); setToolsOpen(false); }}>{tr("Enable tools")}</Btn></>}><p>{tr("Connected servers can act on the resources you configured. Calls run automatically when the model chooses them, and their results appear in chat.")}</p><p className="small muted">{tr(mode.value === 'chat' || mode.value === 'plan' ? "This switches this conversation to Ask first mode. Servers:" : "Uses your current conversation mode. Servers:")}{' '}{tr((nativeModel?.metrics?.mcp?.servers ?? []).map((s: any) => s.name).join(', '))}.</p></Dialog>
     <input ref={files} type="file" multiple hidden accept={FILE_ACCEPT} onChange={e => { void addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }}/>
     <input ref={folder} type="file" multiple hidden onChange={e => { void addFiles(Array.from(e.target.files ?? []), true); e.target.value = ''; }}/>
     <input ref={previewFile} type="file" hidden onChange={e => { void openFile(e.target.files?.[0]); e.target.value = ''; }}/>
-    <button ref={trigger} className="composer-add" aria-label={tr("Add or open")} title={tr("Add or open")} disabled={reading || streaming} aria-haspopup="menu" aria-expanded={menu} onClick={() => { setPreferences(null); setMenu(v => !v); }}><Icon name="plus" size={20}/></button>
+    <button ref={trigger} className="composer-add" aria-label={tr("Add or open")} title={tr("Add or open")} disabled={reading} aria-haspopup="menu" aria-expanded={menu} onClick={() => { setPreferences(null); setMenu(v => !v); }}><Icon name="plus" size={20}/></button>
     {<button ref={thinkingTrigger} className="composer-choice composer-effort" disabled={apiOnlyDefault} title={tr(apiOnlyDefault ? "Reasoning uses the API provider’s defaults." : undefined)} aria-label={tr("Reasoning effort: {0}", [apiOnlyDefault ? tr('Provider default') : effort])} aria-haspopup="menu" aria-expanded={preferences === 'thinking'} onClick={() => { setMenu(false); setPreferences(v => v === 'thinking' ? null : 'thinking'); }}><Icon name="thinking" size={15}/><span>{tr(apiOnlyDefault ? 'Default' : effort)}</span><Icon name="chevron" size={12}/></button>}
     <button ref={modeTrigger} className="composer-choice composer-mode" aria-label={tr("Mode: {0}", [tr(mode.label)])} aria-haspopup="menu" aria-expanded={preferences === 'mode'} onClick={() => { setMenu(false); setPreferences(v => v === 'mode' ? null : 'mode'); }}><ModeDuotoneIcon mode={mode.value} size={15}/><span>{tr(mode.label)}</span><Icon name="chevron" size={12}/></button>
     <span className="spacer"/>

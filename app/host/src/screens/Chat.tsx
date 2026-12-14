@@ -23,6 +23,7 @@ import { PreviewResizeHandle } from '../components/PreviewResizeHandle';
 import { DEFAULT_PREVIEW_FRACTION, PREVIEW_SPLIT_KEY, previewWidth } from '../lib/preview-layout';
 import { ComposerControls } from '../components/ComposerControls';
 import { ChatPhotos } from '../components/ChatPhotos';
+import { pictureStatus } from '../lib/pictures';
 import { useChatPhotos, removeChatPhoto } from '../lib/chat-photos';
 import { nativeState, useNative } from '../lib/native';
 import { COMPACT_FILES_FROM, fileAction, mainResult, previewOf } from '../lib/deliverables';
@@ -33,7 +34,8 @@ import { StatusLine } from '../components/StatusLine';
 import { GoalBar } from '../components/GoalBar';
 import { PlanCard, PlanPanel, QueuedMessages } from '../components/PlanCard';
 import { FolderChip } from '../components/FolderChip';
-import { DropZone, DROP_EVENT, pastedFiles } from '../components/DropZone';
+import { DropZone, DROP_EVENT } from '../components/DropZone';
+import { pastedFiles, readPastedPictures } from '../lib/pasted-files';
 import { ActivityLine, DraftLines, FileCard, FilesSummary, SkillsUsed, WorkingFiles } from '../components/Deliverables';
 import { queueMessage, usePlan, usePlanQuiet } from '../lib/plan';
 import { plainFailureText } from '../lib/plain-errors';
@@ -116,7 +118,7 @@ export function ChatScreen() {
             return;
         const next = takeParked(session.id);
         if (next !== undefined)
-            void sendMessage(next);
+            void sendMessage(next, { parked: true });
     }, [streaming, parked?.length, session?.id, activeId]);
     const composerRef = useRef<ComposerHandle | null>(null);
     const steering = useRef(new Set<string>());
@@ -571,7 +573,7 @@ export function ChatScreen() {
         if (scroller.current?.querySelector('.usage-home'))
             textarea.current?.focus({ preventScroll: true });
     }, [setupVisible, readyForChat, session?.id, messageCount]);
-    const submit = useCallback((rawDraft: string, actions: { setDraft: (v: string) => void; clearAttachments: () => void; getDraft: () => string }, attachments?: { id: string; name: string; kind: 'text' | 'pdf'; content?: string }[]) => {
+    const submit = useCallback((rawDraft: string, actions: { setDraft: (v: string) => void; clearAttachments: () => void; getDraft: () => string }, attachments?: { id: string; name: string; kind: 'text' | 'pdf'; content?: string }[], force = false) => {
         // While a QuestionCard is waiting above the composer, direct keyboard input to the question card instead of refusing with "still answering" (#6668).
         if (session && getState().agentAsks[session.id]?.length) {
             const askInput = document.querySelector<HTMLInputElement>('.askq .askq__own:not(:disabled)');
@@ -581,6 +583,12 @@ export function ChatScreen() {
         const pdfNote = (attachments ?? []).filter(a => a.kind === 'pdf').map(a => `Attached PDF: ${a.name}`).join('\n');
         const extraText = (attachments ?? []).filter(a => a.kind === 'text' && a.content).map(a => a.content).join('\n\n');
         const text = [pdfNote, extraText, rawDraft.trim()].filter(Boolean).join('\n\n');
+        if (streaming && (queuedPhotos.length || attachments?.length)) return;
+        if (queuedPhotos.length) {
+            const { remoteModel, providers } = getState();
+            const status = pictureStatus(nativeState(), remoteModel, providers);
+            if (!status.ok) { pushToast('info', tr(status.message)); return; }
+        }
         if (text === '/pause-for-update') { actions.setDraft(''); actions.clearAttachments(); void pauseForUpdate(); return; }
         if (text === '/resume-agents') { actions.setDraft(''); actions.clearAttachments(); void resumeAfterUpdate(); return; }
         if (!text && !queuedPhotos.length)
@@ -589,20 +597,23 @@ export function ChatScreen() {
             // Typed while a goal runs: it waits in the queue, shown under the conversation. With no goal running there is nothing to queue behind.
             if (!text || !session)
                 return;
-            const plan = busyPlan(whileBusy);
+            const plan = force ? 'steer' : busyPlan(whileBusy);
             const out = quotedMessage(quotes, text, numberQuotes);
             if (plan === 'steer') {
                 const id = session.id;
                 const key = `strata.chat-draft.${id}`;
                 if (steering.current.has(id)) return;
                 steering.current.add(id);
-                // Pictures use the ordinary send path. Leave them attached for the parked message.
-                const sent = queuedPhotos.length ? Promise.resolve(false) : steerMessage(id, out);
+                const sent = steerMessage(id, out);
                 void sent.then(delivered => {
+                    if (!delivered && force) {
+                        pushToast('info', tr('Could not send during this response. Your draft is still here.'));
+                        return;
+                    }
                     if (!delivered) parkMessage(id, out);
                     if (sessionStorage.getItem(key) === rawDraft || actions.getDraft() === rawDraft) {
                         sessionStorage.removeItem(key);
-                        if (getState().activeSession === id) { actions.setDraft(''); actions.clearAttachments(); }
+                        if (getState().activeSession === id) actions.setDraft('');
                     }
                     if (getState().quotes[id] === quotes) clearQuotes(id);
                 }, error => {
@@ -808,7 +819,7 @@ function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, on
     composerRef: React.RefObject<ComposerHandle | null>;
     loaded: boolean;
     streaming: boolean;
-    onSubmit: (rawDraft: string, actions: { setDraft: (v: string) => void; clearAttachments: () => void; getDraft: () => string }, attachments?: ComposerAttachment[]) => void;
+    onSubmit: (rawDraft: string, actions: { setDraft: (v: string) => void; clearAttachments: () => void; getDraft: () => string }, attachments?: ComposerAttachment[], force?: boolean) => void;
     onKey: (e: React.KeyboardEvent) => void;
     session: Session | null;
     onPreview: (a: PreviewArtifact) => void;
@@ -903,7 +914,8 @@ function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, on
     }, [composerRef, setDraft]);
     const clearDraft = useCallback(() => setDraft(''), [setDraft]);
     const clearAttachments = useCallback(() => setAttachedFiles([]), []);
-    const handleSend = useCallback(() => onSubmit(draftRef.current, { ...actionsRef.current, clearAttachments }, attachedRef.current), [onSubmit, clearAttachments]);
+    const sendDraft = useCallback((force: boolean) => onSubmit(draftRef.current, { ...actionsRef.current, clearAttachments }, attachedRef.current, force), [onSubmit, clearAttachments]);
+    const handleSend = () => sendDraft(false);
     const photos = useChatPhotos(session?.id), nativeReady = useNative(n => !!n?.instances.some(i => i.status === 'ready'));
     const defaultMode = useStore(s => s.chatDefaults.mode);
     const chatMode = session?.preferences?.mode ?? defaultMode;
@@ -912,6 +924,37 @@ function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, on
     const whileBusy = useStore(s => s.whileBusy), parkedList = useStore(s => (session ? s.parked[session.id] : undefined)) ?? NO_PARKED;
     const quoteList = useStore(s => (session ? s.quotes[session.id] : undefined)) ?? NO_QUOTES;
     const awaitingQuestion = useStore(s => !!(session && s.agentAsks[session.id]?.length));
+    // A screenshot can also be pasted after clicking the transcript or the + button.
+    useEffect(() => {
+        let live = true;
+        function attach(files: File[]) {
+            if (!live || !files.length) return;
+            window.dispatchEvent(new CustomEvent(DROP_EVENT, { detail: files }));
+            textareaRef.current?.focus();
+        }
+        function paste(e: ClipboardEvent) {
+            if (e.defaultPrevented || awaitingQuestion || document.querySelector('.dialog-layer')) return;
+            const editor = e.target instanceof Element && e.target.closest('input, textarea, [contenteditable]');
+            if (editor && editor !== textareaRef.current) return;
+            const incoming = pastedFiles(e.clipboardData);
+            if (incoming.length) {
+                e.preventDefault();
+                attach(incoming);
+                return;
+            }
+            // Leave ordinary text (including a selection replacement) to the browser.
+            if (!e.isTrusted || !navigator.clipboard?.read ||
+                Array.from(e.clipboardData?.types ?? []).some(t => t.startsWith('text/'))) return;
+            e.preventDefault();
+            void readPastedPictures(navigator.clipboard).then(attach).catch(() => {
+                if (live) pushToast('error', tr('Could not read this picture.'));
+            });
+        }
+        document.addEventListener('paste', paste);
+        return () => { live = false; document.removeEventListener('paste', paste); };
+    }, [awaitingQuestion, session?.id, textareaRef]);
+    const staged = photos.length > 0 || attachedFiles.length > 0;
+    const canForce = streaming && !!draft.trim() && !draft.trimStart().startsWith('/') && !photos.length && !attachedFiles.length;
     // A command that runs at once (/compact, /website) clears only the "/..." the person typed to find it, never a message they were writing
     // when they opened the menu with its button (PR #5092 review).
     const commands = useSlashCommands(() => { if (/^\/\S*$/.test(draft)) clearDraft(); }, setDraft);
@@ -975,14 +1018,7 @@ function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, on
           <div className="st-composer" data-awaiting-answer={awaitingQuestion || undefined}>
           {tr(attachedFiles.length ? <div className="composer-attachments">{tr(attachedFiles.map(a => <div key={a.id} className="composer-att">{a.content ? <button type="button" className="composer-att__btn" onClick={() => onPreview({ id: a.id, kind: 'markdown', title: a.name, content: a.content! })}><Icon name="file" size={14}/><span>{a.name}</span></button> : <span className="composer-att__btn"><Icon name="file" size={14}/><span>{a.name}</span></span>}<IconBtn name="x" size={12} title={tr("Remove {0}", [a.name])} onClick={() => setAttachedFiles(prev => prev.filter(x => x.id !== a.id))}/></div>))}</div> : null)}
           {tr(photos.length ? <ChatPhotos photos={photos} onRemove={id => removeChatPhoto(id, session?.id)}/> : null)}
-          <textarea ref={textareaRef} rows={1} value={draft} disabled={awaitingQuestion} aria-label={productText("Message PolyStrata")} placeholder={productText(awaitingQuestion ? 'Answer the question above to continue…' : canChat ? 'Message PolyStrata…' : 'Load a model to start chatting…')} onFocus={() => setSlashDismissed(false)} onBlur={() => { ime.current.reset(); if (draftRef.current && !draftRef.current.trim()) setDraft(''); }} onCompositionStart={() => ime.current.compositionStart()} onCompositionEnd={(e) => ime.current.compositionEnd(e.timeStamp)} onPaste={(e) => {
-            // A picture on the clipboard (a screenshot, a copied image) is attached like a dropped file; text pastes as usual.
-            const files = pastedFiles(e.clipboardData);
-            if (!files.length)
-                return;
-            e.preventDefault();
-            window.dispatchEvent(new CustomEvent(DROP_EVENT, { detail: files }));
-        }} onChange={(e) => {
+          <textarea ref={textareaRef} rows={1} value={draft} disabled={awaitingQuestion} aria-label={productText("Message PolyStrata")} placeholder={productText(awaitingQuestion ? 'Answer the question above to continue…' : canChat ? 'Message PolyStrata…' : 'Load a model to start chatting…')} onFocus={() => setSlashDismissed(false)} onBlur={() => { ime.current.reset(); if (draftRef.current && !draftRef.current.trim()) setDraft(''); }} onCompositionStart={() => ime.current.compositionStart()} onCompositionEnd={(e) => ime.current.compositionEnd(e.timeStamp)} onChange={(e) => {
             const value = e.target.value;
             setSlashOpen(false);
             setSlashDismissed(false);
@@ -1021,6 +1057,11 @@ function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, on
                     return;
                 }
             }
+            if (canForce && !awaitingQuestion && e.key === 'Enter' && e.ctrlKey && !e.shiftKey && !e.altKey && !composerSends(e)) {
+                e.preventDefault();
+                if (!e.repeat) sendDraft(true);
+                return;
+            }
             onKey(e);
             if (composerSends(e)) {
                 e.preventDefault();
@@ -1030,12 +1071,16 @@ function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, on
           <div className="st-composer__bar">
             <ComposerControls draft={draft} onDraft={setDraft} session={session} onPreview={onPreview} streaming={streaming} onSlash={() => { setSlashDismissed(false); setSlashOpen(true); requestAnimationFrame(() => textareaRef.current?.focus()); }} onError={setFileError} onAttach={(name, text) => { setAttachedFiles(prev => [...prev, { id: crypto.randomUUID(), name, kind: 'text', content: text }]); requestAnimationFrame(() => textareaRef.current?.focus()); }} onAttachFile={(file) => { setAttachedFiles(prev => [...prev, { id: crypto.randomUUID(), ...file }]); requestAnimationFrame(() => textareaRef.current?.focus()); }}/>
             {streaming ? <>
-              {whileBusy !== 'wait' && (!!draft.trim() || !!attachedFiles.length) && <button type="button" className="composer-send" aria-label={tr("Send")} title={tr("Send")} onClick={handleSend}><Icon name="arrow-up" size={17}/></button>}
+              {whileBusy !== 'wait' && !staged && !!draft.trim() && <button type="button" className="composer-send" aria-label={tr("Send")} title={tr("Send")} onClick={handleSend}><Icon name="arrow-up" size={17}/></button>}
+              {canForce && !awaitingQuestion && <button type="button" className="composer-force" onClick={() => sendDraft(true)} title={tr("Send a correction during this response")}>
+                <Icon name="arrow-up" size={15}/>{tr("Force send")}
+              </button>}
               <button type="button" className="composer-stop" aria-label={tr("Stop")} title={tr("Stop")} onClick={stopStreaming}><Icon name="stop" size={14}/></button>
             </> : ((!!draft.trim() && draft.trim() !== '/') || photos.length > 0 || attachedFiles.length > 0) ? <button type="button" className="composer-send" aria-label={tr("Send")} title={tr("Send")} disabled={(!canChat && timeSkipPrompt(draft) === null)} onClick={handleSend}><Icon name="arrow-up" size={17}/></button> : null}
           </div>
         </div>
-        {tr(streaming && draft.trim() && whileBusy !== 'wait' ? <p className="xs muted composer__busy-hint" role="status">{tr(whileBusy === 'queue' ? "Enter sends it when the answer is done." : "Enter sends it at the next step, or after the answer if needed.")}</p> : null)}
+        {streaming && staged && <p className="xs muted composer__busy-hint" role="status">{tr("Send these attachments when the current response finishes.")}</p>}
+        {tr(streaming && !staged && draft.trim() && whileBusy !== 'wait' ? <p className="xs muted composer__busy-hint" role="status">{tr(whileBusy === 'queue' ? "Enter sends it when the answer is done." : "Enter sends it at the next step, or after the answer if needed.")}</p> : null)}
         {tr(showNoModelHint({ streaming, canChat, hasText: !!draft.trim(), hasPhotos: photos.length > 0, bareSlash: draft.trim() === '/', isTimeSkip: timeSkipPrompt(draft) !== null }) ? <p className="xs muted composer__busy-hint" role="status">{tr("No model is loaded. Load one in Models to send this message.")} <button type="button" className="composer__hint-action" onClick={() => go('models')}>{tr("Models")}</button></p> : null)}
         </div>
       </div>

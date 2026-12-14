@@ -122,7 +122,7 @@ test('a turn that ended while the page was away is shown whole; a chat with noth
   const chatStore = createChatStore({ dir });
   let page;
   try {
-    await chatStore.save('s_done', JSON.stringify(chatWithCutOffReply('s_done', 'req-done')));
+    await chatStore.save('s_done', JSON.stringify(chatWithCutOffReply('s_done', 'req-done', { streaming: true, usageSource: 'estimated', error: undefined })));
     await chatStore.save('s_gone', JSON.stringify(chatWithCutOffReply('s_gone', 'req-gone', { error: 'Response interrupted. Ask again to retry; the partial answer is kept.' })));
     page = await pageOn(chatStore, {
       active: [],
@@ -156,4 +156,80 @@ test('a turn that ended while the page was away is shown whole; a chat with noth
     assert.equal(store.useStore((s) => s.streaming), false);
     await store.flushSessions();
   } finally { page?.fake.restore(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});
+
+test('real chat client releases Stop and saves the final reply without waiting for HTTP close', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'strata-terminal-'));
+  const chatStore = createChatStore({ dir });
+  const page = await pageOn(chatStore, {});
+  const host = globalThis.fetch;
+  let controller, cancelled = false;
+  globalThis.fetch = async (url, init) => {
+    if (url === '/api/chat/active') return Response.json({ turns: [] });
+    if (url !== '/api/chat/stream') return host(url, init);
+    return new Response(new ReadableStream({
+      start(c) { controller = c; },
+      cancel() { cancelled = true; return new Promise(() => {}); },
+    }));
+  };
+  try {
+    const store = await bundle('../src/lib/store.ts');
+    await store.loadChatsFromHost();
+    const { id } = store.newSession();
+    const turn = store.sendMessage('question');
+    await until(() => controller, 'request');
+    const write = line => controller.enqueue(new TextEncoder().encode(line));
+    const live = () => store.useStore(s => s.streaming);
+    write('{"type":"start","agent":true,"requestId":"test"}\n{"type":"delta","text":"final"}\n');
+    write('{"type":"agent-tool","tool":{"id":"x","name":"read","state":"done"}}\n');
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(live(), true, 'a tool finishing is not a turn ending');
+    write('{"type":"beat"}\n{"type":"unknown","text":"ignored"}\n');
+    await new Promise(r => setTimeout(r, 10));
+    assert.ok(live(), 'heartbeats and unknown frames keep the reply open');
+    write('{"type":"delta","text":" answer"}\n{"type":"do');
+    write('ne","tokensOut":8,"tokensIn":11,"usageSource":"reported"}\n{"type":"done","tokensOut":8}\n');
+    await until(() => !live(), 'Stop to clear before HTTP close');
+    await turn;
+    await store.flushSessions();
+    assert.ok(cancelled);
+    const saved = JSON.parse(await chatStore.read(id)).session;
+    assert.equal(saved.tokensOut, 8);
+    assert.equal(saved.messages.at(-1).content, 'final answer');
+    assert.equal(saved.messages.at(-1).streaming, false);
+    const reopened = await bundle('../src/lib/store.ts');
+    await reopened.loadChatsFromHost();
+    assert.equal(reopened.useStore(s => s.sessions.find(c => c.id === id)).messages.at(-1).error, undefined);
+  } finally {
+    if (controller && !cancelled) controller.close();
+    page.fake.restore();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('a broken stream releases Stop, keeps partial text and never invents success', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'strata-partial-'));
+  const chatStore = createChatStore({ dir });
+  const page = await pageOn(chatStore, {});
+  const host = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (url === '/api/chat/active') return Response.json({ turns: [] });
+    if (url === '/api/chat/stream') return new Response('{"type":"delta","text":"partial"}');
+    return host(url, init);
+  };
+  try {
+    const store = await bundle('../src/lib/store.ts');
+    await store.loadChatsFromHost();
+    const { id } = store.newSession();
+    await store.sendMessage('question');
+    assert.equal(store.useStore(s => s.streaming), false);
+    await store.flushSessions();
+    const reply = JSON.parse(await chatStore.read(id)).session.messages.at(-1);
+    assert.equal(reply.streaming, false);
+    assert.equal(reply.content, 'partial');
+    assert.match(reply.error, /interrupted/);
+  } finally {
+    page.fake.restore();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });

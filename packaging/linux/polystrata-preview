@@ -1,0 +1,120 @@
+#!/bin/sh
+# Run a project GUI through the normal agent shell and its permission checks.
+# The capture code runs only inside a fresh X server, never on the user's display.
+set -eu
+umask 077
+runtime=$(mktemp -d /tmp/polystrata-display.XXXXXXXX)
+trap 'rm -rf -- "$runtime"' EXIT
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS
+export XDG_RUNTIME_DIR="$runtime" XDG_SESSION_TYPE=x11
+export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb SDL_VIDEODRIVER=x11
+export GIO_USE_VFS=local GSETTINGS_BACKEND=memory
+export GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1
+/usr/bin/xvfb-run -a -s "-screen 0 1600x1000x24 -nolisten tcp" \
+    /usr/bin/dbus-run-session -- /usr/bin/python3 -I - "$@" <<'PY'
+import argparse
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+import gi
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk
+
+parser = argparse.ArgumentParser(prog='polystrata-preview',
+    description='Launch a foreground GUI on a private display, capture its window, then close it.')
+parser.add_argument('--wait', type=float, default=1.0, help='seconds to allow for drawing after mapping (0–20)')
+parser.add_argument('--timeout', type=float, default=15, help='maximum total wait in seconds (1–60)')
+parser.add_argument('command', nargs=argparse.REMAINDER)
+args = parser.parse_args()
+if args.command[:1] == ['--']:
+    args.command.pop(0)
+if not args.command or not 0 <= args.wait <= 20 or not 1 <= args.timeout <= 60 or args.wait >= args.timeout:
+    parser.error('specify a program and a wait shorter than the timeout')
+
+root = Gdk.get_default_root_window()
+if not root:
+    sys.exit('Could not open the private X11 display.')
+
+
+def window_bounds():
+    """Ignore unmapped toolkit helper windows, then crop to visible client windows."""
+    def inspect(*options):
+        return subprocess.run(['/usr/bin/xwininfo', *options], env={**os.environ, 'LC_ALL': 'C'},
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2).stdout
+    tree = inspect('-root', '-children')
+    windows = []
+    for xid in re.findall(rb'^\s+(0x[0-9a-f]+) ', tree, re.M):
+        info = inspect('-id', xid)
+        if b'Map State: IsViewable' not in info or b'Class: InputOutput' not in info:
+            continue
+        fields = dict(re.findall(rb'^\s*(Absolute upper-left [XY]|Width|Height):\s*(-?\d+)', info, re.M))
+        x, y, w, h = (int(fields[k]) for k in (b'Absolute upper-left X', b'Absolute upper-left Y', b'Width', b'Height'))
+        if w >= 16 and h >= 16:
+            windows.append((x, y, x+w, y+h))
+    if not windows:
+        return None
+    x, y, right, bottom = zip(*windows)
+    left, top = max(0, min(x)), max(0, min(y))
+    width = min(root.get_width(), max(right)) - left
+    height = min(root.get_height(), max(bottom)) - top
+    if width > 0 and height > 0:
+        return left, top, width, height
+
+
+def capture(proc):
+    deadline = time.monotonic() + args.timeout
+    previous = None
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            sys.exit(f'Program exited before capture (status {proc.returncode}). Run the GUI executable in the foreground.')
+        bounds = window_bounds()
+        now = time.monotonic()
+        if bounds != previous:
+            previous, mapped = bounds, now
+        if bounds and now - mapped >= args.wait:
+            image = Gdk.pixbuf_get_from_window(root, *bounds)
+            if image:
+                pixels = image.get_pixels()
+                # Compare row by row so alignment padding cannot turn black into a valid capture.
+                stride = image.get_rowstride()
+                row = pixels[:image.get_n_channels()] * image.get_width()
+                if any(pixels[y:y + len(row)] != row for y in range(0, len(pixels), stride)):
+                    fd, path = tempfile.mkstemp(prefix='polystrata-preview-', suffix='.png', dir='/tmp')
+                    with os.fdopen(fd, 'wb') as file:
+                        file.write(image.save_to_bufferv('png', [], [])[1])
+                    print(f'Captured {bounds[2]}x{bounds[3]}. Inspect with read_image: {path}')
+                    return
+        time.sleep(0.15)
+    if previous:
+        sys.exit('Window did not finish drawing or stayed blank. No screenshot saved.')
+    sys.exit('No visible window appeared on the private display. No screenshot saved.')
+
+
+def stop(_signal, _frame):
+    raise SystemExit(130)
+
+
+signal.signal(signal.SIGTERM, stop)
+try:
+    proc = subprocess.Popen(args.command, stdin=subprocess.DEVNULL, stdout=sys.stderr, start_new_session=True)
+except OSError as error:
+    sys.exit(f'Cannot launch preview: {error}')
+try:
+    capture(proc)
+finally:
+    # Close only the preview's process group, including children of launch scripts.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+PY

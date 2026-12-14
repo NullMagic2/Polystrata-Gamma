@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import './sandbox-start.mjs';    // first: a start with a relocated profile (a sandbox) takes every folder from there or does not start
-import { readSamplingControls, saveGlobalSampling } from './global-sampling.mjs';
+import { readSamplingControls, samplingDefaults, saveGlobalSampling } from './global-sampling.mjs';
 import { engineProgressMark } from './agent/engine-progress.mjs';
 import { helperLimitMin } from './agent/children.mjs';
 import './system-ca.mjs';        // #3722: the operating system's certificates, before any HTTPS request
@@ -829,12 +829,19 @@ function agentWindowNoteFor(body) {
   const verdict = agentWindowVerdict(window);
   return verdict.ok ? null : agentWindowNote(verdict);
 }
+// The renderer never receives a server key or a live engine identifier.
+const liveChats = new Map();
 async function runTurn({ message, history = [], onFrame, signal, client, workspaceId = null, sessionId = null, remoteModel = null, runtimeModelId = undefined, nativeModelId, images=[], useTools=false, thinking='medium', thinkingBudget=0 }) {
   if (remoteModel) return runRemoteTurn({ selection: remoteModel, message, history, images, thinking, onFrame, signal, workspaceId });
   if(native.hasLive()||nativeModelId){
     let instance;try{instance=native.resolveInstance(nativeModelId??native.state().defaultId);}catch(e){const message=plainNoModel(e.message);onFrame({type:'error',message});return {error:message};}const started=Date.now(),cancel=new AbortController();
     const entry=serving.open({client:client??'PolyStrata chat',endpoint:'/chat/completions',model:instance.apiModelId,instanceId:instance.id,gpuIds:instance.gpus.map(String),cancel:()=>cancel.abort()});
-    try{serving.mark(entry.id,{state:'generating'});const applied=selectSkills(skillState,message,workspaceId);const hy4Local=instance.arch==='hy4flash'||/^hy4-flash/i.test(String(instance.model??instance.apiModelId??''));const inklingLocal=instance.arch==='inkling2_loop'||/^inkling-2-mini/i.test(String(instance.model??instance.apiModelId??''));const lingLocal=isLing32Instance(instance),q4Local=isQwen4Instance(instance);const thinkKey=String(thinking).toLowerCase();const effortWord=q4Local?qwen4EffortWord(thinkKey):lingLocal?ling32EffortWord(thinkKey):hy4Local?(thinkKey==='xhigh'?'max':({off:'none',minimal:'high',low:'high',medium:'high',high:'high',max:'max'}[String(thinking).toLowerCase()]??'high')):inklingLocal?({off:'none',xhigh:'max',minimal:'minimal'}[thinkKey]??thinkKey):({off:'none',max:'high'}[String(thinking).toLowerCase()]??(thinkKey==='xhigh'?'high':thinkKey));const result=await proxyCompletion({baseUrl:`http://127.0.0.1:${instance.port}/v1`,modelId:instance.apiModelId,authorization:instance.key,message:withSkills(skillState,message,workspaceId),history:historyWithSkills(skillState,history,workspaceId),images,extra:{strata_mcp:useTools===true,...(thinkingBudget>0&&String(thinking).toLowerCase()!=='off'?{reasoning_budget_tokens:thinkingBudget}:{}),reasoning_effort:effortWord},systemPrompt:[SYSTEM_PROMPT,userRules.promptBlock()].filter(Boolean).join('\n\n'),signal:signal?AbortSignal.any([signal,cancel.signal]):cancel.signal,onFrame:frame=>onFrame({...frame,requestId:entry.id,model:instance.label,contextMax:instance.metrics?.engine?.max_context??instance.context,skills:applied.map(s=>s.name)})});serving.mark(entry.id,{...result,usageSource:result.usageSource});serving.finish(entry.id,{tokensOut:result.tokensOut,durationMs:Date.now()-started});return result;}catch(e){serving.finish(entry.id,{durationMs:Date.now()-started,error:e.message});onFrame({type:'error',message:e.message,requestId:entry.id});return {error:e.message};}
+    const live = sessionId && !images.length && !useTools &&
+      (isQwen4Instance(instance) || instance.arch==='qwen4exp' || /(?:^|-)qwen4-35b-a3b/i.test(instance.model??''))
+      ? {id:randomBytes(24).toString('hex'),instance} : null;
+    if (live) liveChats.set(sessionId,live);
+    try{serving.mark(entry.id,{state:'generating'});const applied=selectSkills(skillState,message,workspaceId);const hy4Local=instance.arch==='hy4flash'||/^hy4-flash/i.test(String(instance.model??instance.apiModelId??''));const inklingLocal=instance.arch==='inkling2_loop'||/^inkling-2-mini/i.test(String(instance.model??instance.apiModelId??''));const lingLocal=isLing32Instance(instance),q4Local=isQwen4Instance(instance);const thinkKey=String(thinking).toLowerCase();const effortWord=q4Local?qwen4EffortWord(thinkKey):lingLocal?ling32EffortWord(thinkKey):hy4Local?(thinkKey==='xhigh'?'max':({off:'none',minimal:'high',low:'high',medium:'high',high:'high',max:'max'}[String(thinking).toLowerCase()]??'high')):inklingLocal?({off:'none',xhigh:'max',minimal:'minimal'}[thinkKey]??thinkKey):({off:'none',max:'high'}[String(thinking).toLowerCase()]??(thinkKey==='xhigh'?'high':thinkKey));const result=await proxyCompletion({baseUrl:`http://127.0.0.1:${instance.port}/v1`,modelId:instance.apiModelId,authorization:instance.key,message:withSkills(skillState,message,workspaceId),history:historyWithSkills(skillState,history,workspaceId),images,extra:{...(live?{gamma_live_id:live.id}:{}),strata_mcp:useTools===true,...(thinkingBudget>0&&String(thinking).toLowerCase()!=='off'?{reasoning_budget_tokens:thinkingBudget}:{}),reasoning_effort:effortWord},systemPrompt:[SYSTEM_PROMPT,userRules.promptBlock()].filter(Boolean).join('\n\n'),signal:signal?AbortSignal.any([signal,cancel.signal]):cancel.signal,onFrame:frame=>onFrame({...frame,requestId:entry.id,model:instance.label,contextMax:instance.metrics?.engine?.max_context??instance.context,skills:applied.map(s=>s.name)})});serving.mark(entry.id,{...result,usageSource:result.usageSource});serving.finish(entry.id,{tokensOut:result.tokensOut,durationMs:Date.now()-started});return result;}catch(e){serving.finish(entry.id,{durationMs:Date.now()-started,error:e.message});onFrame({type:'error',message:e.message,requestId:entry.id});return {error:e.message};}
+    finally { if (live && liveChats.get(sessionId)===live) liveChats.delete(sessionId); }
   }
   runtimeState();
   let instance;
@@ -1394,12 +1401,15 @@ async function api(req, res, path, method, url) {
   if(path.startsWith('/api/native')){try{
   if(path==='/api/native'&&method==='GET')return json(res,200,await native.refresh(url.searchParams.get('refresh')==='1'));
   if(path==='/api/native'&&method==='PATCH')return json(res,200,await native.configure(await readBody(req)));
-  if(path==='/api/native/global-sampling'&&method==='GET')return json(res,200,readSamplingControls());
+  if (path === '/api/native/global-sampling' && method === 'GET') {
+    return json(res, 200, url.searchParams.get('defaults') === '1' ? samplingDefaults : readSamplingControls());
+  }
   if (path === '/api/native/global-sampling' && method === 'POST') {
     const body = await readBody(req);
     try { return json(res, 200, saveGlobalSampling(body)); }
     catch (err) { if (err instanceof RangeError) return error(res, 400, err.message); throw err; }
   }
+  if(path==='/api/native/offload-budget'&&method==='POST')return json(res,200,native.saveOffloadBudget((await readBody(req))?.mib));
   if(path==='/api/native/ram-reserve'&&method==='GET')return json(res,200,native.ramReserve());
   if(path==='/api/native/ram-reserve'&&method==='POST')return json(res,200,native.saveRamReserve((await readBody(req))?.gib));
   if(path==='/api/native/lora'&&method==='GET')return json(res,200,native.loraState());
@@ -2461,6 +2471,19 @@ async function api(req, res, path, method, url) {
   if (path === '/api/chat/steer' && method === 'POST') {
     const { sessionId, message } = await readBody(req);
     if (!validChatId(sessionId)) return error(res, 400, 'That is not a chat id.');
+    const live = liveChats.get(sessionId);
+    if (live) {
+      if (typeof message !== 'string' || !message.trim() || message.length > 16384) return error(res,409,'Follow-up unavailable');
+      const {instance,id}=live;
+      const response=await fetch(`http://127.0.0.1:${instance.port}/v1/gamma/steer`,{
+        method:'POST', redirect:'error', signal:AbortSignal.timeout(12000),
+        headers:{'content-type':'application/json',authorization:`Bearer ${instance.key}`},
+        body:JSON.stringify({id,text:message})
+      });
+      const receipt=await response.json().catch(()=>null);
+      if (response.ok && receipt?.delivered===true) return json(res,200,{delivered:true});
+      return error(res,409,'Follow-up unavailable');
+    }
     try { return json(res, 200, await agent.steerMessage({ chatId: sessionId, text: message })); }
     catch (e) { return error(res, e.code === 'steer-idle' ? 409 : e.code === 'steer-empty' ? 400 : 502, e.message); }
   }

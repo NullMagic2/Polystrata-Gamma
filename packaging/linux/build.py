@@ -12,9 +12,10 @@ import tempfile
 from lean import compact
 from sampling.platform_policy import apply as integrate_platform
 from sampling.integrate import integrate
+from sampling.steering import integrate_steering
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14-35"
+VERSION = "0.2.28+poly.14-40"
 FILE_VERSION = VERSION.replace("~", ".")
 POLY_COMMIT = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d"
 DESKTOP_SHA = "bcac6276f3f131f69cf163eb8ee229d5258c9926f98b6fdca1d380a474dbacf3"
@@ -96,11 +97,12 @@ def build(seed, output, ui_dist):
         shutil.rmtree(host / "dist")
         shutil.copytree(ui_dist, host / "dist")
         shutil.copy2(repo / "packaging/ubuntu/polystrata_bridge.py", app / LIB / "integrations/polystrata_bridge.py")
-        for name in ("qwen4-work-policy.mjs", "poly-resources.mjs", "gguf.mjs", "native-settings.mjs", "lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "hugging-face.mjs", "hub-transfer.mjs", "hub-pins.json", "index.mjs", "inference.mjs", "agent/llm-shape.mjs", "engine-step.mjs", "updates.mjs", "app-ui.mjs", "window-bridge.mjs", "polystrata-bridge.mjs", "model-resources.mjs", "qwen4-dflash2.mjs", "qwen4-loop-package.mjs", "flash-next-loop.mjs"):
+        for name in ("qwen4-work-policy.mjs", "poly-resources.mjs", "gguf.mjs", "native-settings.mjs", "lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "hugging-face.mjs", "hub-transfer.mjs", "hub-pins.json", "index.mjs", "inference.mjs", "model-providers.mjs", "visual-agent-loop.mjs", "agent/agent-bridge.mjs", "agent/llm-shape.mjs", "agent/preset.mjs", "engine-step.mjs", "updates.mjs", "app-ui.mjs", "window-bridge.mjs", "polystrata-bridge.mjs", "model-resources.mjs", "qwen4-dflash2.mjs", "qwen4-loop-package.mjs", "flash-next-loop.mjs", "display-gpus.mjs"):
             shutil.copy2(repo / "app/host/server" / name, host / "server" / name)
         (host / "server/app-updater.mjs").unlink(missing_ok=True)
         for runtime in ("control", "terminal"):
             integrate(app / LIB / runtime / "serve")
+            integrate_steering(app / LIB / runtime / "serve")
             integrate_lifecycle(app / LIB / runtime)
             integrate_platform(app / LIB / runtime)
         info_path = app / ENGINE_DIR / "BUILD.json"
@@ -124,9 +126,9 @@ def build(seed, output, ui_dist):
         poly.chmod(0o755)
         # Apply the placement changes to the verified base engines.
         for target, expected in [
-            (poly, "8d7accf5a59e284bd7c26fb34c9deca5cd72a950e89ad5e9251a8c308b42b701"),
-            (info_path.parent / "strata-flash-next", "43dc95b5ecba41475c4eab34a42337c9634d000b7c312c13887120f404cefbde"),
-            (info_path.parent / "strata", "244a90ab59f613c73dbdf56ba632226df542303ab8dbad45694a9aad77463505"),
+            (poly, "22fb4b4752309c19f2347fc9657bab1a233a203caf87b7612b48c3750c33d63a"),
+            (info_path.parent / "strata-flash-next", "a142bb13723c5eec1539820cb1f464831fd6c0d428e375a0103a5cfd91a97dd3"),
+            (info_path.parent / "strata", "94ee7df876b0b2ec0b8bd133a439362ecea254c1e5fc09f6ad64ed07b8d9a00f"),
         ]:
             new = target.with_suffix(".new")
             subprocess.run(["zstd", "-qd", f"--patch-from={target}", HERE / (target.name + "-offload.zst"),
@@ -156,6 +158,9 @@ def build(seed, output, ui_dist):
         lines = readme.read_text().splitlines()
         (app / DOC / "README.Debian").write_text("\n".join([f"Polystrata-γ {VERSION} (amd64).", *lines[1:]]) + "\n")
         readme.unlink()
+        preview = app / "usr/bin/polystrata-preview"
+        shutil.copy2(HERE / "polystrata-preview", preview)
+        preview.chmod(0o755)
         control = app / "DEBIAN/control"
         for entry in (app / "usr/share/applications").glob("*.desktop"):
             entry.write_text(entry.read_text().replace("Name=PolyStrata\n", "Name=Polystrata-γ\n"))
@@ -165,6 +170,7 @@ def build(seed, output, ui_dist):
         fields += f"Replaces: polystrata (<< {VERSION})\nProvides: polystrata (= {VERSION})\n"
         fields = fields.replace("libstdc++6 (>= 12)", "libstdc++6 (>= 14)")
         fields = fields.replace("https://github.com/simplexai-labs/PolyStrata", "https://github.com/NullMagic2/Polystrata-Gamma")
+        fields = re.sub(r"(?m)^Depends: ", "Depends: xvfb, xauth, x11-utils, dbus-daemon, gir1.2-gtk-3.0, ", fields)
         control.write_text(fields)
 
         compact(lib, repo)

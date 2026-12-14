@@ -3,7 +3,7 @@ import type {CatalogModel} from './native-catalog';
 import {qwen4WorkReserve} from '../../server/qwen4-work-policy.mjs';
 
 export type FileSet = {name:string;path:string;bytes:number;count:number};
-export type Check = {status:'verified'|'likely'|'unknown'|'unsupported'|'companion'|'error'; family?:string;model?:string;extra?:number};
+export type Check = {status:'verified'|'likely'|'unknown'|'unsupported'|'companion'|'error'; family?:string;model?:string;projectorBytes?:number;extra?:number};
 export type Budget = {
     ramGb:number|null; vramGb:number; freeRamGb?:number|null; freeVramGb?:number|null;
     disk?:number|null; profile:'work'|'performance'; driverReserve:boolean;
@@ -26,7 +26,7 @@ export function hubChoices(files:FileSet[], checks:Record<string,Check>, catalog
         const cache={context,kv:'int8',drafter:'off'};
         const approx={memory_gb:file.bytes/2**30+1};
         const fit=reserveFit(fitOn(v??approx,hardware,false,cache),available,reserve);
-        const disk=file.bytes+(info?.extra??0);
+        const disk=file.bytes+(info?.projectorBytes??0)+(info?.extra??0);
         const diskShort=budget.disk!=null && disk>budget.disk;
         const spill=!!fit?.spillGb || !!v && versionFit(v,hardware,cache)==='ssd';
         const blocked=installed || !info || ['unsupported','companion','error'].includes(info.status) || diskShort;

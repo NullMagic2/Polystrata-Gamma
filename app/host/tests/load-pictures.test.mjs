@@ -376,12 +376,12 @@ test('the Models page sends a plain Load, not the installer, when the only gap i
   const { build } = await import('esbuild');
   const built = await build({ stdin: { contents: "export * from './src/lib/native-catalog';", resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'node', loader: { '.json': 'json' } });
   const { fetchesPictures, PICTURE_FETCH_FAMILIES } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
-  for (const family of ['qwen', 'coder', 'unsloth', 'gyro', 'swift', 'hy4-flash', 'inkling-2-mini', 'ling-3.2-air', 'qwen4-35b-a3b']) assert.equal(fetchesPictures({ sourceFamily: family }, true), true, family);
+  for (const family of ['qwen', 'coder', 'unsloth', 'gyro', 'swift', 'hy4-flash', 'inkling-2-mini', 'ling-3.2-air', 'qwen4-35b-a3b', 'thinkingcap-qwen4', 'qwen4-gsq']) assert.equal(fetchesPictures({ sourceFamily: family }, true), true, family);
   for (const family of ['nvfp4', 'qwen36', undefined]) assert.equal(fetchesPictures({ sourceFamily: family }, true), false, `${family} keeps the installer`);
   assert.equal(fetchesPictures({ sourceFamily: 'qwen' }, false), false, 'a source checkout has no Control to fetch them');
   assert.equal(fetchesPictures({ sourceFamily: 'qwen' }, undefined), false);
   assert.equal(fetchesPictures(undefined, true), false);
-  assert.deepEqual(PICTURE_FETCH_FAMILIES.slice().sort(), ['coder', 'gyro', 'hy4-flash', 'inkling-2-mini', 'ling-3.2-air', 'qwen', 'qwen4-35b-a3b', 'swift', 'unsloth']);
+  assert.deepEqual(PICTURE_FETCH_FAMILIES.slice().sort(), ['coder', 'gyro', 'hy4-flash', 'inkling-2-mini', 'ling-3.2-air', 'qwen', 'qwen4-35b-a3b', 'qwen4-gsq', 'swift', 'thinkingcap-qwen4', 'unsloth']);
   const screen = read('../src/components/NativeModels.tsx');
   assert.match(screen, /const picturesByLoad = fetchesPictures\(selectedSize, native\?\.packaged\)/);
   assert.match(screen, /\(!selectedSize\?\.images \|\| vision === 'no' \|\| picturesByLoad \|\| installed\.images && installed\.images !== 'off'\)/, 'the shortcut to a plain Load no longer needs the pictures to be prepared');
@@ -420,4 +420,35 @@ test('every sentence the Load of the picture files can say is in the catalog in 
     assert.equal(slots(t), slots(text), `${id} slots in ${l}`);
     if (l !== 'en' && text.length > 25) assert.notEqual(t, text, `${id} is translated in ${l}`);
   }
+});
+
+test('Read pictures off skips the reader, preserves the downloaded file and can be reversed', async () => {
+  const f = fixture({ vision: true, mmprojFile: true });
+  try {
+    await f.native.refresh(true);
+    for (const vision of ['yes', 'no', undefined, 'yes']) {
+      const job = await finish(f.native, loadOp(f, { vision }).id);
+      assert.equal(job.state, 'done', job.error);
+      assert.equal(!!f.saved.at(-1).vision, vision === 'yes');
+      assert.equal(f.native.state().instances.find(i => i.status === 'ready').vision, vision === 'yes');
+      assert.equal(f.config().ui_vision_enabled, vision === 'yes');
+      assert.equal(f.config().vision.mmproj, f.mmproj);
+      assert.ok(existsSync(f.mmproj));
+    }
+    assert.equal(f.fetches().length, 0);
+    assert.equal(f.installs().length, 0);
+  } finally { await f.native.close(); f.cleanup(); }
+});
+
+test('choosing off is remembered even when the projector file is missing', async () => {
+  const f = fixture({ vision: true });
+  try {
+    await f.native.refresh(true);
+    const job = await finish(f.native, loadOp(f, { vision: 'no' }).id);
+    assert.equal(job.state, 'done', job.error);
+    assert.equal(f.fetches().length, 0);
+    assert.equal(f.config().ui_vision_enabled, false);
+    assert.equal(f.saved[0].vision, undefined);
+    assert.ok(!f.native.state().instances[0].picturesNote);
+  } finally { await f.native.close(); f.cleanup(); }
 });

@@ -1,5 +1,6 @@
 // Linux, CPU-only. Verify both issue paths at the exact RAM/SSD boundary.
 #include "strata/ngram/ple_reader.hpp"
+#include "strata/core/offload_ram.hpp"
 #include <cassert>
 #include <cstdlib>
 #include <cstdio>
@@ -36,6 +37,52 @@ int main(int argc, char** argv) {
             reader.close();
         }
     }
+    using namespace strata::offload;
+    constexpr uint64_t GiB = 1024 * MiB;
+    Memory desktop{120*GiB,105*GiB,0,0};
+    assert(desktop.budget() == 48*GiB);
+    desktop.requested=115*GiB;
+    assert(desktop.budget()==108*GiB && desktop.room()==93*GiB);
+    desktop.keep=24*GiB;
+    assert(desktop.room()==81*GiB);
+    desktop.available=12*GiB;
+    assert(desktop.room()==0);
+
+    // Force the attention allocation to reclaim part of a three-block table.
+    setenv("GAMMA_ENGRAM_SSD_BYTES","auto",1);
+    setenv("GAMMA_OFFLOAD_BUDGET_MIB","40",1);
+    constexpr unsigned width = 72, count = 600000;
+    std::vector<uint8_t> bytes(width*count);
+    for (size_t i=0;i<bytes.size();++i) bytes[i]=i%239;
+    std::ofstream(path,std::ios::binary).write((char*)bytes.data(),bytes.size());
+    for (bool worker : {false,true}) {
+        strata::ngram::PleReader r;
+        std::string err;
+        assert(r.open(path,0,count,8,0,err,worker,width));
+        assert(pool().used() <= 40*MiB && pool().used() > 39*MiB);
+        int mock;
+        assert(pool().prepare(20*MiB,memory()));
+        pool().pinned.emplace(&mock,20*MiB);
+        assert(pool().used() <= 40*MiB && pool().used() > 35*MiB);
+        assert(!pool().prepare(21*MiB,memory()));
+        release(&mock);
+        assert(pool().used() == 0);
+        for (uint32_t row : {0u,300000u,count-1}) {
+            uint8_t out[width];
+            auto ticket=r.issue(&row,1,out);
+            assert(r.collect(ticket,err));
+            for (unsigned i=0;i<width;i++) assert(out[i]==bytes[row*width+i]);
+        }
+        r.close();
+        assert(pool().tables.empty());
+    }
+    setenv("GAMMA_ENGRAM_SSD_BYTES","0",1);
+    strata::ngram::PleReader explicitReader;
+    std::string error;
+    bool rejected=false;
+    try {explicitReader.open(path,0,count,8,0,error,true,width);}
+    catch(const std::runtime_error& e) {rejected=std::string(e.what()) == limit_error;}
+    assert(rejected && pool().used()==0);
     std::remove(path.c_str());
     std::puts("RAM/SSD placement, byte parity and reader reopening passed");
 }

@@ -20,6 +20,8 @@ const ENGINE_PROBLEM_NEXT = 'Send your message again. If it keeps happening, ope
 
 /** Order matters: the first rule that matches wins. */
 const RULES: Rule[] = [
+  { kind: 'loop-gpu', match: /Flash Next Loop GPU selection failed/i, message: 'Flash Next Loop needs a single gfx1100 GPU.', next: 'Set the gfx1100 card to Main and all other cards to Off, or turn off Loop.' },
+  { kind: 'offload-limit', match: /Offload RAM limit reached/i, message: 'Offloading would leave too little RAM available.', next: 'Move more Engram to SSD or choose a shorter context.' },
   // A DeepSeek model of an earlier PolyStrata (strata_control/retired.py, the owner's words of 11-11): Control's own sentences, with the model's name and where
   // its files are and how large, filled in by Control; the next step is the third sentence. Before every other rule (its words name files and deleting).
   { kind: 'deepseek-retired', match: /(\S.*? is a DeepSeek model\. This version of PolyStrata no longer runs DeepSeek models, so it was not started\.(?: Its files are still on this computer: .+? in .+?\. Nothing was changed or deleted\.)?)/, message: m => m[1], next: 'Choose a Qwen model to run instead. If you no longer need the DeepSeek files, you can delete that folder to free the space.' },

@@ -166,6 +166,9 @@
   <symbol id="i-plus" viewBox="0 0 24 24" fill="none">
     <path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
   </symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24" fill="none">
+    <path d="M2 8l4-4 4 4M6 4v12a3 3 0 0 0 3 3h4m9-3-4 4-4-4m4 4V8a3 3 0 0 0-3-3h-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24" fill="none">
     <path d="M21 12A9 9 0 1 1 18.36 5.64L21 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>
 <path d="M21 3V8H16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>

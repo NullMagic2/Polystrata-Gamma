@@ -315,3 +315,88 @@ test('ThinkingCap keeps all three GGUFs on setup failure, rehashes offline and r
  assert.deepEqual((await readdir(dir)).sort(),siblings.map(f=>f.rfilename));
  await assert.rejects(readFile(join(root,'hub-transfer.json')), {code:'ENOENT'});
 });
+
+test('a pinned projector joins the transfer, not the shard count, and resumes offline',async t=>{
+ const root=await sandbox(t);
+ const {args,catalog,version,siblings,content}=thinkingCap();
+ const reader=header('clip');
+ const projector=entry('mmproj-Qwen4-f16.gguf',reader);
+ version.polyHub.projector=projector;
+ version.images=true;
+ const rows=[...siblings,entry('mmproj-BF16.gguf'),projector];
+ const fetcher=async url=>url.includes('/api/') ? Response.json({sha:revision,siblings:rows})
+   : new Response(url.endsWith(projector.rfilename)?reader:content);
+ const check=await inspectHub(args,catalog,fetcher,undefined,true);
+ assert.equal(check.info.projectorBytes,reader.length);
+ assert.equal(check.file.count,3);
+ assert.equal(check.file.bytes,3*content.length);
+ let attempts=0;
+ const make=offline=>createHubTransfer({directory:root,root:()=>root,installRoot:()=>root,catalog:()=>catalog,emit:()=>{},idle:()=>true,
+  control:{},fetcher:offline?()=>assert.fail('unexpected refetch'):fetcher,
+  async prepare(download,values){
+    assert.equal(values.vision,'yes');
+    assert.equal(download.paths.length,4);
+    assert.deepEqual(await readFile(download.paths[3]),reader);
+    if(++attempts===1)throw Error('interrupted');
+  }});
+ const transfer=make(false);
+ const {id}=transfer.start(args);
+ await until(()=>transfer.state()?.error==='interrupted');
+ assert.equal(transfer.state().total,3*content.length+reader.length);
+ const next=make(true);
+ next.start({id},true);
+ await until(()=>attempts===2 && !next.state());
+});
+
+test('do not pair a text-only build or an unrelated projector',async()=>{
+ const {args,catalog,version,siblings}=thinkingCap();
+ const projector=entry('mmproj-Qwen4.gguf',header('clip'));
+ version.polyHub.projector=projector;
+ for(const [images,row] of [[true,entry(projector.rfilename)],[false,projector],[true,{...projector,rfilename:'../mmproj.gguf'}]]) {
+   version.images=images;
+   const result=await inspectHub(args,catalog,async()=>Response.json({sha:revision,siblings:[...siblings,row]}),undefined,true);
+   assert.equal(result.file.projector,undefined);
+   assert.equal(result.info.projectorBytes,undefined);
+ }
+});
+
+test('registered image builds include the exact projector in the Control scan and Qwen4 plan',async()=>{
+ const pins=JSON.parse(await readFile(new URL('../server/hub-pins.json',import.meta.url)));
+ const pin=pins.find(row=>row.family==='qwen4-35b-a3b' && row.projectors?.[0][2].endsWith('.gguf'));
+ const siblings=pin.parts.map(([sha256,size],i)=>({rfilename:'model-0000'+(i+1)+'-of-00002.gguf',size,lfs:{sha256}}));
+ const [sha256,size,name]=pin.projectors[0];
+ siblings.push({rfilename:'vision/'+name,size,lfs:{sha256}});
+ const catalog={families:[{family:pin.family,sizes:[{model:pin.model,images:true}]}]};
+ const {file,info}=await inspectHub({...selection,path:siblings[0].rfilename},catalog,async()=>Response.json({sha:revision,siblings}),undefined,true);
+ assert.equal(info.projectorBytes,size);
+ const paths=['/models/a','/models/b','/models/'+name];
+ const control={scan:async(dir,opts)=>{
+  assert.equal(opts.pictures,true);
+  return {builds:[{can_start:true,family:pin.family,model:pin.model,
+   files:['shard1','shard2','mmproj'].map((role,i)=>({path:paths[i],verified:'yes',role}))}]};
+ }};
+ const plan=await hubSelection(control,{dir:'/models',paths,repo,file},new AbortController().signal,catalog);
+ assert.equal(plan.gguf_files.mmproj,paths[2]);
+ assert.equal(plan.vision,'yes');
+});
+
+test('a Flash Next mirror without a projector uses its pinned public companion',async()=>{
+ const pins=JSON.parse(await readFile(new URL('../server/hub-pins.json',import.meta.url)));
+ const pin=pins.find(row=>row.family==='unsloth' && row.model==='UD-IQ4_XS');
+ const siblings=pin.parts.map(([sha256,size],i)=>({rfilename:'Mirror-0000'+(i+1)+'-of-00003.gguf',size,lfs:{sha256}}));
+ const catalog={families:[{family:pin.family,sizes:[{model:pin.model,images:true}]}]};
+ const {file,info}=await inspectHub({...selection,path:siblings[0].rfilename},catalog,
+    async()=>Response.json({sha:revision,siblings}),undefined,true);
+ assert.equal(info.status,'verified');
+ assert.equal(info.projectorBytes,907543008);
+ assert.equal(file.projector.source.repo,'ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF');
+ assert.match(file.projector.source.revision,/^[0-9a-f]{40}$/);
+ const plan=await hubSelection({},{dir:'/models',paths:siblings.map(f=>f.rfilename),repo,file},new AbortController().signal,catalog);
+ assert.equal(plan.family,pin.family);
+ assert.equal(plan.vision,'yes');
+});
+
+test('a named complete Tiel GGUF with embedded MTP is distinct from its projector and MTP sidecar',()=>{
+ const name='Tiel-Coder-35B-A3B-MTP-UD-IQ3_XXS.gguf';
+ assert.deepEqual(modelFiles([name,'mmproj-BF16.gguf','MTP/model.gguf'].map(n=>entry(n))).map(f=>f.name),[name]);
+});

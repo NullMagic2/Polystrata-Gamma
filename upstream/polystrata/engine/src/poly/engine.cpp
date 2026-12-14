@@ -1,3 +1,5 @@
+#include "strata/core/offload_ram.hpp"
+#include <string_view>
 // src/poly/engine.cpp - see the header.  What every architecture shares: the files, the weights' way to VRAM, the
 // routed experts (the cache, the CPU, a prompt batch), the sequence's state, and the calls that feed tokens.
 #include "engine.hpp"
@@ -1592,7 +1594,7 @@ Engine::~Engine() {
         if (vram_physical_owners().fetch_sub(1, std::memory_order_relaxed) == 1)
             vram_physical_reader().store(nullptr, std::memory_order_relaxed);
     }
-    for (void* p : host_allocs_) cudaFreeHost(p);
+    for (void* p : host_allocs_) { cudaFreeHost(p); strata::offload::release(p); }
     for (void* e : {ev_stage_[0], ev_stage_[1], ev_ahead_, ev_free_, ev_slot_free_[0], ev_slot_free_[1], ev_slot_ready_[0],
                     ev_slot_ready_[1], ev_in_[0], ev_in_[1], ev_out_[0], ev_out_[1], ev_hr_, ev_hr_alt_, ev_saved_,
                     ev_bell_})
@@ -1642,6 +1644,13 @@ void* Engine::dmalloc(size_t bytes, const char* what) {
 }
 
 void* Engine::hmalloc(size_t bytes, const char* what, [[maybe_unused]] bool live) {
+    auto& budget = strata::offload::pool();
+    std::unique_lock<std::mutex> guard(budget.mutex,std::defer_lock);
+    if (std::string_view(what).starts_with("pinned RAM attention ")) {
+        guard.lock();
+        if (!budget.prepare(bytes,strata::offload::memory()))
+            throw std::runtime_error(strata::offload::limit_error);
+    }
     void* p = nullptr;
     const std::string why = std::string(what) + " (" + std::to_string(bytes) + " bytes)";
     // A container at its memory limit refused pinned memory with "invalid argument" five times in five minutes
@@ -1671,6 +1680,7 @@ void* Engine::hmalloc(size_t bytes, const char* what, [[maybe_unused]] bool live
     }
     ck(e, why.c_str());
     host_allocs_.push_back(p);
+    if (guard.owns_lock()) budget.pinned.emplace(p,bytes);
     return p;
 }
 
@@ -1679,6 +1689,7 @@ void Engine::hfree(void* p) {
     if (!p) return;
     host_allocs_.erase(std::find(host_allocs_.begin(), host_allocs_.end(), p));
     ck(cudaFreeHost(p), "freeing pinned memory");
+    strata::offload::release(p);
 }
 
 void Engine::free_h_res() noexcept {

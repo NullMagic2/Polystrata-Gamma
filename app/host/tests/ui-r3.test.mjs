@@ -25,9 +25,12 @@ test('2: pictures are on by default; a missing reader says nothing wordy and sav
   // The row is shown for every model that can read pictures; without the reader it is off, disabled and carries a tooltip, no paragraph.
   assert.match(models, /const noReaderNow = !!selectedSize\?\.imagesCapable && !selectedSize\.images/);
   assert.match(models, /const noReader = noReaderSeen\.current\.value;/, 'a job that runs never changes what the row shows');
-  assert.match(models, /selectedSize\?\.images \|\| noReader \? <><div className="native-image-reading"><label title=\{noReader \? tr\("Needs an engine update"\) : undefined\}>/);
-  assert.match(models, /checked=\{!noReader && vision !== 'no'\} disabled=\{noReader \|\| !!active\}/);
-  assert.match(models, /else \{\s*setVision\('yes'\);|setVision\('yes'\);/, 'a model that is not downloaded starts with pictures on');
+  const row = models.indexOf('className="studio-vision"');
+  assert.ok(row > 0 && row < models.indexOf('<StudioSection icon="layers"'));
+  assert.match(models, /selectedSize\?\.images \|\| noReader \? <>/);
+  assert.match(models, /role="switch"[^>]+aria-checked=\{readingPictures\} disabled=\{noReader \|\| !!active \|\| pending\}/);
+  assert.match(models, /title=\{noReader \? tr\("Needs an engine update"\) : undefined\}/);
+  assert.match(models, /setVision\(shownVision\(visionPicks.current.get\(selectedSize.id\), undefined\)\)/);
   // A load without a reader used to save "off" (ui_vision_enabled false), and the model stayed off after the engine got the reader.
   assert.match(models, /\.\.\.\(noReader \? \{ visionUnavailable: true \} : \{\}\)/);
   assert.match(host, /const noReader=args\.visionUnavailable===true;/);

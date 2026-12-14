@@ -90,6 +90,7 @@ function Hub({disabled,install,token,catalog,budget}:{disabled:boolean; install:
                     return <div className="manager-row hub-choice" tabIndex={-1} key={file.path} data-pick={done && recommended || undefined}>
                         <span><b dir="auto">{file.name}</b>
                             <small>{sizeGb(file.bytes/1e9)}{file.count > 1 && <> · {tr('Files')} × {file.count}</>}
+                                {!!info?.projectorBytes && <> + {sizeGb(info.projectorBytes/1e9)} ({tr('Vision projector')})</>}
                                 {disk>file.bytes && <> · {tr('Disk space')} ≈ {sizeGb(disk/1e9)}</>}
                             </small>
                             {!blocked && fit?.known && <small>{context/1024}K · VRAM ≈ {sizeGb(fit.vramUseGb)} · RAM ≈ {sizeGb(fit.ramUseGb)}

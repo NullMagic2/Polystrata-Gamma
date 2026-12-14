@@ -15,20 +15,31 @@ os.environ['STRATA_NO_HANDOVER'] = '1'
 from tools.strata_mcp import Strata, Tools
 
 def hub_shards(spec, model):
-    """Expose only complete numbered GGUF sets the Poly installer can use in place."""
-    if spec.get("engine") != "poly" or spec.get("arch") != "qwen4exp" or spec.get("shard2_file"):
+    """Publish complete image-capable GGUF builds that Poly can install in place."""
+    if spec.get("engine") != "poly" or not spec.get("vision") or spec.get("shard2_file"):
         return None
-    repo, sep, revision = urlsplit(spec.get("hf", "")).path.strip("/").partition("/resolve/")
+    build = spec.get("models", {}).get(model, {})
+    source = build.get("hf", spec.get("hf", ""))
+    repo, sep, revision = urlsplit(source).path.strip("/").partition("/resolve/")
+    hashes = {**spec.get("sha256", {}), **build.get("sha256", {})}
     if not sep or not spec.get("shards") or not spec.get("file"):
         return None
     files = []
-    for i in range(1, spec["shards"] + 1):
-        name = spec["file"].format(q=model, i=i)
-        pin = spec.get("sha256", {}).get(name)
+    for i in range(1, build.get("shards", spec["shards"]) + 1):
+        name = build.get("file", spec["file"]).format(q=model, i=i)
+        pin = hashes.get(name) or hashes.get(Path(name).name)
         if not pin:
             return None
         files.append({"rfilename": name, "size": pin[0], "lfs": {"sha256": pin[1]}})
-    return {"repo": repo, "revision": revision, "siblings": files}
+    manifest = {"repo": repo, "revision": revision, "siblings": files}
+    name = spec.get("mmproj")
+    pin = hashes.get(name)
+    if not pin or build.get("mmproj_hf", spec.get("mmproj_hf")) != source:
+        return None
+    if spec.get("arch"):
+        manifest["arch"] = spec["arch"]
+    manifest["projector"] = {"rfilename": name, "size": pin[0], "lfs": {"sha256": pin[1]}}
+    return manifest
 
 
 s = Strata(root=install, src=root)
@@ -55,14 +66,14 @@ try:
                     families = s.tables()[1]
                     for family in result['families']:
                         spec = families.get(family['family'], {})
-                        # The Poly Qwen4 installer has a CUDA-only image reader.
-                        # Offering it on HIP forces a fresh setup on every Load.
-                        text_only = spec.get('arch') == 'qwen4exp' and s.hardware().get('engine_vendor') == 'amd'
-                        if text_only:
-                            family['images'] = False
+                        # Gamma can pair the Poly engine with Control's CPU reader on HIP.
+                        cpu_images = (family['family'] in ('thinkingcap-qwen4', 'qwen4-gsq')
+                                      and spec.get('vision') and s.hardware().get('engine_vendor') == 'amd')
+                        if cpu_images:
+                            family['images'] = True
                         for size in family['sizes']:
-                            if text_only:
-                                size.update(images=False, images_reader=None)
+                            if cpu_images:
+                                size.update(images=True, images_reader='cpu')
                             build = spec.get('models', {}).get(size['model'], {})
                             size['polyEngine'] = True
                             if spec.get('dflash2_files') and s.hardware().get('engine_vendor') in ('amd','nvidia'):

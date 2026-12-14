@@ -68,7 +68,9 @@ def ensure(package, root, kind):
     marker = root / ('.' + kind + '.json')
     try:
         stamp = json.loads(marker.read_text())
-        if stamp['recipe'] == recipe and all((root / n).stat().st_size == size for n, size in stamp['files'].items()):
+        # The host calls for a projector only after the SHA-256 check failed
+        # or the file went missing. A size-only marker cannot repair corruption.
+        if not kind.endswith('Vision') and stamp['recipe'] == recipe and all((root / n).stat().st_size == size for n, size in stamp['files'].items()):
             return
     except (OSError, KeyError, ValueError):
         pass
