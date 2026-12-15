@@ -154,12 +154,16 @@ export function activeStatusWords(frame: StatusFrame, rotation = 0, ctx: LiveSta
   if ((frame.phase === 'answering' || frame.code === 'answering') && ctx.hasContent === false && ctx.hasReasoning) {
     return tr('Thinking…');
   }
-  if (frame.phase === 'waiting' && ctx.enginePhase === 'reading') return tr('Reading your message…');
-  if (frame.phase === 'waiting' && frame.code === 'reading-prompt' && ctx.enginePhase !== 'prompt' && ctx.enginePhase !== 'prefill') {
+  if (frame.phase === 'waiting' && (ctx.enginePhase === 'reading' || ctx.enginePhase === 'prompt' || ctx.enginePhase === 'prefill')) {
+    if (frame.code === 'reading-prompt' && !(ctx.completedStages && ctx.completedStages > 0)) {
+      return tr('Reading your message…');
+    }
+    return tr('Reading context…');
+  }
+  if (frame.phase === 'waiting' && frame.code === 'reading-prompt') {
     return tr('Waiting for the model…');
   }
   if (frame.phase === 'waiting' && frame.code === 'model-working') {
-    if (ctx.enginePhase === 'prompt' || ctx.enginePhase === 'prefill') return tr('Reading context…');
     if (ctx.stageTitle) return `${ctx.stageTitle}…`;
     if ((ctx.completedStages && ctx.completedStages > 0) || (ctx.enginePhase && ctx.enginePhase !== 'idle' && ctx.enginePhase !== 'unavailable')) {
       return tr('Generating next step…');

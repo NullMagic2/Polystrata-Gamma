@@ -110,7 +110,8 @@ test('live reading reports native prompt progress and distinguishes a later queu
   assert.deepEqual(L.promptProgress({ ...live, state: 'generating' }, 20), { queued: true });
   assert.equal(L.promptProgress({ state: 'reading', prompt_total: 0 }, 50), null);
   assert.equal(L.promptProgress({ state: 'reading', prompt_read: 99, prompt_tokens: 100 }, 30).pct, 99);
-  assert.equal(L.activeStatusWords({ phase: 'waiting', code: 'model-working' }, 0, { enginePhase: 'reading' }), 'Reading your message…');
+  assert.equal(L.activeStatusWords({ phase: 'waiting', code: 'model-working' }, 0, { enginePhase: 'reading' }), 'Reading context…');
+  assert.equal(L.activeStatusWords({ phase: 'waiting', code: 'reading-prompt' }, 0, { enginePhase: 'reading', completedStages: 2 }), 'Reading context…');
 });
 
 test('reading reports only uncached work and does not assume a new send is reading', async () => {

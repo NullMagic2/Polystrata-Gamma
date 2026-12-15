@@ -68,14 +68,26 @@ test('new screenshots leave the warm image prefix intact, including real user ph
     { type: 'image_url', image_url: { url: 'data:image/png;base64,IMG_' + i } },
   ] }));
   const pastCap = [...multi, realPhoto, ...more];
-  const trimmed = pruneSupersededToolImages(pastCap);
+  // shapeBody must never mutate historical tool screenshots in-flight (even past many captures);
+  // server.py Vision.cache + img_keys reuse them and Harness owns durable image/offload & compaction.
+  const manyShots = [
+    ...pastCap,
+    ...Array.from({ length: 65 }, (_, i) => ({ role: 'tool', content: [
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,MANY_' + i } },
+    ] })),
+  ];
+  assert.deepEqual(
+    shapeBody({ model: 'thinkingcap-qwen4-35b-a3b-q4_k_m', tools: [{ type: 'function' }], messages: manyShots }, { nativeAgent: true }).messages,
+    manyShots,
+  );
+  const trimmed = pruneSupersededToolImages(pastCap, 4);
   assert.match(trimmed[3].content[1].text, /Earlier screenshot omitted/);
   assert.equal(trimmed[6].content[1].type, 'text');
   assert.equal(trimmed[8].content[1].type, 'text');
   assert.equal(trimmed[1].content[1], userPhoto);
   assert.equal(trimmed[9], realPhoto);
   assert.equal(trimmed.at(-1), more.at(-1));
-  assert.deepEqual(pruneSupersededToolImages([...pastCap, more[0]]).slice(0, -1), trimmed);
+  assert.deepEqual(pruneSupersededToolImages([...pastCap, more[0]], 4).slice(0, -1), trimmed);
   assert.equal(single[3].content[1], shot1, 'saved transcript is unchanged');
 });
 

@@ -181,10 +181,9 @@ export function shapeBody(body, { sampling = null, budget = 0, nativeAgent = fal
       out.strata_min_completion_tokens = NATIVE_AGENT_COMPLETION_FLOOR;
     }
   }
-  // Keep the cached image prefix stable across follow-ups.
-  if (nativeAgent && Array.isArray(out.messages) && out.messages.length > 2) {
-    out.messages = pruneSupersededToolImages(out.messages);
-  }
+  // Leave tool screenshots untouched so the prompt stays strictly append-only for KV prefix reuse:
+  // server.py caches vision embeddings by content hash (Vision.cache) and strata-poly matches cached
+  // images by img_keys, while Harness owns payload/context bounds via durable image/offload and compaction.
   // Pin the shared system + tool-schema prefix on Turn 1 of an agent session so every new chat and subagent reuses the ~10.8K root checkpoint.
   // Inkling-2 handles its own chunk-aligned prefix pinning inside serve/server.py via STRATA_INKLING_SHARED_PREFIX=1.
   if (nativeAgent && !isHy4 && !isInkling && !isLing && out.strata_prefix === undefined

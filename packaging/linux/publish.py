@@ -31,8 +31,8 @@ for distro, title in (("debian", "Debian 13"), ("mint", "Linux Mint 22.3"), ("ub
 ## What’s new in revision 44
 
 - On **Slate-XTX 7900**, `strata-poly` now allocates the full GPU VRAM (`--vram-reserve-mib 0`) instead of leaving 4 GiB idle, while preserving host system RAM reserves and keeping **Settings → Context and memory → System RAM** available.
-- Local follow-ups keep more of the cached prompt when new screenshots arrive or plain chats pass 40 messages.
-- The reading meter counts uncached tokens only.
+- Local follow-ups keep the cached prompt intact across tool screenshots without proxy-side image pruning, and retain more cached history when plain chats pass 40 messages.
+- The reading meter counts uncached tokens only and distinguishes mid-turn context prefill (`Reading context…`) from reading a new user message.
 - Native Linux previews capture HiDPI windows at their actual pixel size and can fall back to a private framebuffer capture.
 
 ## Revision 42
