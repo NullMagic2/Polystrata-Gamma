@@ -19,18 +19,21 @@ check_desktop() {
     fi
 }
 
-# Track the specific installer we wrote, even across a version change.
+# Track the specific installers we wrote, even across a version change.
 check_packages() {
-    previous=
+    previous=()
     [[ ! -L $packages ]] || fail "Refusing linked output: $packages"
     [[ -e $packages ]] || return 0
     [[ -d $packages ]] || fail "Expected a directory: $packages"
     local marker="$packages/.gamma-package"
     [[ ! -L $marker ]] || fail "Refusing linked package marker."
     [[ -f $marker ]] || return 0
-    read -r previous < "$marker"
-    [[ $previous =~ ^polystrata-gamma_[0-9A-Za-z.+~-]+_amd64\.deb$ ]] ||
-        fail "Invalid package marker: $marker"
+    mapfile -t previous < "$marker"
+    local name
+    for name in "${previous[@]}"; do
+        [[ $name =~ ^polystrata-gamma_[0-9A-Za-z.+~-]+_amd64\.deb$ ]] ||
+            fail "Invalid package marker: $marker"
+    done
 }
 
 build_gamma() {

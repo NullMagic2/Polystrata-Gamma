@@ -12,18 +12,18 @@ Polystrata-γ is a fork of [PolyStrata](https://github.com/simplexai-labs/PolySt
 
 ## Install on Linux
 
-Choose the release for your **amd64 (x86-64)** desktop. **Gamma revision 46** includes the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
+Download **one** amd64 (x86-64) installer from [Gamma revision 46](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-46). All three include the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
 
-| Distribution | Download |
+| Distribution | Installer |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-46-ubuntu) |
-| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-46-mint) |
-| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-46-debian) |
+| Ubuntu 24.04 LTS or 26.04 LTS | `polystrata-gamma_0.2.28+poly.14-46+ubuntu_amd64.deb` |
+| Linux Mint 22.3 | `polystrata-gamma_0.2.28+poly.14-46+linuxmint22.3_amd64.deb` |
+| Debian 13 | `polystrata-gamma_0.2.28+poly.14-46+debian13_amd64.deb` |
 
-Download the desktop package and `SHA256SUMS` from your release page. Open a terminal in the download folder and run
+Save the matching installer and `SHA256SUMS` in an empty folder. Open a terminal there and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14-46_amd64.deb
+sha256sum --check --ignore-missing SHA256SUMS && sudo apt install ./polystrata-gamma_*.deb
 ```
 
 The bundled PolyStrata engine supports **gfx1100, gfx1101, gfx1102 and gfx1151**. Gamma’s additional Qwen4 DFlash2, Loop and LoRA engine builds target **gfx1100**, including the Radeon RX 7900 XTX. Install or select your base model in the app.
@@ -70,7 +70,7 @@ When your main GPU uses **Slate-XTX 7900**, the driver manages GPU memory protec
 
 ## Build on Linux
 
-Run `./build.sh` for the unpacked desktop or `./generate_packages.sh` to build the installer and checksum in `packages/`. Run `./clean_source.sh --dry-run` to preview cleanup, then `./clean_source.sh` to remove both outputs. See the [build requirements and offline options](packaging/linux/README.md).
+Run `./build.sh` for the unpacked desktop or `./generate_packages.sh` to build the three installers and their checksums in `packages/`. Run `./clean_source.sh --dry-run` to preview cleanup, then `./clean_source.sh` to remove both outputs. See the [build requirements and offline options](packaging/linux/README.md).
 
 ## Explore the project
 

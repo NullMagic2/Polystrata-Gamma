@@ -35,24 +35,47 @@ jobs:
           PYTHONPATH=terminal python3 terminal/serve/test_release_memory.py
           node --test app/host/tests/lora-adapters.test.mjs app/host/tests/drafting.test.mjs
           node --test --test-name-pattern="cancel waits for detached|cancel during profile save" app/host/tests/packaged-control.test.mjs
-      - name: Build the desktop package from the verified base
+      - name: Assemble the shared desktop and engines
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
           sh "$GITHUB_WORKSPACE/packaging/linux/download-ubuntu.sh"
-          python3 "$GITHUB_WORKSPACE/packaging/linux/build.py" polystrata_*_amd64.deb packages
+          python3 "$GITHUB_WORKSPACE/packaging/linux/build.py" polystrata_*_amd64.deb desktop --unpacked
           rm polystrata_*_amd64.deb
-          cat packages/SHA256SUMS
-      - name: Install and test the GTK desktop
+      - name: Build the memory guard and installer in each distribution
         shell: bash
         run: |
           set -euo pipefail
-          for image in ubuntu:24.04 ubuntu:26.04 debian:13-slim linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369; do
-            docker run --rm --user 0 --entrypoint /bin/bash -v "$RUNNER_TEMP/packages:/packages:ro" -v "$PWD/packaging/linux:/validation:ro" "$image" /validation/smoke.sh
-            docker image rm "$image"
-          done
-      - name: Publish verified packages for each distribution
+          mkdir "$RUNNER_TEMP/packages"
+          build_package() {
+            docker run --rm --user 0 --entrypoint /bin/bash \
+              -v "$RUNNER_TEMP/desktop/app:/desktop:ro" -v "$RUNNER_TEMP/packages:/packages" \
+              -v "$PWD/packaging/linux:/build:ro" "$1" -ec '
+                export DEBIAN_FRONTEND=noninteractive SOURCE_DATE_EPOCH=1796755200
+                apt-get -o Acquire::Retries=3 update -qq
+                apt-get -y --no-install-recommends install gcc libc6-dev python3
+                python3 /build/distro_packages.py /desktop /packages "$1"
+              ' build "$2"
+          }
+          build_package ubuntu:24.04 ubuntu
+          build_package linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369 linuxmint22.3
+          build_package debian:13-slim debian13
+          cd "$RUNNER_TEMP/packages"
+          sha256sum *+ubuntu_amd64.deb *+linuxmint22.3_amd64.deb *+debian13_amd64.deb | tee SHA256SUMS
+      - name: Install each matching package in a fresh container
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_package() {
+            docker run --rm --user 0 --entrypoint /bin/bash -v "$RUNNER_TEMP/packages:/packages:ro" -v "$PWD/packaging/linux:/validation:ro" "$1" /validation/smoke.sh "$2"
+            docker image rm "$1"
+          }
+          test_package ubuntu:24.04 ubuntu
+          test_package ubuntu:26.04 ubuntu
+          test_package debian:13-slim debian13
+          test_package linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369 linuxmint22.3
+      - name: Publish one verified Linux release
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 packaging/linux/publish.py "$RUNNER_TEMP/packages"

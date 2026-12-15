@@ -4,22 +4,23 @@ set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/packaging/linux/local.sh"
 
 check_packages
+declare -A managed=()
+for name in "${previous[@]}"; do managed[$name]=1; done
+if (( ${#previous[@]} )); then managed[SHA256SUMS]=1; fi
 for item in "$packages"/*.deb "$packages/SHA256SUMS"; do
     [[ -e $item || -L $item ]] || continue
-    [[ -n $previous && ( $item == "$packages/$previous" || $item == "$packages/SHA256SUMS" ) ]] ||
-        fail "Move the existing file before packaging: $item"
+    [[ ${managed[${item##*/}]:-} ]] || fail "Move the existing file before packaging: $item"
 done
 build_gamma package "$@"
 cd "$stage/output"
 sha256sum -c SHA256SUMS
 files=(polystrata-gamma_*_amd64.deb)
-[[ ${#files[@]} == 1 && -f ${files[0]} ]] || fail "Expected one Gamma installer."
-deb=${files[0]}
-dpkg-deb -f "$deb" Package Version Architecture
-printf '%s\n' "$deb" > .gamma-package
+[[ ${#files[@]} == 3 ]] || fail "Expected three Gamma installers."
+printf '%s\n' "${files[@]}" > .gamma-package
 mkdir -p -- "$packages"
-mv -fT -- "$deb" "$packages/$deb"
-mv -fT -- SHA256SUMS "$packages/SHA256SUMS"
-mv -fT -- .gamma-package "$packages/.gamma-package"
-if [[ -n $previous && $previous != "$deb" ]]; then rm -f -- "$packages/$previous"; fi
+for file in "${files[@]}" SHA256SUMS .gamma-package; do
+    mv -fT -- "$file" "$packages/$file"
+    unset 'managed[$file]'
+done
+for name in "${!managed[@]}"; do rm -f -- "$packages/$name"; done
 echo "Release ready in $packages"

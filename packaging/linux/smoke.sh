@@ -1,13 +1,19 @@
 #!/bin/bash
 set -euo pipefail
 . /etc/os-release
-echo "Testing on $PRETTY_NAME"
+target=${1:?Expected package target}
+echo "Testing $target on $PRETTY_NAME"
 cd /packages
 sha256sum --check SHA256SUMS
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=3 update -qq
-apt-get -y --no-install-recommends install /packages/*.deb
-version=$(dpkg-deb -f /packages/*.deb Version)
+files=(/packages/polystrata-gamma_*+"${target}"_amd64.deb)
+[[ ${#files[@]} == 1 && -f ${files[0]} ]]
+version=$(dpkg-deb -f "${files[0]}" Version)
+[[ $version == *+"$target" ]]
+apt-get -y --no-install-recommends install "${files[0]}"
+test "$(dpkg-query -W -f='${Version}' polystrata-gamma)" = "$version"
+python3 -c 'import ctypes; ctypes.CDLL("/usr/lib/polystrata/integrations/libpolystrata-memory-guard.so").hipMemGetInfo'
 test "$(polystrata --version)" = "PolyStrata $version"
 for flag in gb cn jp de fr es ru br pt kr il; do
     test -s "/usr/lib/polystrata/host/dist/flags/$flag.svg"

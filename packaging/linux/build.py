@@ -1,6 +1,5 @@
 """Build the Polystrata-gamma desktop package from the pinned Ubuntu release."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,8 +13,8 @@ from sampling.integrate import integrate
 from sampling.steering import integrate_steering
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14-46"
-FILE_VERSION = VERSION.replace("~", ".")
+from distro_packages import TARGETS, VERSION, checksums, compile_guard, digest, package
+
 POLY_COMMIT = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d"
 DESKTOP_SHA = "bcac6276f3f131f69cf163eb8ee229d5258c9926f98b6fdca1d380a474dbacf3"
 POLY_TAG = "v0.2.20-poly.14"
@@ -29,11 +28,6 @@ MTP = "polystrata-qwen4-mtp"
 LIB = Path("usr/lib/polystrata")
 DOC = Path("usr/share/doc/polystrata")
 ENGINE_DIR = LIB / "engines/qwen4-dflash2"
-
-
-def digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def save_json(path, data):
@@ -90,9 +84,6 @@ def compact(lib, repo):
     integrations = lib / "integrations"
     for name in ("gamma_model_resources.py", "model-resources.json", "polystrata_bridge.py", "polystrata-memory-guard.c"):
         shutil.copy2(HERE / name, integrations / name)
-    subprocess.run(["cc", "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
-                    HERE / "polystrata-memory-guard.c", "-o", integrations / "libpolystrata-memory-guard.so",
-                    "-ldl", "-pthread"], check=True)
     shutil.copy2(repo / "terminal/tools/qwen4_mtp_rt.py", lib / "control/tools/qwen4_mtp_rt.py")
     shutil.copy2(HERE / "polystrata-launcher.py", lib.parent.parent / "bin/polystrata")
     (lib.parent.parent / "bin/polystrata").chmod(0o755)
@@ -100,19 +91,6 @@ def compact(lib, repo):
     info = json.loads(build_file.read_text())
     info["model_resources_bundled"] = False
     save_json(build_file, info)
-
-
-def pack(root, output):
-    launcher = root / "usr/bin/polystrata"
-    if launcher.exists():
-        launcher.chmod(0o755)
-    control = root / "DEBIAN/control"
-    size = subprocess.check_output(["du", "-sk", "--apparent-size", root / "usr"], text=True).split()[0]
-    control.write_text(re.sub(r"(?m)^Installed-Size: .*", f"Installed-Size: {size}", control.read_text()))
-    subprocess.run(["dpkg-deb", "--root-owner-group", "-Zzstd", "-z6", "--threads-max=2",
-                    "--build", root, output], check=True)
-    if output.stat().st_size >= 2**31:
-        raise ValueError(f"{output} exceeds GitHub's release asset limit")
 
 
 def build(seed, output, ui_dist, *, unpacked=False):
@@ -226,6 +204,7 @@ def build(seed, output, ui_dist, *, unpacked=False):
         for entry in (app / "usr/share/applications").glob("*.desktop"):
             entry.write_text(entry.read_text().replace("Name=PolyStrata\n", "Name=Polystrata-γ\n"))
         fields = control.read_text().replace("Description: PolyStrata ", "Description: Polystrata-γ ").replace("0.2.28+poly.12-11", VERSION)
+        fields = fields.replace("v0.2.20-poly.12", POLY_TAG)
         fields = fields.replace("Package: polystrata\n", "Package: polystrata-gamma\n")
         fields = re.sub(r"(?m)^Conflicts:.*", "Conflicts: strata-desktop, polystrata, polystrata-qwen4-mtp", fields)
         fields += f"Replaces: polystrata (<< {VERSION})\nProvides: polystrata (= {VERSION})\n"
@@ -242,12 +221,12 @@ def build(seed, output, ui_dist, *, unpacked=False):
         subprocess.run([lib / "terminal/python/bin/python3", "-B", "-c",
                         "import numpy, ssl, jinja2, PIL; print('Shared Python runtime OK')"], check=True)
         if unpacked:
+            compile_guard(lib)
             app.rename(output / "app")
             return
-        file = output / f"polystrata-gamma_{FILE_VERSION}_amd64.deb"
-        pack(app, file)
-        sums = [f"{digest(file)}  {file.name}\n"]
-        (output / "SHA256SUMS").write_text("".join(sums))
+        for target in TARGETS:
+            package(app, output, target)
+        (output / "SHA256SUMS").write_text(checksums(output))
 
 
 if __name__ == "__main__":

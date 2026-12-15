@@ -17,8 +17,8 @@ for dir in "$desktop" "$root"/.gamma-stage.????????; do
     echo "$dir"
     if [[ $# == 0 ]]; then rm -rf -- "$dir"; fi
 done
-if [[ -n $previous ]]; then
-    files=("$packages/$previous" "$packages/SHA256SUMS" "$packages/.gamma-package")
+if (( ${#previous[@]} )); then
+    files=("${previous[@]/#/$packages/}" "$packages/SHA256SUMS" "$packages/.gamma-package")
     printf '%s\n' "${files[@]}"
     if [[ $# == 0 ]]; then
         rm -f -- "${files[@]}"
