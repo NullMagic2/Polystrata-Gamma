@@ -34,16 +34,17 @@ import { systemFonts } from './fonts.mjs';
 import { tuningDir } from './platform-paths.mjs';
 import { createAgentBridge, plainTurnFailure } from './agent/agent-bridge.mjs';
 import { contextOptimizerSettings, probeContextOptimizer, savedContextOptimizer } from './agent/context-optimizer.mjs';
+import { effectiveContext } from './announced-context.mjs';
 import { agentWindowVerdict, agentWindowNote } from './agent/agent-window.mjs';
 import { skipAutoTitle } from './title-policy.mjs';
-import { connectionReasoningEfforts, mcpSkippedNotices, setCompactionChoice, compactionNumber, thresholdRatio, headroomFraction, compactionThreshold, localOutputBudget, DEFAULT_THRESHOLD_RATIO, DEFAULT_HEADROOM_FRACTION } from './agent/profile.mjs';
+import { connectionReasoningEfforts, mcpSkippedNotices, setCompactionChoice, compactionNumber, thresholdRatio, headroomFraction, compactionPlan, compactionChoice, tokenMinimum, tokenChoice, localOutputBudget, DEFAULT_THRESHOLD_RATIO, DEFAULT_HEADROOM_FRACTION } from './agent/profile.mjs';
 import { createAgentTools } from './agent/tools-settings.mjs';
 import { withPlainStatus } from './agent/status.mjs';
 import { findBrowser, findPlaywrightMcp } from './agent/browser-probe.mjs';
 import { createVisualBrowserManager } from './visual-browser.mjs';
 import { executeVisualBrowserTool, shouldUseVisualBrowser } from './visual-browser-tools.mjs';
 import { runVisualBrowserTurn } from './visual-agent-loop.mjs';
-import { createCognitiveMemoryStore } from './cognitive-memory.mjs';
+import { createCognitiveMemoryStore, memoryToolText } from './cognitive-memory.mjs';
 import { createWorkspaceIndexManager } from './workspace-index.mjs';
 import { buildTitleMessages, cleanGeneratedTitle } from './chat-title.mjs';
 /**
@@ -277,13 +278,12 @@ function executeCognitiveMemoryTool(name, args = {}, fallbackWorkspace = WORKSPA
       limit: args.limit ?? 6,
     });
     if (!hits.length) return { text: 'No matching saved memories found.' };
-    const lines = hits.map(m => `[${m.id}] (${m.kind}, ${m.scope}${m.stale ? `, verify: ${m.staleFiles.join(', ')}` : ''}) ${m.title}\n  ${m.content}`);
-    return { text: lines.join('\n\n') };
+    return { text: memoryToolText(hits) };
   }
   if (name === 'memory_list') {
     const items = cognitiveMemoryStore.list({ workspacePath: wsPath, limit: args.limit ?? 20 });
     if (!items.length) return { text: 'No saved memories in this workspace or global scope.' };
-    return { text: items.map(m => `[${m.id}] (${m.kind}, ${m.scope}) ${m.title}: ${m.content}`).join('\n') };
+    return { text: memoryToolText(items, true) };
   }
   if (name === 'memory_forget') {
     const res = cognitiveMemoryStore.forget({ id: args.id ?? null, query: args.query ?? null, workspacePath: wsPath });
@@ -335,7 +335,7 @@ const agent = createAgentBridge({
   defaultLocalId: () => native.defaultInstanceId(),
   localInstances: () => native.readyInstances().map(i => ({
     id: i.id, label: i.label, baseUrl: `http://127.0.0.1:${i.port}/v1`, modelId: i.apiModelId, arch: i.arch ?? null,
-    context: i.metrics?.engine?.max_context ?? i.context ?? undefined, key: i.key, vision: i.vision,
+    context: effectiveContext(i.context, i.metrics?.engine?.max_context) || undefined, key: i.key, vision: i.vision,
     // The engine's request slots: helper agents never outnumber them.
     slots: i.metrics?.live?.slots?.length || i.parallel || 1,
     // The tool servers set up for this model (Settings, Tools): the agent connects to the same ones.
@@ -352,10 +352,10 @@ setCompactionChoice(store.get().agentChat);
 function compactionModelLine() {
   const list = native.readyInstances();
   const inst = list.find(i => i.id === native.defaultInstanceId()) ?? list[0] ?? null;
-  const context = inst?.metrics?.engine?.max_context ?? inst?.context ?? 0;
+  const context = effectiveContext(inst?.context, inst?.metrics?.engine?.max_context);
   if (!inst || !(context > 0)) return null;
-  const thresholdTokens = compactionThreshold(context, localOutputBudget(context));
-  return { name: inst.label || inst.apiModelId, context, thresholdTokens, percent: Math.round((thresholdTokens / context) * 100) };
+  const { thresholdTokens, retainTokens } = compactionPlan(context, localOutputBudget(context));
+  return { name: inst.label || inst.apiModelId, context, thresholdTokens, retainTokens, percent: Math.round((thresholdTokens / context) * 100) };
 }
 /** What Settings -> Chat shows about the summarising point: the saved choice, what answers now, and where it came from. */
 function compactionView() {
@@ -365,7 +365,8 @@ function compactionView() {
   const validFraction = v => compactionNumber(v, 0, 0.5) !== null;
   const sourceOf = (savedValue, envName, valid) => (valid(savedValue) ? 'setting' : (valid(fromEnv(envName)) ? 'environment' : 'default'));
   return {
-    choice: { thresholdRatio: validRatio(saved.thresholdRatio) ? saved.thresholdRatio : null, headroomFraction: validFraction(saved.headroomFraction) ? saved.headroomFraction : null },
+    choice: compactionChoice(),
+    tokenMinimum,
     effective: { thresholdRatio: thresholdRatio(), headroomFraction: headroomFraction() },
     defaults: { thresholdRatio: DEFAULT_THRESHOLD_RATIO, headroomFraction: DEFAULT_HEADROOM_FRACTION },
     source: { thresholdRatio: sourceOf(saved.thresholdRatio, 'STRATA_COMPACTION_THRESHOLD_RATIO', validRatio), headroomFraction: sourceOf(saved.headroomFraction, 'STRATA_COMPACTION_HEADROOM_FRACTION', validFraction) },
@@ -1422,6 +1423,8 @@ async function api(req, res, path, method, url) {
     catch (err) { if (err instanceof RangeError) return error(res, 400, err.message); throw err; }
   }
   if(path==='/api/native/offload-budget'&&method==='POST')return json(res,200,native.saveOffloadBudget((await readBody(req))?.mib));
+  if(path==='/api/native/inference-power'&&method==='GET')return json(res,200,native.inferencePower());
+  if(path==='/api/native/inference-power'&&method==='POST')return json(res,200,native.saveInferencePower((await readBody(req))?.mode));
   if(path==='/api/native/ram-reserve'&&method==='GET')return json(res,200,native.ramReserve());
   if(path==='/api/native/ram-reserve'&&method==='POST')return json(res,200,native.saveRamReserve((await readBody(req))?.gib));
   if(path==='/api/native/lora'&&method==='GET')return json(res,200,native.loraState());
@@ -2445,6 +2448,15 @@ async function api(req, res, path, method, url) {
       if (value === null) return error(res, 400, `${name} is a fraction between ${min} and ${max}, or null for automatic.`);
       next[name] = value;
     }
+    const contextLimit = compactionModelLine()?.context;
+    for (const name of Object.keys(tokenMinimum)) {
+      if (!Object.hasOwn(body, name)) continue;
+      if (body[name] !== null && tokenChoice(name, body[name], contextLimit) === null)
+        return error(res, 400, `${name} must be a whole number from ${tokenMinimum[name]} to ${contextLimit ?? Number.MAX_SAFE_INTEGER}, or null.`);
+      next[name] = body[name];
+    }
+    if (next.thresholdTokens != null && next.retainTokens >= next.thresholdTokens)
+      return error(res, 400, 'Keep fewer tokens than the summarization threshold.');
     store.update({ agentChat: next });
     setCompactionChoice(next);
     return json(res, 200, compactionView());
@@ -2826,7 +2838,7 @@ async function api(req, res, path, method, url) {
               apiKey: instance.key,
               modelId: instance.apiModelId,
               label: instance.label,
-              contextMax: instance.metrics?.engine?.max_context ?? instance.context ?? 32768,
+              contextMax: effectiveContext(instance.context, instance.metrics?.engine?.max_context) || 32768,
               vision: !!instance.vision,
               remoteModel: false,
               extra: {

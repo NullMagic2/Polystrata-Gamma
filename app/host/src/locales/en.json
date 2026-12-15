@@ -1,4 +1,12 @@
 {
+  "summarizeAtTokens": "Summarize after (tokens)",
+  "keepRecentTokens": "Keep recent history (tokens)",
+  "historyWindowHint": "Keep recent messages intact and summarize older ones. Leave a field blank for automatic sizing. Values adjust to fit the model and leave room for a reply.",
+  "historyWindowLine": "{0} · {1} tokens. Summarize at {2} and keep about {3}.",
+  "historyWindowOrder": "Keep fewer tokens than the summarization threshold.",
+  "inferencePower": "Inference power",
+  "inferenceQuiet": "Quiet",
+  "inferencePowerHint": "Quiet and Balanced let idle CPU workers sleep sooner. Applies the next time you load a local model.",
   "visionReload": "Reload to apply",
   "hubVisionProjector": "Vision projector",
   "stagedDuringReply": "Send these attachments when the current response finishes.",

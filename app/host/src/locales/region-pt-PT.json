@@ -1,4 +1,7 @@
 {
+  "historyWindowHint": "Mantenha as mensagens recentes na íntegra e resuma as anteriores. Deixe o campo em branco para usar o ajuste automático. Os valores adaptam-se ao modelo e reservam espaço para a resposta.",
+  "historyWindowOrder": "A quantidade a manter tem de ser inferior ao limite para resumir.",
+  "inferencePowerHint": "Nos modos Silencioso e Equilibrado, as tarefas inativas do processador entram em repouso mais cedo. A alteração será aplicada da próxima vez que carregar um modelo local.",
   "visionReload": "Recarregar para aplicar",
   "hubVisionProjector": "Projetor de visão",
   "stagedDuringReply": "Envie os anexos quando a resposta atual terminar.",

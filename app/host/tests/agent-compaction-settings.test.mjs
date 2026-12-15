@@ -9,7 +9,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { buildProfile, compactionThreshold, headroomFraction, localOutputBudget, setCompactionChoice, thresholdRatio, DEFAULT_HEADROOM_FRACTION, DEFAULT_THRESHOLD_RATIO } from '../server/agent/profile.mjs';
+import { compactionPlan, tokenChoice, buildProfile, compactionThreshold, headroomFraction, localOutputBudget, setCompactionChoice, thresholdRatio, DEFAULT_HEADROOM_FRACTION, DEFAULT_THRESHOLD_RATIO } from '../server/agent/profile.mjs';
 
 const HOST = resolve(import.meta.dirname, '..', 'server', 'index.mjs');
 const freePort = () => new Promise(r => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
@@ -78,6 +78,34 @@ test('the choice reaches the assistant’s profile, where the Harness reads it',
   }
 });
 
+test('token targets fit each window and reach both the agent and preflight', () => {
+  const large = 393216;
+  const plan = w => compactionPlan(w, localOutputBudget(w), {});
+  try {
+    assert.equal(plan(large).retainTokens, 57671);
+    assert.equal(plan(large).thresholdTokens, 314572);
+    for (const key of ['thresholdTokens', 'retainTokens']) {
+      assert.equal(tokenChoice(key, large, large), large);
+      assert.equal(tokenChoice(key, large + 1, large), null);
+    }
+    setCompactionChoice({ thresholdTokens: 96000, retainTokens: 32000 });
+    const result = plan(large);
+    assert.equal(result.retainTokens, 32000);
+    assert.equal(result.thresholdTokens, 96000);
+    const profile = buildProfile({ local: [{ id: 'q', modelId: 'thinkingcap', baseUrl: 'http://x', context: large }], connections: [] });
+    assert.match(profile.patch, /"retainTokens": 32000/);
+    for (const w of [32768, 65536, 131072, large]) {
+      const { thresholdTokens, retainTokens, policy } = plan(w);
+      assert.equal(thresholdTokens, Math.floor(Math.min(w * policy.thresholdRatio, w - localOutputBudget(w) - policy.headroomTokens)));
+      assert.ok(thresholdTokens <= w - localOutputBudget(w));
+      assert.ok(retainTokens < thresholdTokens);
+    }
+    assert.deepEqual(plan(large), result);
+    setCompactionChoice({ thresholdTokens: 24000 });
+    assert.ok(plan(large).retainTokens < 24000);
+  } finally { setCompactionChoice({}); }
+});
+
 async function startHost(t, home) {
   const port = await freePort();
   const ws = join(home, 'workspace'); mkdirSync(ws, { recursive: true });
@@ -132,11 +160,17 @@ test('the host reads and writes the choice, refuses nonsense, and keeps it acros
   }
   assert.equal((await host.get()).body.effective.thresholdRatio, 0.95, 'a refused write changed nothing');
 
+  for (const bad of [{ thresholdTokens: 1 }, { retainTokens: -1 }, { retainTokens: 0.5 },
+    { thresholdTokens: 32000, retainTokens: 32000 }]) assert.equal((await host.post(bad)).status, 400);
+  assert.equal((await host.post({ thresholdTokens: 96000, retainTokens: 32000 })).status, 200);
   await host.stop();
   const again = await startHost(t, home);
   assert.equal((await again.get()).body.effective.thresholdRatio, 0.95, 'the choice answers again after a restart');
 
-  const back = await again.post({ thresholdRatio: null, headroomFraction: null });
+  assert.equal((await again.get()).body.choice.thresholdTokens, 96000);
+  assert.equal((await again.get()).body.choice.retainTokens, 32000);
+  const back = await again.post({ thresholdRatio: null, headroomFraction: null, thresholdTokens: null, retainTokens: null });
+  assert.equal(back.body.choice.retainTokens, null);
   assert.equal(back.body.effective.thresholdRatio, DEFAULT_THRESHOLD_RATIO, 'Automatic returns to PolyStrata’s own number');
 });
 

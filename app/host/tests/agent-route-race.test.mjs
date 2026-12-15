@@ -15,7 +15,7 @@ const instance = id => ({ id, label: 'S', baseUrl: 'http://127.0.0.1:9', modelId
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 
 /** A bridge over fake runtimes: every start of the "Harness" is recorded, every stop too; a gateway that answers what the start of a turn asks. */
-function rig(t, { instances, hold = null, holdPrompt = null, goalView = null, ...options } = {}) {
+function rig(t, { instances, hold = null, holdPrompt = null, holdCompact = null, goalView = null, ...options } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'strata-race-'));
   const ws = join(dir, 'ws'); mkdirSync(ws, { recursive: true });
   const current = { list: instances ?? [instance('i1')] };
@@ -28,13 +28,15 @@ function rig(t, { instances, hold = null, holdPrompt = null, goalView = null, ..
     const gw = {
       closed: false,
       close() { gw.closed = true; },
-      async rpc(method, args = {}) {
+      async rpc(method, args = {}, opts = {}) {
         if (method === 'goals/get') return goalView;
         if (method === 'session/create') { const id = `sess-${number}-${sessions.size + 1}`; sessions.set(id, number); return { sessionId: id }; }
         if (method === 'session/selectModel') { if (hold) await hold(args); return {}; }
         if (method === 'session/prompt' && holdPrompt) await holdPrompt(args);
         if (method === 'session/projections') return { values: { permissions: { currentValue: permissions.get(args.request?.sessionId) ?? null } } };
         if (method === 'commands/execute') {
+          if (args.line === '/strata-context') return { result: { kind: 'success', text: JSON.stringify({ tokens: 98452, window: 393216 }) } };
+          if (args.line === '/compact' && holdCompact) return holdCompact(args, opts);
           const m = /^\/permission (\S+)/.exec(args.line ?? '');
           if (m) { permissions.set(args.agentId, m[1]); return { result: { kind: 'success' } }; }
           return { result: { kind: 'error', text: 'unknown command' } };
@@ -231,4 +233,39 @@ test('an armed goal from an earlier request cannot hold an ordinary completed re
   assert.ok(await untilEnded(x, 2000));
   assert.equal(x.frames.at(-1).type, 'done');
   assert.equal(r.bridge.turnOf('chat-normal'), null);
+});
+
+test('Stop aborts an active /compact RPC instead of leaving compaction running on the engine', async t => {
+  const compactStarted = deferred();
+  let compactSignal = null;
+  const r = rig(t, {
+    holdCompact: (_args, opts) => new Promise((_resolve, reject) => {
+      compactSignal = opts?.signal ?? null;
+      compactStarted.resolve();
+      compactSignal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+    }),
+  });
+  // Seed a known session for chat 'c'
+  const first = r.turn('c');
+  await sleep(50);
+  r.push(0, event(1, 'user/message', { source: { rpcId: 'req-c' } }));
+  r.push(0, event(2, 'assistant/message', { message: { content: [{ type: 'text', text: 'ok' }] } }));
+  r.push(0, event(3, 'turn/end', { reason: { kind: 'completed' } }));
+  assert.ok(await untilEnded(first, 2000));
+  await first.done;
+
+  const frames = [];
+  const compacting = r.bridge.compactCommand({ chatId: 'c', message: '/compact', workspacePath: r.ws, mode: 'bypass', choice: null, onFrame: f => frames.push(f) });
+  await compactStarted.promise;
+  assert.ok(compactSignal, '/compact RPC must receive an AbortSignal');
+  assert.equal(compactSignal.aborted, false);
+
+  const stopped = await r.bridge.stop('c');
+  assert.equal(stopped.stopped, true);
+  assert.equal(stopped.ended, 'compaction-cancelled');
+  assert.equal(compactSignal.aborted, true, 'Stop must abort the in-flight /compact RPC');
+  const outcome = await compacting;
+  assert.equal(outcome.cancelled, true);
+  assert.equal(frames.at(-1)?.type, 'done');
+  assert.equal(frames.at(-1)?.cancelled, true);
 });

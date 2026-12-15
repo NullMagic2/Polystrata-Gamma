@@ -126,7 +126,7 @@ describe('KV prefix stability & Chat-only fast path (Step 5)', () => {
     assert.equal(shapeBody({ ...base, model: 'ling-3.2-air-q4' }, { nativeAgent: true }).strata_prefix, undefined);
   });
 
-  it('plain chat proxyCompletion preserves assistant reasoning_content across turns', async (t) => {
+  it('plain chat proxyCompletion omits prior thinking across turns', async (t) => {
     let seenBody = null;
     const server = http.createServer((req, res) => {
       let raw = '';
@@ -146,11 +146,11 @@ describe('KV prefix stability & Chat-only fast path (Step 5)', () => {
       history: [
         { role: 'user', content: 'First question' },
         { role: 'assistant', content: 'First answer', reasoning: 'step by step thought' },
-        { role: 'assistant', content: 'Second answer', reasoning_content: '   ' },
+        { role: 'assistant', content: 'Second answer', reasoning_content: 'hidden' },
       ],
       onFrame: () => {},
     });
-    assert.equal(seenBody.messages[1].reasoning_content, 'step by step thought');
-    assert.equal('reasoning_content' in seenBody.messages[2], false, 'blank reasoning is omitted');
+    assert.deepEqual(seenBody.messages[1], { role: 'assistant', content: 'First answer' });
+    assert.equal('reasoning_content' in seenBody.messages[2], false, 'native reasoning is omitted');
   });
 });

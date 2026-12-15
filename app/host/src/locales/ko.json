@@ -1,4 +1,12 @@
 {
+  "summarizeAtTokens": "요약 시작 기준(토큰)",
+  "keepRecentTokens": "유지할 최근 기록(토큰)",
+  "historyWindowHint": "최근 메시지는 그대로 유지하고 이전 메시지를 요약합니다. 자동으로 설정하려면 비워 두세요. 모델에 맞게 값을 조정하고 답변 공간을 확보합니다.",
+  "historyWindowLine": "{0} · 토큰 {1}개. {2}개에서 요약하고 약 {3}개를 유지합니다.",
+  "historyWindowOrder": "유지할 토큰 수는 요약 시작 기준보다 작아야 합니다.",
+  "inferencePower": "추론 전력 사용량",
+  "inferenceQuiet": "저소음",
+  "inferencePowerHint": "저소음 및 균형 모드에서는 유휴 CPU 스레드가 더 빨리 절전 상태로 전환됩니다. 다음에 로컬 모델을 불러올 때 적용됩니다.",
   "visionReload": "다시 로드하여 적용",
   "hubVisionProjector": "비전 프로젝터",
   "stagedDuringReply": "현재 응답이 끝나면 첨부 파일을 보내세요.",

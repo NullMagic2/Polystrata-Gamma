@@ -1,4 +1,12 @@
 {
+  "summarizeAtTokens": "要約を開始するトークン数",
+  "keepRecentTokens": "残す直近の履歴（トークン数）",
+  "historyWindowHint": "直近のメッセージをそのまま残し、古いものを要約します。空欄にすると自動で設定されます。モデルに合わせて値を調整し、回答用の余裕を確保します。",
+  "historyWindowLine": "{0} · {1} トークン。{2} で要約し、約 {3} を残します。",
+  "historyWindowOrder": "残すトークン数は要約の開始値より小さくしてください。",
+  "inferencePower": "推論時の消費電力",
+  "inferenceQuiet": "静音",
+  "inferencePowerHint": "静音とバランスでは、待機中の CPU スレッドが早めに休止します。次回ローカルモデルを読み込むときに適用されます。",
   "visionReload": "再読み込みして適用",
   "hubVisionProjector": "画像プロジェクター",
   "stagedDuringReply": "現在の応答が終わったら、添付ファイルを送信してください。",

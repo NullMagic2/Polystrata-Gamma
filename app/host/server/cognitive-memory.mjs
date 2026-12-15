@@ -16,6 +16,21 @@ const MAX_MEMORIES_PER_SCOPE = 500;
 const VALID_SCOPES = new Set(['workspace', 'global']);
 const VALID_KINDS = new Set(['convention', 'architecture', 'decision', 'bugfix', 'preference', 'fact']);
 
+// Keep the ranked results below the tool pruner's 8,192-character threshold.
+// Never clip a recalled instruction halfway through. The list is a title index.
+export function memoryToolText(items, titlesOnly = false) {
+  const note = '\n\nMore matches omitted. Narrow the search with memory_recall.';
+  let text = '';
+  for (const m of items) {
+    const stale = m.stale ? ', verify: ' + m.staleFiles.join(', ').slice(0, 512) : '';
+    const entry = `[${m.id}] (${m.kind}, ${m.scope}${stale}) ${m.title}` + (titlesOnly ? '' : '\n  ' + m.content);
+    const next = text ? text + '\n\n' + entry : entry;
+    if (next.length + note.length > 6000) return text + note;
+    text = next;
+  }
+  return text;
+}
+
 /** Domain concept groups so semantic paraphrases map onto shared latent dimensions alongside n-grams. */
 const SYNONYM_CONCEPTS = [
   ['error', 'err', 'exception', 'failure', 'fault', 'code', 'prefix'],
@@ -467,7 +482,7 @@ export function createCognitiveMemoryStore({ dataDir }) {
     for (const m of merged) {
       const staleTag = m.stale ? ` [Verify: ${m.staleFiles.join(', ')}]` : '';
       const entry = `- (${m.kind}) ${m.title}: ${m.content.replace(/\s+/g, ' ').trim()}${staleTag}`;
-      if (lines.join('\n').length + entry.length + 1 > maxChars) break;
+      if (lines.join('\n').length + entry.length + 1 > maxChars) continue;
       lines.push(entry);
       used.push({ id: m.id, title: m.title, kind: m.kind, stale: m.stale });
     }

@@ -180,12 +180,20 @@ export function compactionHeadroom(context, outputBudget, env = process.env) {
  */
 export const DEFAULT_THRESHOLD_RATIO = 0.8;
 
+// Shared with the agent window check. Allow space for the measured fixed
+// instructions and tools plus a couple of working steps on a custom budget.
+export const AGENT_FIXED_TOKENS = 10510;
+export const AGENT_MIN_WORK_TOKENS = 4096;
+export const tokenMinimum = { thresholdTokens: 16384, retainTokens: 1 };
+export function tokenChoice(name, value, limit = Number.MAX_SAFE_INTEGER) {
+  return Number.isSafeInteger(value) && value <= limit && value >= tokenMinimum[name] ? value : null;
+}
 /**
  * The person's own choice in the app (Settings -> "Summarize older messages"), set by the host from its saved settings.
  * It sets the whole choice: a name left null means "not chosen", so the environment and then the default still apply for
  * it, and an operator's `STRATA_COMPACTION_*` keep working until the person touches the control.
  */
-let chosen = { thresholdRatio: null, headroomFraction: null };
+let chosen = { thresholdRatio: null, headroomFraction: null, thresholdTokens: null, retainTokens: null };
 /**
  * A saved or sent value as a number, or null. Only a real number counts: `Number(null)` is 0, and 0 is a legal
  * headroom, so an unset setting would otherwise quietly become "keep no room at all".
@@ -197,6 +205,8 @@ export function compactionNumber(value, min, max) {
 }
 export function setCompactionChoice(next = {}) {
   chosen = {
+    thresholdTokens: tokenChoice('thresholdTokens', next?.thresholdTokens),
+    retainTokens: tokenChoice('retainTokens', next?.retainTokens),
     thresholdRatio: compactionNumber(next?.thresholdRatio, 0.1, 0.99),
     headroomFraction: compactionNumber(next?.headroomFraction, 0, 0.5),
   };
@@ -225,7 +235,30 @@ export function headroomFraction(env = process.env) {
  */
 export function compactionThreshold(context, outputBudget, env = process.env) {
   const w = Number.isFinite(context) && context > 0 ? context : 32768;
-  return Math.floor(Math.min(w * thresholdRatio(env), w - outputBudget - compactionHeadroom(w, outputBudget, env)));
+  const target = chosen.thresholdTokens ?? w * thresholdRatio(env);
+  return Math.floor(Math.min(target, w - outputBudget - compactionHeadroom(w, outputBudget, env)));
+}
+
+// Share the effective numbers across preflight, the settings preview and the
+// Harness. Never rewrite the saved targets when a smaller model is selected.
+export function compactionPlan(window, out, env = process.env) {
+  const room = window - out;
+  const thresholdTokens = compactionThreshold(window, out, env);
+  const automatic = Math.floor(room * 0.16);
+  // With a custom trigger even automatic retention can exceed the trigger.
+  // Leave space for instructions, tool definitions and the next steps.
+  const custom = chosen.thresholdTokens !== null || chosen.retainTokens !== null;
+  const maxTail = custom ? Math.max(1, thresholdTokens - AGENT_FIXED_TOKENS - AGENT_MIN_WORK_TOKENS) : thresholdTokens - 1;
+  const retainTokens = Math.max(0, Math.min(chosen.retainTokens ?? automatic, maxTail, thresholdTokens - 1));
+  // The Harness takes the smaller of a fraction and an integer pressure
+  // budget. Encode an exact trigger in the latter to avoid rounding drift.
+  const exact = chosen.thresholdTokens !== null;
+  const policy = {
+    headroomTokens: exact ? room - thresholdTokens : compactionHeadroom(window, out, env),
+    thresholdRatio: exact ? 1 : thresholdRatio(env),
+    retainTokens,
+  };
+  return { thresholdTokens, retainTokens, policy };
 }
 
 /**
@@ -346,8 +379,9 @@ export function buildProfile({ local = [], connections = [], gate = true, tools 
   /** Where pressure compaction starts for each route and model, in tokens (read by plugins/strata-compaction.mjs, which leaves a range alone when a summary could not bring the conversation under it). */
   const compactionLimits = {};
   const addCompaction = (provider, model, window, out) => {
-    compaction.push({ provider, model, headroomTokens: compactionHeadroom(window, out), thresholdRatio: thresholdRatio() });
-    (compactionLimits[provider] ??= {})[model] = compactionThreshold(window, out);
+    const plan = compactionPlan(window, out);
+    compaction.push({ provider, model, ...plan.policy });
+    (compactionLimits[provider] ??= {})[model] = plan.thresholdTokens;
   };
   /** Routes the person's Response settings can reach: a copy of the provider whose address is this host's forwarding endpoint (see llm-shape.mjs). */
   const shapeTargets = {};

@@ -254,14 +254,7 @@ export async function proxyCompletion({ baseUrl, message, history = [], systemPr
   engine?.beginReading(0, engine.variantId);
   const messages = [
     ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
-    ...history.filter((m) => ['system', 'user', 'assistant'].includes(m.role)).map((m) => {
-      const reasoning = m.role === 'assistant' ? (m.reasoning_content ?? m.reasoning) : null;
-      return {
-        role: m.role,
-        content: m.content,
-        ...(typeof reasoning === 'string' && reasoning.trim() ? { reasoning_content: reasoning } : {}),
-      };
-    }),
+    ...history.filter((m) => ['system', 'user', 'assistant'].includes(m.role)).map(({ role, content }) => ({ role, content })),
     { role: 'user', content:images.length?[{type:'text',text:message},...images.map(i=>({type:'image_url',image_url:{url:i.url}}))]:message },
   ];
 

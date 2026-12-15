@@ -1,4 +1,12 @@
 {
+  "summarizeAtTokens": "Resumir después de (tokens)",
+  "keepRecentTokens": "Conservar historial reciente (tokens)",
+  "historyWindowHint": "Conserva íntegros los mensajes recientes y resume los anteriores. Deja un campo en blanco para el ajuste automático. Los valores se adaptan al modelo y dejan espacio para la respuesta.",
+  "historyWindowLine": "{0} · {1} tokens. Resumir al llegar a {2} y conservar unos {3}.",
+  "historyWindowOrder": "Conserva menos tokens que el límite para resumir.",
+  "inferencePower": "Consumo de energía en la inferencia",
+  "inferenceQuiet": "Silencioso",
+  "inferencePowerHint": "En los modos Silencioso y Equilibrado, los hilos inactivos de la CPU entran antes en reposo. Se aplica la próxima vez que cargues un modelo local.",
   "visionReload": "Recargar para aplicar",
   "hubVisionProjector": "Proyector de visión",
   "stagedDuringReply": "Envía los archivos adjuntos cuando termine la respuesta actual.",

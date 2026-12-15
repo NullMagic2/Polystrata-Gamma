@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { startScriptedWorker } from './helpers/scripted-worker.mjs';
 import { createAgentBridge } from '../server/agent/agent-bridge.mjs';
 import { resolveHarness } from '../server/agent/harness-runtime.mjs';
-import { buildProfile } from '../server/agent/profile.mjs';
+import { buildProfile, setCompactionChoice } from '../server/agent/profile.mjs';
 import { guardPressureCompaction } from '../server/agent/plugins/strata-compaction.mjs';
 import { apply as applyContextPlugin, projectForeignReasoning } from '../server/agent/plugins/strata-context.mjs';
 import { clipMessage, densityOf, estimateMessage, isContextOverflow, pressureNow, promptTokensOf, splitMessages, summaryBudget, usageOfEvent, SUMMARY_LANGUAGE_RULE, withSummaryLanguage } from '../server/agent/context-budget.mjs';
@@ -231,6 +231,45 @@ async function rig(t, { window = 32768, charsPerToken = 3, noCount = false } = {
 }
 const answerOf = frames => frames.filter(f => f.type === 'delta' && !f.noteReason).map(f => f.text).join('');
 const dense = 'q=0x1f ok;';   // 10 characters: 2.5 tokens by the Harness price, 3.3 by the model server's count here
+
+test('long past thinking no longer consumes the budget for recent visible messages', () => {
+  const user = { role: 'user', content: [{ type: 'text', text: 'Question' }] };
+  const answer = { role: 'assistant', content: [{ type: 'reasoning', text: 'x'.repeat(124000) }, { type: 'text', text: 'Result' }] };
+  const messages = [user, answer, user, answer];
+  const session = { eventAt: seq => ({ seq, type: messages[seq].role + '/message' }), deriveEventMessage: e => messages[e.seq] };
+  const nodes = messages.map((m, seq) => ({ seq, tokens: estimateMessage(m), heuristicTokens: estimateMessage(m) }));
+  const total = nodes.reduce((sum, n) => sum + n.tokens, 0);
+  const tokenMeter = { measure: () => ({ nodes, totalTokens: total, surfaceTokens: total }) };
+  applyContextPlugin({ tokenMeter, on: () => {}, inject: () => {} });
+  const result = tokenMeter.measure(session);
+  assert.equal(result.nodes[1].tokens, estimateMessage({ ...answer, content: answer.content.slice(1) }));
+  assert.equal(result.nodes[3].tokens, nodes[3].tokens);
+  assert.equal(result.totalTokens, total - 31004);
+});
+
+test('custom trigger summarizes early on a large window while keeping recent evidence', { skip }, async t => {
+  setCompactionChoice({ thresholdTokens: 24000, retainTokens: 5000 });
+  t.after(() => setCompactionChoice({}));
+  const { worker, send } = await rig(t, { window: 393216 });
+  for (let i = 0; i < 7; i++) {
+    const frames = await send('SCRIPT:echo marker' + i + ' ' + dense.repeat(700));
+    assert.equal(frames.at(-1).type, 'done');
+  }
+  assert.ok(worker.requests.some(r => r.summary));
+  const last = worker.requests.filter(r => !r.summary && r.toolNames.length).at(-1);
+  assert.match(last.raw, /marker5/);
+});
+
+test('same-model follow-up sends visible history without the previous answer’s thinking', { skip }, async t => {
+  const { send, worker } = await rig(t);
+  const first = await send('SCRIPT:hello');
+  assert.equal(first.at(-1).type, 'done');
+  assert.match(JSON.stringify(first), /Considering a greeting/);
+  assert.equal((await send('SCRIPT:echo next')).at(-1).type, 'done');
+  const follow = worker.requests.filter(r => r.toolNames.length).at(-1).raw;
+  assert.match(follow, /Hello from the scripted worker/);
+  assert.doesNotMatch(follow, /Considering a greeting/);
+});
 
 test('model switching in the real Harness preserves tool evidence without replaying foreign reasoning', { skip }, async t => {
   const first = await startScriptedWorker({ model: 'model-a', chunkDelayMs: 5 });
@@ -505,7 +544,7 @@ test('the summary request asks for the language of the conversation and leaves t
   assert.deepEqual(withSummaryLanguage([]), []);
 });
 
-test('a restored local chat skips large past reasoning once and keeps a stable prompt prefix', async () => {
+test('only live steps of the current answer retain native reasoning', async () => {
   const provider = 'strata-local~s0', model = 'thinkingcap';
   const adapter = { modelOf: () => ({}), streamWithSnapshot: options => options };
   const llm = { adapters: new Map([[provider, { adapter }]]), prepareCall: () => {} };
@@ -524,20 +563,26 @@ test('a restored local chat skips large past reasoning once and keeps a stable p
   const result = { role: 'tool', toolCallId: 't1', content: [{ type: 'text', text: 'file' }] };
   const past = [user('a'), answer, result, user('b')];
   const snapshot = structuredClone(past);
-  assert.equal(request(past, { purpose: 'compaction' }), past);
+  assert.deepEqual(request([...past, answer], { purpose: 'compaction' })[4].content, answer.content.slice(1));
   const cold = request(past);
   assert.deepEqual(cold[1].content, answer.content.slice(1));
   assert.equal(cold[1].source.replayState, undefined);
   for (const i of [0, 2, 3]) assert.equal(cold[i], past[i]);
   const follow = request([...past, answer, result, user('c')]);
   assert.deepEqual(follow.slice(0, past.length), cold);
-  assert.equal(follow[4], answer, 'active reasoning survives across tool steps and later user turns');
+  assert.deepEqual(follow[4], cold[1]);
+  const steer = { ...user('extra'), source: { kind: 'user', rpcId: 'steer-1' } };
+  assert.equal(request([...past, answer, result, steer])[4], answer);
+  assert.equal(request([...past, answer, result])[4], answer);
   assert.deepEqual(past, snapshot);
   const fresh = [user('a')];
   assert.equal(request(fresh, { sessionId: 'warm' }), fresh);
-  assert.equal(request(past, { sessionId: 'warm' }), past, 'never rewrite an already warm prefix');
+  assert.deepEqual(request(past, { sessionId: 'warm' }), cold);
   const small = [user('a'), { ...answer, content: [{ type: 'reasoning', text: 'short' }] }, user('b')];
-  assert.equal(request(small, { sessionId: 'small' }), small);
+  assert.deepEqual(request(small, { sessionId: 'small' }), [small[0], small[2]]);
+  const plain = {role: 'assistant', content: answer.content.slice(1), source: answer.source};
+  assert.deepEqual(request([plain, user('b')])[0], cold[1]);
+  assert.deepEqual(request([{ ...answer, source: undefined }, user('b')])[0].content, cold[1].content);
   const remote = past.map(m => m === answer ? { ...answer, source: { provider: 'remote', model } } : m);
-  assert.equal(request(remote, { provider: 'remote' }), remote);
+  assert.deepEqual(request(remote, { provider: 'remote' })[1].content, cold[1].content);
 });

@@ -1,4 +1,12 @@
 {
+  "summarizeAtTokens": "开始摘要的词元数",
+  "keepRecentTokens": "保留近期记录的词元数",
+  "historyWindowHint": "完整保留近期消息，概括较早的消息。留空即可自动设置。数值会根据模型调整，并为回复预留空间。",
+  "historyWindowLine": "{0} · {1} 个词元。达到 {2} 时生成摘要，保留约 {3} 个词元。",
+  "historyWindowOrder": "保留的词元数应小于摘要阈值。",
+  "inferencePower": "推理功耗",
+  "inferenceQuiet": "安静",
+  "inferencePowerHint": "安静和均衡模式会让空闲的 CPU 线程更快进入休眠。下次加载本地模型时生效。",
   "visionReload": "重新加载以应用",
   "hubVisionProjector": "视觉投影器",
   "stagedDuringReply": "请在当前回复结束后发送附件。",

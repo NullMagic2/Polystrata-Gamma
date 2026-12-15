@@ -1,4 +1,12 @@
 {
+  "summarizeAtTokens": "Zusammenfassen ab (Token)",
+  "keepRecentTokens": "Letzten Verlauf behalten (Token)",
+  "historyWindowHint": "Neuere Nachrichten bleiben vollständig erhalten, ältere werden zusammengefasst. Ein leeres Feld nutzt die Automatik. Die Werte passen sich dem Modell an und lassen Platz für die Antwort.",
+  "historyWindowLine": "{0} · {1} Token. Ab {2} zusammenfassen und etwa {3} behalten.",
+  "historyWindowOrder": "Die Anzahl der beibehaltenen Token muss unter der Schwelle für die Zusammenfassung liegen.",
+  "inferencePower": "Energieverbrauch bei der Inferenz",
+  "inferenceQuiet": "Leise",
+  "inferencePowerHint": "In den Modi Leise und Ausgewogen wechseln inaktive CPU-Threads früher in den Ruhezustand. Die Änderung gilt ab dem nächsten Laden eines lokalen Modells.",
   "visionReload": "Zum Anwenden neu laden",
   "hubVisionProjector": "Bildprojektor",
   "stagedDuringReply": "Sende die Anhänge, sobald die aktuelle Antwort fertig ist.",

@@ -1828,6 +1828,30 @@ button {
   justify-content: flex-end;
   align-items: center;
 }
+.field__control > .stack.compaction-settings {
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+  gap: 10px;
+}
+.compaction-settings .input-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7.5rem;
+  align-items: center;
+  gap: 10px;
+}
+.compaction-settings .input-field > span {
+  font-weight: 500;
+}
+.compaction-settings .st-input:invalid {
+  border-color: var(--st-danger, #bd3545);
+}
+.compaction-settings .st-input {
+  min-width: 0;
+  width: 100%;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
 .field__control--wide {
   width: 360px;
 }

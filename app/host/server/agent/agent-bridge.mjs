@@ -533,7 +533,7 @@ export function createAgentBridge({ dataDir, componentsDir = null, bundledDir = 
   async function runTurn(options) {
     allowWork();
     const c = chat(options.chatId);
-    if (c.turn || c.starting) throw new AgentUnavailable('This chat is still working. Stop it or wait for it to finish.', 'turn-active');
+    if (c.turn || c.starting || c.compactAbort) throw new AgentUnavailable('This chat is still working. Stop it or wait for it to finish.', 'turn-active');
     // From here until the Harness has the prompt, Stop has no session to cancel; it cancels the start.
     clearIdleReap();
     c.starting = true; c.startAbort = new AbortController(); c.startFinished = deferred();
@@ -697,7 +697,7 @@ export function createAgentBridge({ dataDir, componentsDir = null, bundledDir = 
       }
       if (fit?.action === 'summarize') {
         reporter.set({ phase: 'compacting', code: 'compacting', text: FIT_TEXT.summarizing, key: FIT_TEXT.summarizing, values: [] });
-        const done = await beforeAbort(() => compactChat(runtime, sessionId), setupSignal);
+        const done = await beforeAbort(() => compactChat(runtime, sessionId, setupSignal), setupSignal);
         reporter.clear();
         if (done.ok) emit(summarizedNote(done.before, done.after, fit.window));
       }
@@ -2009,11 +2009,15 @@ ${note.text}
    * Summarise the older part of a chat with the Harness's /compact and say what happened. Never throws.
    * ok:true carries the figures before and after; ok:false says why (nothing to summarise, busy, failed).
    */
-  async function compactChat(runtime, sessionId) {
+  async function compactChat(runtime, sessionId, signal = undefined) {
     const before = await contextOf(runtime, sessionId);
+    if (signal?.aborted) return { ok: false, reason: 'cancelled', before };
     let result;
-    try { result = (await runtime.gw.rpc('commands/execute', { agentId: sessionId, line: '/compact', submittedAttachments: [] }))?.result; }
-    catch (e) { return { ok: false, reason: /not.found|no such/i.test(String(e.message)) ? 'nothing' : 'failed', before, text: String(e.message ?? e) }; }
+    try { result = (await runtime.gw.rpc('commands/execute', { agentId: sessionId, line: '/compact', submittedAttachments: [] }, signal ? { signal } : {}))?.result; }
+    catch (e) {
+      if (signal?.aborted) return { ok: false, reason: 'cancelled', before };
+      return { ok: false, reason: /not.found|no such/i.test(String(e.message)) ? 'nothing' : 'failed', before, text: String(e.message ?? e) };
+    }
     const text = String(result?.text ?? '');
     log('agent · compact: ' + (result?.kind ?? 'none') + ' ' + text.slice(0, 140));
     if (result?.kind === 'success' && /^Compacted/i.test(text)) return { ok: true, before, after: await contextOf(runtime, sessionId) };
@@ -2036,22 +2040,46 @@ ${note.text}
 
   /** "/compact": summarise the older messages of this chat now, and say in plain words what happened. */
   async function compactCommand(options) {
-    const { chatId, choice, signal } = options;
+    const { chatId, choice, signal, onFrame } = options;
     const c = chat(chatId);
     const say = (template, values = []) => sayKey(options, template, values);
-    if (c.turn || c.starting) return say(FIT_TEXT.compactBusy);
+    if (c.turn || c.starting || c.compactAbort) return say(FIT_TEXT.compactBusy);
     const known = sessionMap[chatId]?.sessionId;
     if (!known) return say(FIT_TEXT.noChatYet);
-    let runtime;
-    try { ({ rt: runtime } = await ensureRuntime(choice, signal)); } catch { return say(FIT_TEXT.compactFailed); }
-    // The Harness runs /compact as turn events on this idle session. The watch for a turn the agent starts by itself (#6070) would take them for one,
-    // follow it and keep the chat "still working" (the next message refused). It is closed for the summary and set again after it, so the summary's own events are past.
+    const compactAbort = new AbortController();
+    const compactFinished = deferred();
+    const runSignal = signal ? AbortSignal.any([compactAbort.signal, signal]) : compactAbort.signal;
+    c.compactAbort = compactAbort;
+    c.compactFinished = compactFinished;
+    c.holding = true;   // a restart of the Harness waits until the summary is done (busyChats)
     const watched = !!c.wake;
     c.wake?.close(); c.wake = null;
+    let runtime;
     let done;
-    c.holding = true;   // a restart of the Harness waits until the summary is done (busyChats)
-    try { done = await compactChat(runtime, known); }
-    finally { c.holding = false; notifyIdle(); if (watched && !c.turn && !c.starting && rt === runtime && !c.wake) armWake(c, runtime, known); }
+    try {
+      try { ({ rt: runtime } = await ensureRuntime(choice, runSignal)); }
+      catch {
+        if (compactAbort.signal.aborted) {
+          onFrame({ type: 'done', finishReason: 'stop', cancelled: true, tokensIn: null, tokensOut: null, usageSource: 'unavailable', durationMs: 0 });
+          return { compact: true, cancelled: true };
+        }
+        return say(FIT_TEXT.compactFailed);
+      }
+      // The Harness runs /compact as turn events on this idle session. The watch for a turn the agent starts by itself (#6070) would take them for one,
+      // follow it and keep the chat "still working" (the next message refused). It is closed for the summary and set again after it, so the summary's own events are past.
+      done = await compactChat(runtime, known, runSignal);
+    } finally {
+      c.compactAbort = null;
+      c.compactFinished = null;
+      c.holding = false;
+      notifyIdle();
+      if (watched && !c.turn && !c.starting && runtime && rt === runtime && !c.wake) armWake(c, runtime, known);
+      compactFinished.resolve();
+    }
+    if (done.reason === 'cancelled') {
+      onFrame({ type: 'done', finishReason: 'stop', cancelled: true, tokensIn: null, tokensOut: null, usageSource: 'unavailable', durationMs: 0 });
+      return { compact: true, cancelled: true };
+    }
     if (done.ok) {
       const note = summarizedNote(done.before, done.after, 0);
       return say(note.key, note.values);
@@ -2076,6 +2104,12 @@ ${note.text}
   async function stop(chatId, { waitMs = 20_000 } = {}) {
     const c = chats.get(chatId);
     const turn = c?.turn;
+    if (!turn && c?.compactAbort) {
+      const finished = c.compactFinished.promise;
+      c.compactAbort.abort();
+      await finished;
+      return { stopped: true, ended: 'compaction-cancelled', ms: 0 };
+    }
     if (!turn && c?.starting) {
       const finished = c.startFinished.promise;
       if (c.holding && sessionMap[chatId]?.sessionId) retireSession(c, sessionMap[chatId].sessionId);

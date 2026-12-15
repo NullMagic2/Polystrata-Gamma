@@ -118,7 +118,7 @@ export function formatTurnElapsed(startedAt: number, now: number): string {
  * must not display the other chat's token count. Allow for poll/clock skew. */
 export function promptProgress(live: Record<string, unknown> | undefined, turnSeconds: number) {
   if (!live || (live.state !== 'reading' && live.state !== 'generating')) return null;
-  if (Number(live.queued) > 0 && Number(live.elapsed_s) > turnSeconds + 3) return { queued: true } as const;
+  if (Number(live.elapsed_s) > turnSeconds + 3) return { queued: true } as const;
   if (live.state !== 'reading' || live.prompt_read == null) return null;
   // RESUME gives the cached prefix. Engine progress is an absolute cursor,
   // so the prefix belongs in neither the work done nor the work remaining.

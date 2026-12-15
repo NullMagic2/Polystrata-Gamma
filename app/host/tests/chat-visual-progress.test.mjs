@@ -106,6 +106,8 @@ test('live reading reports native prompt progress and distinguishes a later queu
   const live = { state: 'reading', prompt_read: 77371, prompt_total: 91730, elapsed_s: 449, queued: 1 };
   assert.deepEqual(L.promptProgress(live, 452), { done: 77371, total: 91730, pct: 84, queued: false });
   assert.deepEqual(L.promptProgress(live, 40), { queued: true });
+  // An older in-flight request (e.g. another chat or /compact) must not bleed into a newly opened chat even while queued === 0
+  assert.deepEqual(L.promptProgress({ ...live, queued: 0 }, 2), { queued: true });
   assert.equal(L.promptProgress({ ...live, state: 'generating' }, 452), null);
   assert.deepEqual(L.promptProgress({ ...live, state: 'generating' }, 20), { queued: true });
   assert.equal(L.promptProgress({ state: 'reading', prompt_total: 0 }, 50), null);

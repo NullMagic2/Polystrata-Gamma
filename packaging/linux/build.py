@@ -14,7 +14,7 @@ from sampling.integrate import integrate
 from sampling.steering import integrate_steering
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14-44"
+VERSION = "0.2.28+poly.14-45"
 FILE_VERSION = VERSION.replace("~", ".")
 POLY_COMMIT = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d"
 DESKTOP_SHA = "bcac6276f3f131f69cf163eb8ee229d5258c9926f98b6fdca1d380a474dbacf3"

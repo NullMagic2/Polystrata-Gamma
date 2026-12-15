@@ -40,7 +40,7 @@ test('#6469 desktop packaged mode enables --prompt-cache-spread by default for F
 
   const gyroPath = join(installDir, 'strata-gyro_s.json');
   const hy4Path = join(installDir, 'strata-hy4.json');
-  writeFileSync(gyroPath, JSON.stringify({ exe: 'component:strata-engine', tokenizer: 't', args: ['--kv', 'int8', '--prompt-cache', '6'] }));
+  writeFileSync(gyroPath, JSON.stringify({ exe: 'component:strata-engine', preserve_thinking: true, tokenizer: 't', args: ['--kv', 'int8', '--prompt-cache', '6'] }));
   writeFileSync(hy4Path, JSON.stringify({ exe: 'component:strata-hy4', arch: 'hy4flash', tokenizer: 't', args: ['--kv', 'int8'] }));
 
   const launchedConfigs = [];
@@ -102,10 +102,25 @@ test('#6469 desktop packaged mode enables --prompt-cache-spread by default for F
   assert.deepEqual(native.promptCacheSpread(), { enabled: true, customized: false });
   assert.equal(native.state().fields.find(f => f.id === 'prompt_cache_spread').supported, true);
 
+  assert.deepEqual(native.inferencePower(), { mode: 'maximum' });
+  assert.throws(() => native.saveInferencePower('invalid'), /Invalid inference power/);
+  assert.deepEqual(native.saveInferencePower('quiet'), { mode: 'quiet' });
+  assert.equal(JSON.parse(readFileSync(join(dataDir, 'native-host.json'))).inferencePower, 'quiet');
+
   // 1. Default packaged load of Gyro-S includes --prompt-cache-spread
   const j1 = await finish(native.operation('load', { model: 'gyro_s' }).id);
   assert.equal(j1.state, 'done', j1.error);
   assert.ok(launchedConfigs.at(-1).args.includes('--prompt-cache-spread'), 'Gyro-S gets --prompt-cache-spread by default');
+
+  assert.equal(launchedConfigs.at(-1).preserve_thinking, false);
+  assert.equal(launchedConfigs.at(-1).env.STRATA_POOL_SPIN_US, '150');
+  const original = JSON.parse(readFileSync(gyroPath));
+  assert.equal(original.preserve_thinking, true);
+  assert.equal(original.env?.STRATA_POOL_SPIN_US, undefined);
+  native.saveInferencePower('maximum');
+  const reload = await finish(native.operation('load', { model: 'gyro_s' }).id);
+  assert.equal(reload.state, 'done', reload.error);
+  assert.equal(launchedConfigs.at(-1).env?.STRATA_POOL_SPIN_US, undefined);
 
   // 2. Hy4-Flash never gets --prompt-cache-spread
   const j2 = await finish(native.operation('load', { model: 'hy4' }).id);

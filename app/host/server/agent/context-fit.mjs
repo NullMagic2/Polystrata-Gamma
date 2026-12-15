@@ -30,7 +30,8 @@ export function decideFit({ window, pressure = 0, base: given = BASE_TOKENS, mes
   const needs = Math.max(pressure, base) + messageTokens + reply;
   if (!(window > 0) || !(messageTokens >= 0)) return { action: 'send', room: Infinity, needs: 0 };
   if (needs <= window) {
-    const worthIt = pressure > base + window * 0.1;   // older messages worth summarising: more than a tenth of the window beyond the first prompt
+    // A custom trigger can be smaller than a tenth of a large window.
+    const worthIt = pressure > base + Math.min(window * 0.1, Math.max(0, threshold - base) / 2);
     if (threshold > 0 && worthIt && pressure + messageTokens > threshold) return { action: 'summarize', room: window - needs, needs, why: 'threshold' };
     return { action: 'send', room: window - needs, needs };
   }

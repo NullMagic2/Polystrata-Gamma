@@ -12,7 +12,7 @@
  *      the summary replaces it), the pieces are summarised one after the other, each building on the summary before it, and a piece the
  *      server still refuses is halved and tried again.
  *
- * The plugin wraps the token meter and compaction stream once. At adapter preparation it also removes foreign reasoning from the
+ * The plugin wraps the token meter and compaction stream once. At adapter preparation it also removes past and foreign reasoning from the
  * outgoing request, and for local models it sets the request's reply ceiling. The real Harness tests exercise these hooks.
  */
 import { existsSync } from 'node:fs';
@@ -33,52 +33,65 @@ const wrapped = new WeakSet();
 /** Densities that made a summary request fail on this server, per session id (the next request starts from a more careful one). */
 const careful = new Map();
 
-/** Give a new model the visible transcript and tool evidence. Native reasoning
- * remains on disk and is replayed verbatim only to the same provider and model. */
-export function projectForeignReasoning(options, resumeAt = 0) {
-  if (!options?.provider || !options.model || !Array.isArray(options.messages)) return options;
+const startsAnswer = m => m?.role === 'user' && (!m.source?.kind || m.source.kind === 'user') &&
+  !m.source?.rpcId?.startsWith('steer-');
+
+// The Harness prices the saved transcript. Discount only completed reasoning,
+// keeping every seq in place so tool pairs and compaction ranges stay aligned.
+function visibleMeasurement(session, measured, header) {
+  if (!session.eventAt || !session.deriveEventMessage) return measured;
+  let past = false, removed = 0;
+  const nodes = measured.nodes.slice();
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const node = nodes[i];
+    const event = session.eventAt(node.seq);
+    if (!past) {
+      if (event.type === 'user/message') past = startsAnswer(session.deriveEventMessage(event));
+      continue;
+    }
+    if (event.type !== 'assistant/message') continue;
+    const message = session.deriveEventMessage(event);
+    const hidden = message?.content.filter(b => b.type === 'reasoning');
+    if (!hidden?.length) continue;
+    const cost = estimateMessage({ role: 'assistant', content: hidden }) -
+      (hidden.length === message.content.length ? 0 : estimateMessage({ role: 'assistant', content: [] }));
+    const delta = Math.min(cost, node.heuristicTokens, node.tokens);
+    removed += delta;
+    nodes[i] = { ...node, tokens: node.tokens - delta, heuristicTokens: node.heuristicTokens - delta };
+  }
+  if (!removed) return measured;
+  // Earlier server usage may already exclude past thinking. Rebuild the estimate
+  // from the projected nodes and calibrate against prompt usage in measure().
+  const surfaceTokens = measured.surfaceTokens - removed;
+  return { ...measured, nodes, surfaceTokens, totalTokens: surfaceTokens + estimateTools(header) };
+}
+
+// Keep the live model's tool loop intact. A new user request ends that loop.
+// Project a copy only at request time so saved chats still show their thinking.
+export function projectForeignReasoning(options) {
+  if (!Array.isArray(options?.messages)) return options;
+  const start = options.purpose === undefined ? options.messages.findLastIndex(startsAnswer) : -1;
   let changed = false;
   const messages = options.messages.flatMap((message, index) => {
-    const source = message.source;
-    if (message.role !== 'assistant' || !source?.provider || !source.model) return [message];
-    const same = source.provider === options.provider && source.model === options.model;
-    if (same && (index >= resumeAt || !message.content.some(block => block.type === 'reasoning'))) return [message];
-    const content = message.content.filter(block => block.type !== 'reasoning');
-    if (content.length === message.content.length && source.replayState === undefined) return [message];
+    if (message.role !== 'assistant') return [message];
+    const { source, content } = message;
+    if (start >= 0 && index > start && source?.provider && source.provider === options.provider &&
+        source.model && source.model === options.model) return [message];
+    const visible = Array.isArray(content) ? content.filter(block => block.type !== 'reasoning') : content;
+    if (visible?.length === content?.length && source?.replayState === undefined) return [message];
     changed = true;
-    const { replayState: _native, ...neutral } = source;
-    return content.length ? [{ ...message, content, source: neutral }] : [];
+    if (Array.isArray(visible) && !visible.length) return [];
+    const result = { ...message, content: visible };
+    if (source?.replayState !== undefined) {
+      const { replayState, ...neutral } = source;
+      result.source = neutral;
+    }
+    return [result];
   });
   return changed ? { ...options, messages } : options;
 }
 
-// On first use after a restart, a long tool session can replay more old reasoning
-// than visible conversation. Pin the cutoff to one real user message for this
-// session. Moving it on every follow-up would invalidate the engine's warm prefix.
-// Store only IDs. Saved chat data, tool calls/results, images and current work stay intact.
-function resumeBoundary(options, boundaries) {
-  const { sessionId, messages, provider, model, purpose } = options;
-  if (!sessionId || !isLocalRoute(provider) || purpose !== undefined || !Array.isArray(messages)) return 0;
-  const key = JSON.stringify([sessionId, provider, model]);
-  if (!boundaries.has(key)) {
-    const end = messages.findLastIndex(m => m.role === 'user' && m.source?.kind === 'user'
-      && !m.source.rpcId?.startsWith('steer-'));
-    let chars = 0;
-    for (let i = 0; i < end; i++) {
-      if (messages[i].role !== 'assistant') continue;
-      for (const block of messages[i].content) {
-        if (block.type === 'reasoning') chars += block.text?.length ?? 0;
-      }
-    }
-    if (boundaries.size >= 512) boundaries.delete(boundaries.keys().next().value);
-    boundaries.set(key, chars >= 16_384 ? messages[end].id : null);
-  }
-  const id = boundaries.get(key);
-  return id ? Math.max(0, messages.findIndex(m => m.role === 'user' && m.id === id)) : 0;
-}
-
 export function apply(ctx, config = {}) {
-  const boundaries = new Map();
   const pauseFile = process.env.STRATA_UPDATE_PAUSE_FILE;
   const paused = () => pauseFile && existsSync(pauseFile);
   const pauseReason = 'Agent work is paused for the PolyStrata update.';
@@ -95,7 +108,7 @@ export function apply(ctx, config = {}) {
     wrapped.add(meter);
     const original = meter.measure;
     meter.measure = function measure(session, requestHeader) {
-      const m = original.call(this, session, requestHeader);
+      const m = visibleMeasurement(session, original.call(this, session, requestHeader), requestHeader ?? session.requestHeader?.());
       const sample = samples.get(session);
       if (!sample) return m;
       const now = m.surfaceTokens + estimateTools(requestHeader ?? session.requestHeader?.());
@@ -119,7 +132,7 @@ export function apply(ctx, config = {}) {
       if (!(real > 0)) return;
       try {
         // The request that was just answered saw the conversation without this answer: its price is the surface before the answer's node.
-        const m = original.call(meter, session);
+        const m = visibleMeasurement(session, original.call(meter, session), session.requestHeader?.());
         const heuristic = m.nodes.reduce((n, x) => n + (x.seq === event.seq ? 0 : x.heuristicTokens), 0);
         const estimated = heuristic + estimateTools(session.requestHeader?.());
         if (!(estimated > 0)) return;
@@ -137,7 +150,7 @@ export function apply(ctx, config = {}) {
     llm.stream = function stream(options) {
       if (paused()) throw new Error(pauseReason);
       if (options?.purpose !== 'compaction') return original.call(this, options);
-      return summaryStream.call(this, options, original);
+      return summaryStream.call(this, projectForeignReasoning(options), original);
     };
   }
 
@@ -167,7 +180,7 @@ export function apply(ctx, config = {}) {
     const stream = adapter.streamWithSnapshot;
     adapter.streamWithSnapshot = function streamWithSnapshot(options, snapshot) {
       if (paused()) throw new Error(pauseReason);
-      let next = projectForeignReasoning(options, resumeBoundary(options, boundaries));
+      let next = projectForeignReasoning(options);
       try {
         if (isLocalRoute(options?.provider) && options.purpose === undefined) {
           const model = this.modelOf(snapshot, options.provider, options.model);

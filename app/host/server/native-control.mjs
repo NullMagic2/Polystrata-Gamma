@@ -1,3 +1,4 @@
+import { applyInferencePower, validPowerMode } from './inference-power.mjs';
 import { createHubTransfer } from './hub-transfer.mjs';
 import { hubReceipts } from './hugging-face.mjs';
 import {polyReaderKind, preparePolyReader, prepareModelResources,relocateModelResources} from './model-resources.mjs';
@@ -137,6 +138,19 @@ export function createNativeControl({directory,requests=()=>[],changed=()=>{},sp
   preferences=next;
   emit();
   return offloadBudget();
+ }
+ function inferencePower(){
+  const mode=preferences.inferencePower;
+  return {mode:validPowerMode(mode)?mode:'maximum'};
+ }
+ function saveInferencePower(mode){
+  if(!validPowerMode(mode))throw new Error('Invalid inference power mode.');
+  const next={...preferences,inferencePower:mode};
+  const temp=settingsPath+'.inference-power-tmp';
+  writeFileSync(temp,JSON.stringify(next,null,2),{mode:0o600});
+  renameSync(temp,settingsPath);
+  preferences=next;
+  return inferencePower();
  }
  function ramReserve(){
   const value=preferences.ramReserveGiB;
@@ -646,7 +660,6 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
     ? withLoraConfig(run, values.lora_adapter === undefined ? current.adapter : values.lora_adapter, values.lora_scale ?? current.scale)
     : run;
    if(cfg.effort_position===undefined)cfg.effort_position='end';
-   if((cfg.arch==='qwen4exp'||isQwen4(cfg))&&cfg.preserve_thinking===undefined)cfg.preserve_thinking=true;
    if(cfg.drafting==='dflash2' && cfg.arch==='qwen4exp') {
      if(!polyDraftReady(cfg))
        throw new Error('Select DFlash2 in Models to prepare its drafter first.');
@@ -716,7 +729,6 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   if(packaged&&cfg.fit_max_tokens===undefined)cfg.fit_max_tokens=true;
   /* Keep reasoning-effort overrides at the trailing turn (#458 / #7241) so switching thinking effort mid-chat never flushes the cached conversation prefix, and pin Inkling's shared system prefix across sessions. */
   if(cfg.effort_position===undefined)cfg.effort_position='end';
-  if(isQwen4(cfg)&&cfg.preserve_thinking===undefined)cfg.preserve_thinking=true;
   if(isInkling(cfg)&&cfg.env?.STRATA_INKLING_SHARED_PREFIX===undefined)cfg.env={...(cfg.env??{}),STRATA_INKLING_SHARED_PREFIX:'1'};
   if(isQwen4(cfg)&&cfg.parallel!==undefined){const slots=qwen4ParallelFor(cfg);if(slots===undefined)delete cfg.parallel;else cfg.parallel=slots;}   /* Qwen4 .strata: Concurrent requests only where the engine takes --parallel (off until it does) and never with Loop on (one request at a time) */
   if(parallelChoice){const applied=applyParallel(cfg,parallelChoice);for(const k of Object.keys(cfg))if(!(k in applied.cfg))delete cfg[k];Object.assign(cfg,applied.cfg);parallelNote=applied.note;}
@@ -1051,6 +1063,9 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   }
   let parallelNote=chosenNote;
   await prepareDrafter(job,args,cfg,configFile,drafts,{noSplit});if(job.state!=='running')return;
+  // The server can otherwise restore past reasoning by matching answer text.
+  cfg.preserve_thinking=false;
+  applyInferencePower(cfg,inferencePower().mode);
   const fingerprint=createHash('sha256').update(JSON.stringify({...cfg,api_key:undefined,port:undefined})).digest('hex');
   const placement=Array.isArray(cfg.gpu)?cfg.gpu:cfg.gpu===undefined?[]:[cfg.gpu];const matching=[...instances.values()].find(i=>i.model===args.model&&JSON.stringify(i.gpus)===JSON.stringify(placement));
   if(matching?.status==='ready'&&matching.fingerprint===fingerprint&&(args.multiple||instances.size===1))return {summary:`${matching.label} is already ready.`,instanceId:matching.id};
@@ -1502,5 +1517,5 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
  // Remove nonserializable process references from public jobs.
  const publicState=()=>{const value=state();value.jobs=value.jobs.map(({process,engineAbort,rawResult,...job})=>job);return value;};
  async function localPreview(path){if(!packaged)throw new Error('Checking local model files is part of the PolyStrata app.');if(typeof path!=='string'||!path.trim()||[...path].some(c=>c.charCodeAt(0)<32))throw new Error('Choose a folder.');return control.importPlan(path.trim());}
- return {state:publicState,hubTransfer,hasPendingResume:()=>existsSync(resumePath),writeUpdateResume,offloadBudget,saveOffloadBudget,ramReserve,saveRamReserve,loraState,saveLoraFolder,modelPort,saveModelPort,promptCacheSpread,savePromptCacheSpread,autoLoad,saveAutoLoad,settingsHints,tuneStatus,tuneEffective,tuneOff,tunePresets:{list:()=>autotuner.list(),action:(kind,id,extra)=>autotuner.action(kind,id,extra),undoFor:async args=>withTuneConfig(directory,tuneConfig(args),path=>autotuner.undoFor(path))},refresh,localPreview,configure,setDownloadDirectory,planModelsFolder,startModelsFolder,interruptedMove,finishInterruptedMove,leaveInterruptedMove,plan,settings,save,settingsFile,openSettingsFile,operation,dismissRestart,cancel,unload,resolveInstance,poll,hasPollTimer:()=>timer!==null,hasMcpClient:()=>child!==null,logs:()=>logs.slice(),benchmarkReport:()=>readJson(join(directory,'native-benchmark.json'),null),setDefault(id){defaultId=resolveInstance(id).id;emit();return publicState();},hasLive:()=>[...instances.values()].some(i=>i.status==='ready'),hasActiveWork:()=>[...instances.values()].some(i=>i.status==='loading'||(i.status==='ready'&&i.phase&&i.phase!=='idle'&&i.phase!=='unavailable'))||busy(requests().filter(r=>instances.has(r.instanceId))),readyInstances:()=>[...instances.values()].filter(i=>i.status==='ready'),defaultInstanceId:()=>defaultId,close};
+ return {state:publicState,hubTransfer,hasPendingResume:()=>existsSync(resumePath),writeUpdateResume,offloadBudget,saveOffloadBudget,inferencePower,saveInferencePower,ramReserve,saveRamReserve,loraState,saveLoraFolder,modelPort,saveModelPort,promptCacheSpread,savePromptCacheSpread,autoLoad,saveAutoLoad,settingsHints,tuneStatus,tuneEffective,tuneOff,tunePresets:{list:()=>autotuner.list(),action:(kind,id,extra)=>autotuner.action(kind,id,extra),undoFor:async args=>withTuneConfig(directory,tuneConfig(args),path=>autotuner.undoFor(path))},refresh,localPreview,configure,setDownloadDirectory,planModelsFolder,startModelsFolder,interruptedMove,finishInterruptedMove,leaveInterruptedMove,plan,settings,save,settingsFile,openSettingsFile,operation,dismissRestart,cancel,unload,resolveInstance,poll,hasPollTimer:()=>timer!==null,hasMcpClient:()=>child!==null,logs:()=>logs.slice(),benchmarkReport:()=>readJson(join(directory,'native-benchmark.json'),null),setDefault(id){defaultId=resolveInstance(id).id;emit();return publicState();},hasLive:()=>[...instances.values()].some(i=>i.status==='ready'),hasActiveWork:()=>[...instances.values()].some(i=>i.status==='loading'||(i.status==='ready'&&i.phase&&i.phase!=='idle'&&i.phase!=='unavailable'))||busy(requests().filter(r=>instances.has(r.instanceId))),readyInstances:()=>[...instances.values()].filter(i=>i.status==='ready'),defaultInstanceId:()=>defaultId,close};
 }

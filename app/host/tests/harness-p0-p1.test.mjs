@@ -13,7 +13,7 @@ import { manualDecision, planDecision } from '../server/agent/plugins/strata-gat
 import { shapeBody } from '../server/agent/llm-shape.mjs';
 import { SUMMARY_LANGUAGE_RULE } from '../server/agent/context-budget.mjs';
 import { contextOptimizerSettings, optimizeContext, probeContextOptimizer } from '../server/agent/context-optimizer.mjs';
-import { createCognitiveMemoryStore } from '../server/cognitive-memory.mjs';
+import { createCognitiveMemoryStore, memoryToolText } from '../server/cognitive-memory.mjs';
 import { createWorkspaceIndexManager } from '../server/workspace-index.mjs';
 import { selectSkills, historyWithSkills } from '../server/skill-selection.mjs';
 import { materializeSkills } from '../server/skill-files.mjs';
@@ -125,6 +125,16 @@ test('P0.3: llm-shape pins Turn-1 root prefix for Qwen agent sessions and withEa
     { role: 'assistant', content: 'Created cache.', agentTools: [{ name: 'write', preview: 'ttl_lru.mjs', state: 'done' }] },
   ], 'Now add tests');
   assert.match(seeded, /\[tools: write ttl_lru\.mjs \(done\)\]/);
+});
+
+test('on-demand memory fits the tool budget without splitting an instruction', () => {
+  const hits = Array.from({length: 20}, (_, id) => ({ id, title: 'record ' + id, content: 'x'.repeat(4000), scope: 'global', kind: 'fact' }));
+  const text = memoryToolText(hits);
+  assert.ok(text.length <= 6000);
+  assert.ok(text.includes(hits[0].content));
+  assert.match(text, /More matches omitted/);
+  assert.doesNotMatch(text, /record 1/);
+  assert.doesNotMatch(memoryToolText(hits, true), /xxxx/);
 });
 
 test('P1.1: Cognitive Memory Store supports hybrid BM25 + Int8 vector RRF, deduplication, staleness checks, and auto-consolidation', () => {
@@ -448,6 +458,12 @@ test('P1.5: host HTTP API routes (/api/memory, /api/workspace-search, and intern
   assert.ok(ready, 'host started on ephemeral port');
 
   const base = `http://127.0.0.1:${port}`;
+  const power = base + '/api/native/inference-power';
+  assert.deepEqual(await (await fetch(power)).json(), { mode: 'maximum' });
+  const savedPower = await fetch(power, { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({mode:'balanced'}) });
+  assert.deepEqual(await savedPower.json(), { mode: 'balanced' });
+  assert.deepEqual(await (await fetch(power)).json(), { mode: 'balanced' });
+
   // 1. Internal MCP bridge endpoint rejects unauthenticated requests
   const unauth = await fetch(`${base}/api/internal/memory/call`, {
     method: 'POST',

@@ -9,12 +9,8 @@
  *
  * `STRATA_AGENT_MIN_WINDOW` (tokens; 0 or `off` turns the check off) moves the floor for a person who wants to run a small window anyway.
  */
-import { compactionThreshold, localOutputBudget } from './profile.mjs';
-
-/** System prompt + tool list of an app chat, in tokens (measured, context-fit.mjs). */
-export const AGENT_FIXED_TOKENS = 10510;
-/** The room the conversation needs after it: two or three tool results and the answers between them. */
-export const AGENT_MIN_WORK_TOKENS = 4096;
+import { AGENT_FIXED_TOKENS, AGENT_MIN_WORK_TOKENS, compactionThreshold, localOutputBudget } from './profile.mjs';
+export { AGENT_FIXED_TOKENS, AGENT_MIN_WORK_TOKENS };
 
 /** The least window (tokens) that leaves AGENT_MIN_WORK_TOKENS after the fixed part, in steps of 1,024. */
 export function agentMinWindow(env = process.env) {
