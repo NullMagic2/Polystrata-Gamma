@@ -23,10 +23,10 @@ test('power profiles only shorten child waits and leave explicit overrides alone
   }
 });
 
-test('Inference power opens directly from Settings below Context and memory', async () => {
+test('Power saving opens directly from Settings below Context and memory', async () => {
   const { readFile } = await import('node:fs/promises');
   const view = await readFile(new URL('../src/screens/Settings.tsx', import.meta.url), 'utf8');
-  assert.match(view, /name: 'Context and memory'[^}]*},\s*\{ name: 'Inference power', icon: 'bolt', sections: \['Inference power'\]/);
-  assert.match(view, /section: 'Inference power'[^\n]+<InferencePowerSetting \/>/);
+  assert.match(view, /name: 'Context and memory'[^}]*},\s*\{ name: 'Power saving', icon: 'bolt', sections: \['Power saving'\]/);
+  assert.match(view, /section: 'Power saving'[^\n]+<InferencePowerSetting \/>/);
   assert.doesNotMatch(view, /section: 'General'[^\n]+<InferencePowerSetting \/>/);
 });

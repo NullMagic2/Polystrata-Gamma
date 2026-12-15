@@ -4,7 +4,7 @@
   "historyWindowHint": "Mantenha as mensagens recentes na íntegra e resuma as anteriores. Deixe o campo em branco para usar o ajuste automático. Os valores se adaptam ao modelo e reservam espaço para a resposta.",
   "historyWindowLine": "{0} · {1} tokens. Resumir ao atingir {2} e manter cerca de {3}.",
   "historyWindowOrder": "A quantidade a manter deve ser menor que o limite para resumir.",
-  "inferencePower": "Energia na inferência",
+  "inferencePower": "Economia de energia",
   "inferenceQuiet": "Silencioso",
   "inferencePowerHint": "Nos modos Silencioso e Equilibrado, as tarefas ociosas da CPU entram em repouso mais cedo. A mudança vale para o próximo carregamento de um modelo local.",
   "visionReload": "Recarregar para aplicar",

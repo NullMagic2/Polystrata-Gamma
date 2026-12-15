@@ -30,7 +30,7 @@ for distro, title in (("debian", "Debian 13"), ("mint", "Linux Mint 22.3"), ("ub
 
 ## What’s new in revision 46
 
-- **Inference power** now has its own entry in the Settings sidebar, just below **Context and memory**. The lightning bolt opens the mode selector directly. Your saved mode carries over from revision 45.
+- **Power saving** now has its own entry in the Settings sidebar, just below **Context and memory**. The lightning bolt opens the mode selector directly. Your saved mode carries over from revision 45.
 
 ## Revision 45
 

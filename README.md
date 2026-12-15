@@ -54,7 +54,7 @@ In **Settings → Context and memory**, set **Summarize after (tokens)** and **K
 
 You can still view earlier thinking in saved chats. Gamma leaves it out of follow-up prompts. The agent can search saved memories on demand and receives a limited set of relevant notes.
 
-Under **Settings → Inference power**, choose **Quiet**, **Balanced** or **Maximum performance**. Quiet and Balanced let idle CPU workers sleep sooner on compatible engines. The change applies on the next local model load and leaves system power settings unchanged. Maximum performance keeps the engine defaults.
+Under **Settings → Power saving**, choose **Quiet**, **Balanced** or **Maximum performance**. Quiet and Balanced let idle CPU workers sleep sooner on compatible engines. The change applies on the next local model load and leaves system power settings unchanged. Maximum performance keeps the engine defaults.
 
 ## Memory and storage
 

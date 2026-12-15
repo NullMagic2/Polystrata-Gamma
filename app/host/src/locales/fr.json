@@ -4,7 +4,7 @@
   "historyWindowHint": "Conservez les messages récents en entier et résumez les précédents. Laissez un champ vide pour le réglage automatique. Les valeurs s’adaptent au modèle et laissent de la place pour la réponse.",
   "historyWindowLine": "{0} · {1} jetons. Résumer à {2} et en conserver environ {3}.",
   "historyWindowOrder": "Le nombre de jetons à conserver doit être inférieur au seuil de résumé.",
-  "inferencePower": "Énergie et inférence",
+  "inferencePower": "Économie d’énergie",
   "inferenceQuiet": "Silencieux",
   "inferencePowerHint": "Les modes Silencieux et Équilibré mettent plus vite en veille les threads inactifs du processeur. Le changement prend effet au prochain chargement d’un modèle local.",
   "visionReload": "Recharger pour appliquer",

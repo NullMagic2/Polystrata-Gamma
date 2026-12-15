@@ -27,7 +27,7 @@ export function InferencePowerSetting() {
   }
 
   return <span className="stack">
-    {profile ? <Select ariaLabel={tr('Inference power')} value={profile.mode} disabled={saving}
+    {profile ? <Select ariaLabel={tr('Power saving')} value={profile.mode} disabled={saving}
       options={[
         { value: 'quiet', label: 'Quiet' },
         { value: 'balanced', label: 'Balanced' },
