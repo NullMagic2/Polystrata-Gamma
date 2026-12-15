@@ -7245,6 +7245,7 @@ textarea {
 .live-status__verb { flex: 0 1 24ch; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .live-status__time, .live-status__tokens { flex: none; font-variant-numeric: tabular-nums; color: var(--st-ink-muted); white-space: nowrap; }
 .live-status__tokens:empty { display: none; }
+.live-status__read { width: clamp(64px, 12vw, 132px); height: 6px; accent-color: var(--st-accent); }
 @media (max-width: 520px) { .live-status__verb { flex: 1 1 0; min-width: 12ch; } }
 .live-status__verb { font-weight: 700; color: var(--st-ink); animation: live-verb var(--st-t-control) var(--st-ease-enter); }
 .live-status__pulse { width: 14px; height: 14px; position: relative; flex: none; }

@@ -416,3 +416,25 @@ test('the gate stops a helper asking once the chat has left Manual', async () =>
   await handler(exec, async () => ({ kind: 'allow' }));
   assert.equal(appended.length, 1, 'and does it once');
 });
+
+test('single slot serves an idle fresh chat and releases a waiting chat when the older request stops', { skip, timeout: 40000 }, async t => {
+  const r = await rig(t, { slots: 1, serial: true });
+  const idle = await r.run('fresh-idle', 'SCRIPT:echo first');
+  assert.match(text(idle.frames), /first/);
+  const older = r.run('long-history', 'SCRIPT:hang');
+  for (let i = 0; i < 200 && !r.worker.requests.some(q => q.directive === 'hang'); i++)
+    await new Promise(resolve => setTimeout(resolve, 25));
+  assert.ok(r.worker.requests.some(q => q.directive === 'hang'));
+  const reading = Promise.withResolvers();
+  const fresh = r.run('fresh-queued', 'SCRIPT:echo second', { onFrame: frame => {
+    if (frame.type === 'status' && frame.code === 'reading-prompt') reading.resolve(frame.args?.instanceId);
+  } });
+  assert.equal(await reading.promise, 'inst-1');
+  assert.equal(r.worker.requests.filter(q => q.directive === 'echo').length, 1);
+  await r.bridge.stop('long-history');
+  await older;
+  const { frames } = await fresh;
+  assert.match(text(frames), /second/);
+  assert.equal(frames.at(-1).type, 'done');
+  assert.equal(r.worker.requests.filter(q => q.directive === 'echo').length, 2);
+});

@@ -73,34 +73,44 @@ function isToolResultImageContainer(messages, idx) {
   const m = messages[idx];
   if (!m || !Array.isArray(m.content)) return false;
   if (m.role === 'tool') return true;
-  // Some OpenAI-completions adapters wrap tool-returned images into a synthetic `role: "user"` message right after `role: "tool"`.
-  if (m.role === 'user') {
-    for (let j = idx - 1; j >= 0; j--) {
-      const prevRole = messages[j]?.role;
-      if (prevRole === 'user') continue;
-      return prevRole === 'tool';
-    }
-  }
-  return false;
+  // The adapter wraps tool images in a synthetic user message. A real user
+  // can also attach a photo after a tool result, so adjacency alone is unsafe.
+  return m.role === 'user' && messages[idx - 1]?.role === 'tool'
+    && m.content[0]?.type === 'text'
+    && ['Attached image(s) from tool result:', 'Tool screenshot:'].includes(m.content[0].text);
 }
 
 /**
- * Keep only the `keepLatest` most recent tool-produced screenshots in multi-step agent history so local vision models
- * do not re-encode 5–15 superseded browser/canvas frames on every subsequent step. Genuine user-attached chat photos are untouched.
+ * Evict old tool images in groups. Dropping the previous screenshot on every
+ * capture rewrites a warm prompt as far back as that screenshot. Keep two
+ * groups at most, bounded by encoded size, and always include the latest view.
+ * The saved transcript and real user attachments are never changed.
  */
-export function pruneSupersededToolImages(messages, keepLatest = 1) {
+export function pruneSupersededToolImages(messages, groupSize = 4) {
   if (!Array.isArray(messages) || messages.length <= 2) return messages;
   const coords = [];
+  let group = 0, bytes = 0, count = 0;
   for (let i = 0; i < messages.length; i++) {
     if (!isToolResultImageContainer(messages, i)) continue;
     const content = messages[i].content;
     for (let j = 0; j < content.length; j++) {
-      if (isImageContentPart(content[j])) coords.push([i, j]);
+      const part = content[j];
+      if (!isImageContentPart(part)) continue;
+      const data = part.image_url?.url ?? part.source?.data ?? part.data ?? part.image_url;
+      const size = typeof data === 'string' ? Buffer.byteLength(data) : 0;
+      if (count && (count >= groupSize || bytes + size > 6 * 1024 * 1024)) {
+        group++;
+        count = bytes = 0;
+      }
+      coords.push([i, j, group]);
+      count++;
+      bytes += size;
     }
   }
-  if (coords.length <= keepLatest) return messages;
+  if (group < 2) return messages;
   const drop = new Map();
-  for (const [mi, pj] of coords.slice(0, coords.length - keepLatest)) {
+  for (const [mi, pj, batch] of coords) {
+    if (batch >= group - 1) break;
     let set = drop.get(mi);
     if (!set) { set = new Set(); drop.set(mi, set); }
     set.add(pj);
@@ -135,7 +145,7 @@ export function shapeBody(body, { sampling = null, budget = 0, nativeAgent = fal
   const out = { ...body };
   const isHy4 = hy4 || /^hy4-flash/i.test(String(out.model ?? ''));
   const isInkling = /^inkling-2-mini/i.test(String(out.model ?? ''));
-  const isLing = /^(ling-3\.2-air|qwen4-35b-a3b)/i.test(String(out.model ?? ''));   // Ling-3.2-Air pins nothing through strata_prefix either (its own cache, serve/ling32_kind.py)
+  const isLing = /^ling-3\.2-air/i.test(String(out.model ?? ''));   // Ling-3.2-Air pins nothing through strata_prefix (its own cache, serve/ling32_kind.py)
   if (isHy4) {
     if (typeof out.reasoning_effort === 'string') out.reasoning_effort = clampHy4Effort(out.reasoning_effort);
     if (out.chat_template_kwargs && typeof out.chat_template_kwargs === 'object' && !Array.isArray(out.chat_template_kwargs)) {
@@ -171,9 +181,9 @@ export function shapeBody(body, { sampling = null, budget = 0, nativeAgent = fal
       out.strata_min_completion_tokens = NATIVE_AGENT_COMPLETION_FLOOR;
     }
   }
-  // Prune superseded tool/browser screenshots on multi-step local agent turns so context & prefill stay fast.
+  // Keep the cached image prefix stable across follow-ups.
   if (nativeAgent && Array.isArray(out.messages) && out.messages.length > 2) {
-    out.messages = pruneSupersededToolImages(out.messages, 1);
+    out.messages = pruneSupersededToolImages(out.messages);
   }
   // Pin the shared system + tool-schema prefix on Turn 1 of an agent session so every new chat and subagent reuses the ~10.8K root checkpoint.
   // Inkling-2 handles its own chunk-aligned prefix pinning inside serve/server.py via STRATA_INKLING_SHARED_PREFIX=1.

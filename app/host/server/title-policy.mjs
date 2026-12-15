@@ -11,7 +11,12 @@
 export function skipAutoTitle(instance, env = process.env) {
   if (!instance || typeof instance !== 'object') return false;
   if (String(env?.STRATA_TITLE_ONE_SLOT ?? '').trim().toLowerCase() === 'on') return false;
-  if (instance.arch !== 'inkling2_loop') return false;      // other engines keep their conversations in a cache shared by every slot
-  if (Number(instance.slotCache) > 0) return false;         // the engine parks the chat before the title would overwrite it, and puts it back (#7620)
-  return !(Number(instance.parallel) > 1);
+  if (Number(instance.parallel) > 1) return false;
+  if (instance.arch === 'inkling2_loop') {
+    if (Number(instance.slotCache) > 0) return false;       // the engine parks the chat before the title would overwrite it, and puts it back (#7620)
+    return true;
+  }
+  // Single-slot engines (e.g. strata-poly) whose conversation parking is off would evict the active chat on a side title request.
+  if (instance.convCache === 0) return true;
+  return false;
 }

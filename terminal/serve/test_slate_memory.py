@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from serve.slate_memory import launch_args, main_uses_slate
+from serve.slate_memory import apply_env, launch_args, main_uses_slate
 
 
 class SlateReservationTests(unittest.TestCase):
@@ -33,21 +33,38 @@ class SlateReservationTests(unittest.TestCase):
 
     def test_clear_discretionary_flags_only_in_child_arguments(self):
         saved = ["--vram-reserve-mib", "5120", "--ram-reserve-mib=24576", "--ctx", "131072"]
-        want = ["--vram-reserve-mib", "0", "--ram-reserve-mib=0", "--ctx", "131072"]
+        want = ["--vram-reserve-mib", "0", "--ram-reserve-mib=24576", "--ctx", "131072"]
         self.assertEqual(launch_args("strata", saved), want)
         self.assertEqual(launch_args("strata", want), want)
         self.assertEqual(saved[1:3], ["5120", "--ram-reserve-mib=24576"])
-        self.assertEqual(launch_args("strata-poly", []), ["--vram-reserve-mib", "4096"])
+        self.assertEqual(launch_args("strata-poly", []), ["--vram-reserve-mib", "0"])
         self.assertEqual(launch_args("other-engine", []), [])
 
-    def test_poly_slate_prefill_margin_only_limits_the_gpu_cache(self):
+    def test_poly_slate_uses_full_vram_and_preserves_system_ram_reserves(self):
         for before, expected in [
-            (["--vram-reserve-mib", "0"], ["--vram-reserve-mib", "4096"]),
-            (["--vram-reserve-mib=0"], ["--vram-reserve-mib=4096"]),
+            (["--vram-reserve-mib", "4096"], ["--vram-reserve-mib", "0"]),
+            (["--vram-reserve-mib=4096"], ["--vram-reserve-mib=0"]),
         ]:
             rest = ["--max-context", "393216", "--draft-model", "draft", "--kv-whole", "--ple-direct"]
             saved = before + rest + ["--ram-keep-gib", "24"]
             launch = launch_args("/engine/strata-poly", saved)
-            self.assertEqual(launch, expected + rest + ["--ram-keep-gib", "0"])
+            self.assertEqual(launch, expected + rest + ["--ram-keep-gib", "24"])
             self.assertEqual(launch_args("strata-poly", launch), launch)
             self.assertEqual(saved, before + rest + ["--ram-keep-gib", "24"])
+
+    def test_apply_env_stages_hip_transfers_and_respects_user_overrides(self):
+        cfg = {"backend": "hip"}
+        non_slate = {"HIP_VISIBLE_DEVICES": "0", "POLYSTRATA_DRIVER_RESERVE": "1"}
+        self.assertFalse(apply_env(cfg, non_slate, self.root))
+        self.assertNotIn("POLYSTRATA_DRIVER_RESERVE", non_slate)
+        self.assertNotIn("STRATA_ARENA_PIN_GIB", non_slate)
+
+        slate_env = {"HIP_VISIBLE_DEVICES": "1", "STRATA_ARENA_PIN_GIB": "2", "STRATA_RAM_KEEP_GIB": "24"}
+        self.assertTrue(apply_env(cfg, slate_env, self.root))
+        self.assertEqual(slate_env["POLYSTRATA_DRIVER_RESERVE"], "1")
+        self.assertEqual(slate_env["STRATA_RAM_KEEP_GIB"], "24")
+        self.assertNotIn("STRATA_RESIDENT_HEADROOM_GIB", slate_env)
+        self.assertEqual(slate_env["STRATA_ARENA_PIN_GIB"], "2")
+        self.assertEqual(slate_env["STRATA_ARENA_LOCK"], "0")
+        self.assertEqual(slate_env["STRATA_NO_ARENA_THP"], "1")
+        self.assertEqual(slate_env["GPU_PINNED_MIN_XFER_SIZE"], "1000000")

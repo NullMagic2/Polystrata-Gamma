@@ -35,13 +35,14 @@ const careful = new Map();
 
 /** Give a new model the visible transcript and tool evidence. Native reasoning
  * remains on disk and is replayed verbatim only to the same provider and model. */
-export function projectForeignReasoning(options) {
+export function projectForeignReasoning(options, resumeAt = 0) {
   if (!options?.provider || !options.model || !Array.isArray(options.messages)) return options;
   let changed = false;
-  const messages = options.messages.flatMap(message => {
+  const messages = options.messages.flatMap((message, index) => {
     const source = message.source;
-    if (message.role !== 'assistant' || !source?.provider || !source.model
-        || (source.provider === options.provider && source.model === options.model)) return [message];
+    if (message.role !== 'assistant' || !source?.provider || !source.model) return [message];
+    const same = source.provider === options.provider && source.model === options.model;
+    if (same && (index >= resumeAt || !message.content.some(block => block.type === 'reasoning'))) return [message];
     const content = message.content.filter(block => block.type !== 'reasoning');
     if (content.length === message.content.length && source.replayState === undefined) return [message];
     changed = true;
@@ -51,7 +52,33 @@ export function projectForeignReasoning(options) {
   return changed ? { ...options, messages } : options;
 }
 
+// On first use after a restart, a long tool session can replay more old reasoning
+// than visible conversation. Pin the cutoff to one real user message for this
+// session. Moving it on every follow-up would invalidate the engine's warm prefix.
+// Store only IDs. Saved chat data, tool calls/results, images and current work stay intact.
+function resumeBoundary(options, boundaries) {
+  const { sessionId, messages, provider, model, purpose } = options;
+  if (!sessionId || !isLocalRoute(provider) || purpose !== undefined || !Array.isArray(messages)) return 0;
+  const key = JSON.stringify([sessionId, provider, model]);
+  if (!boundaries.has(key)) {
+    const end = messages.findLastIndex(m => m.role === 'user' && m.source?.kind === 'user'
+      && !m.source.rpcId?.startsWith('steer-'));
+    let chars = 0;
+    for (let i = 0; i < end; i++) {
+      if (messages[i].role !== 'assistant') continue;
+      for (const block of messages[i].content) {
+        if (block.type === 'reasoning') chars += block.text?.length ?? 0;
+      }
+    }
+    if (boundaries.size >= 512) boundaries.delete(boundaries.keys().next().value);
+    boundaries.set(key, chars >= 16_384 ? messages[end].id : null);
+  }
+  const id = boundaries.get(key);
+  return id ? Math.max(0, messages.findIndex(m => m.role === 'user' && m.id === id)) : 0;
+}
+
 export function apply(ctx, config = {}) {
+  const boundaries = new Map();
   const pauseFile = process.env.STRATA_UPDATE_PAUSE_FILE;
   const paused = () => pauseFile && existsSync(pauseFile);
   const pauseReason = 'Agent work is paused for the PolyStrata update.';
@@ -140,7 +167,7 @@ export function apply(ctx, config = {}) {
     const stream = adapter.streamWithSnapshot;
     adapter.streamWithSnapshot = function streamWithSnapshot(options, snapshot) {
       if (paused()) throw new Error(pauseReason);
-      let next = projectForeignReasoning(options);
+      let next = projectForeignReasoning(options, resumeBoundary(options, boundaries));
       try {
         if (isLocalRoute(options?.provider) && options.purpose === undefined) {
           const model = this.modelOf(snapshot, options.provider, options.model);

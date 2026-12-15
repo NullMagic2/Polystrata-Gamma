@@ -4470,11 +4470,14 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
         auto = hip_auto_devices(cfg, env)
         if auto:
             env["HIP_VISIBLE_DEVICES"] = ",".join(str(i) for i in auto)
-    env.pop("POLYSTRATA_DRIVER_RESERVE", None)
-    if slate_memory.main_uses_slate(cfg, env):
-        env["POLYSTRATA_DRIVER_RESERVE"] = "1"
-        env["STRATA_RAM_KEEP_GIB"] = "0"
-        env["STRATA_RESIDENT_HEADROOM_GIB"] = "0"
+    slate_memory.apply_env(cfg, env)
+    package = env.get("POLYSTRATA_PACKAGE_ROOT")
+    if package and env.get("POLYSTRATA_GPU_RUNTIME_DIR") and cfg.get("backend") == "hip":
+        integrations = str(Path(package) / "integrations")
+        if integrations not in sys.path:
+            sys.path.insert(0, integrations)
+        import gamma_model_resources as resources
+        resources.gpu_environment(cfg, env)
     return env
 
 

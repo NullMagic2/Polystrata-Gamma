@@ -1,4 +1,4 @@
-import {EXTRA_QWEN4_TITLES} from './qwen4-extra';
+import {EXTRA_QWEN4_TITLES} from '../../server/qwen4-work-policy.mjs';
 import type {NativeFamily,NativeSize} from './native';
 import {tr} from './i18n';
 import {nvfp4Version} from './native-names';

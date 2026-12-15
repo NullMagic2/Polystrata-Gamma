@@ -636,15 +636,16 @@ button.manager-row:hover { background: var(--studio-soft); border-radius: 10px; 
 .st-composer__bar .composer-force {
   display: inline-flex;
   align-items: center;
-  gap: .35rem;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
   border: 1px solid color-mix(in srgb, var(--studio-green) 30%, transparent);
   border-radius: 999px;
-  padding: .4rem .75rem;
+  padding: 0;
   color: var(--studio-green);
   background: color-mix(in srgb, var(--studio-green) 9%, transparent);
-  font: inherit;
-  font-size: .875rem;
-  font-weight: 600;
   cursor: pointer;
 }
+.st-composer__bar .composer-force:focus-visible { outline: 2px solid var(--st-focus); outline-offset: 2px; }
 .st-composer__bar .composer-force:hover { background: color-mix(in srgb, var(--studio-green) 17%, transparent); }

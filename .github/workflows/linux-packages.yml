@@ -25,8 +25,9 @@ jobs:
         run: "python3 -m pip install --only-binary=:all: numpy==2.2.6"
       - name: Test LoRA, drafting, sampling and cancellation
         run: |
-          python3 packaging/ubuntu/test-model-resources.py
-          python3 packaging/ubuntu/test-poly-verification.py
+          python3 packaging/linux/test-memory-guard.py
+          python3 packaging/linux/test-model-resources.py
+          python3 packaging/linux/test-poly-verification.py
           PYTHONPATH=terminal python3 -m unittest discover -s terminal/tests/terminal -p test_poly_profile.py
           PYTHONPATH=terminal python3 -m unittest serve.test_slate_memory
           node --test --test-isolation=none app/host/tests/driver-reserve.test.mjs app/host/tests/computer-use-reserve.test.mjs app/host/tests/poly-resources.test.mjs app/host/tests/qwen4-gguf-resources.test.mjs app/host/tests/hip-memory-guard.test.mjs
@@ -39,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          sh "$GITHUB_WORKSPACE/packaging/ubuntu/download-ubuntu.sh"
+          sh "$GITHUB_WORKSPACE/packaging/linux/download-ubuntu.sh"
           python3 "$GITHUB_WORKSPACE/packaging/linux/build.py" polystrata_*_amd64.deb packages
           rm polystrata_*_amd64.deb
           cat packages/SHA256SUMS

@@ -9,13 +9,12 @@ import shutil
 import subprocess
 import tempfile
 
-from lean import compact
 from sampling.platform_policy import apply as integrate_platform
 from sampling.integrate import integrate
 from sampling.steering import integrate_steering
 from sampling.lifecycle import integrate_lifecycle
 
-VERSION = "0.2.28+poly.14-40"
+VERSION = "0.2.28+poly.14-44"
 FILE_VERSION = VERSION.replace("~", ".")
 POLY_COMMIT = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d"
 DESKTOP_SHA = "bcac6276f3f131f69cf163eb8ee229d5258c9926f98b6fdca1d380a474dbacf3"
@@ -41,6 +40,68 @@ def save_json(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n")
 
 
+def compact(lib, repo):
+    engines = lib / "engines/qwen4-dflash2"
+    keep = {"strata", "strata-flash-next", "strata-poly", "BUILD.json", "loop-supported.json"}
+    for item in engines.iterdir():
+        if item.name in keep:
+            continue
+        if item.is_dir():
+            shutil.rmtree(item)
+        else:
+            item.unlink()
+    (engines / "strata-poly").unlink()
+    os.link(lib / "terminal/engine-poly/strata-poly", engines / "strata-poly")
+    flash = engines / "flash-next-loop"
+    flash.mkdir()
+    shutil.copy2(HERE / "flash-next-loop-supported.json", flash)
+    # The GPU runtime is a hardware component fetched on first use.
+    shutil.rmtree(lib / "terminal/engine-poly/rocm")
+    python = lib / "terminal/python"
+    shutil.rmtree(lib / "control/python")
+    (lib / "control/python").symlink_to("../terminal/python")
+    for name in ("share", "include"):
+        shutil.rmtree(python / name, ignore_errors=True)
+    for item in (python / "bin").iterdir():
+        if not item.name.startswith("python"):
+            item.unlink()
+    # LLVM preserves the BOLT layout of the portable Python executable.
+    strip = shutil.which("llvm-strip-21") or shutil.which("llvm-strip")
+    if strip:
+        for file in python.rglob("*"):
+            if file.is_file() and not file.is_symlink():
+                with file.open("rb") as stream:
+                    elf = stream.read(4) == b"\x7fELF"
+                if elf:
+                    subprocess.run([strip, "--strip-debug", str(file)], check=True)
+    for runtime_dir in (lib / "control", lib / "terminal"):
+        for name in ("tests", "bench", "ref", "crates"):
+            shutil.rmtree(runtime_dir / name, ignore_errors=True)
+        for item in runtime_dir.rglob("__pycache__"):
+            if python not in item.parents:
+                shutil.rmtree(item, ignore_errors=True)
+    shutil.rmtree(lib / "docs")
+    (lib / "docs").mkdir()
+    for name in ("INSTALL.md", "TERMINAL.md", "SOURCE_INSTALL.md"):
+        source = repo / "upstream/polystrata/docs" / name
+        if source.exists():
+            shutil.copy2(source, lib / "docs" / name)
+    shutil.copy2(repo / "docs/GAMMA_RENDERING.md", lib / "docs/GAMMA_RENDERING.md")
+    integrations = lib / "integrations"
+    for name in ("gamma_model_resources.py", "model-resources.json", "polystrata_bridge.py", "polystrata-memory-guard.c"):
+        shutil.copy2(HERE / name, integrations / name)
+    subprocess.run(["cc", "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
+                    HERE / "polystrata-memory-guard.c", "-o", integrations / "libpolystrata-memory-guard.so",
+                    "-ldl", "-pthread"], check=True)
+    shutil.copy2(repo / "terminal/tools/qwen4_mtp_rt.py", lib / "control/tools/qwen4_mtp_rt.py")
+    shutil.copy2(HERE / "polystrata-launcher.py", lib.parent.parent / "bin/polystrata")
+    (lib.parent.parent / "bin/polystrata").chmod(0o755)
+    build_file = engines / "BUILD.json"
+    info = json.loads(build_file.read_text())
+    info["model_resources_bundled"] = False
+    save_json(build_file, info)
+
+
 def pack(root, output):
     launcher = root / "usr/bin/polystrata"
     if launcher.exists():
@@ -54,7 +115,7 @@ def pack(root, output):
         raise ValueError(f"{output} exceeds GitHub's release asset limit")
 
 
-def build(seed, output, ui_dist):
+def build(seed, output, ui_dist, *, unpacked=False):
     if digest(seed) != SEED:
         raise ValueError("Seed Ubuntu package checksum mismatch")
     output.mkdir(parents=True, exist_ok=True)
@@ -96,9 +157,9 @@ def build(seed, output, ui_dist):
             raise ValueError("Build the desktop frontend before assembling the packages")
         shutil.rmtree(host / "dist")
         shutil.copytree(ui_dist, host / "dist")
-        shutil.copy2(repo / "packaging/ubuntu/polystrata_bridge.py", app / LIB / "integrations/polystrata_bridge.py")
-        for name in ("qwen4-work-policy.mjs", "poly-resources.mjs", "gguf.mjs", "native-settings.mjs", "lora-adapters.mjs", "global-sampling.mjs", "native-control.mjs", "hugging-face.mjs", "hub-transfer.mjs", "hub-pins.json", "index.mjs", "inference.mjs", "model-providers.mjs", "visual-agent-loop.mjs", "agent/agent-bridge.mjs", "agent/llm-shape.mjs", "agent/preset.mjs", "engine-step.mjs", "updates.mjs", "app-ui.mjs", "window-bridge.mjs", "polystrata-bridge.mjs", "model-resources.mjs", "qwen4-dflash2.mjs", "qwen4-loop-package.mjs", "flash-next-loop.mjs", "display-gpus.mjs"):
-            shutil.copy2(repo / "app/host/server" / name, host / "server" / name)
+        shutil.rmtree(host / "server")
+        shutil.copytree(repo / "app/host/server", host / "server",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.d.mts"))
         (host / "server/app-updater.mjs").unlink(missing_ok=True)
         for runtime in ("control", "terminal"):
             integrate(app / LIB / runtime / "serve")
@@ -171,11 +232,18 @@ def build(seed, output, ui_dist):
         fields = fields.replace("libstdc++6 (>= 12)", "libstdc++6 (>= 14)")
         fields = fields.replace("https://github.com/simplexai-labs/PolyStrata", "https://github.com/NullMagic2/Polystrata-Gamma")
         fields = re.sub(r"(?m)^Depends: ", "Depends: xvfb, xauth, x11-utils, dbus-daemon, gir1.2-gtk-3.0, ", fields)
+        if re.search(r"(?m)^Recommends: ", fields):
+            fields = re.sub(r"(?m)^Recommends: ", "Recommends: gamescope, ", fields)
+        else:
+            fields += "Recommends: gamescope\n"
         control.write_text(fields)
 
         compact(lib, repo)
         subprocess.run([lib / "terminal/python/bin/python3", "-B", "-c",
                         "import numpy, ssl, jinja2, PIL; print('Shared Python runtime OK')"], check=True)
+        if unpacked:
+            app.rename(output / "app")
+            return
         file = output / f"polystrata-gamma_{FILE_VERSION}_amd64.deb"
         pack(app, file)
         sums = [f"{digest(file)}  {file.name}\n"]
@@ -187,6 +255,7 @@ if __name__ == "__main__":
     parser.add_argument("seed", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--ui-dist", type=Path, default=HERE.parents[1] / "app/host/dist")
+    parser.add_argument("--unpacked", action="store_true", help="Keep the assembled desktop in OUTPUT/app instead of compressing it")
     args = parser.parse_args()
     os.environ.setdefault("SOURCE_DATE_EPOCH", "1796755200")
-    build(args.seed.resolve(), args.output.resolve(), args.ui_dist.resolve())
+    build(args.seed.resolve(), args.output.resolve(), args.ui_dist.resolve(), unpacked=args.unpacked)

@@ -3,10 +3,8 @@ import { hubReceipts } from './hugging-face.mjs';
 import {polyReaderKind, preparePolyReader, prepareModelResources,relocateModelResources} from './model-resources.mjs';
 import {displayOnlyRadeons} from './display-gpus.mjs';
 import {isFlashNext,flashNextLoopReady,withFlashNextLoop,FLASH_LOOP_CHOICES} from './flash-next-loop.mjs';
-import {qwen4LoopPackageReady} from './qwen4-loop-package.mjs';
-import {qwen4Dflash2Ready,withQwen4Dflash2} from './qwen4-dflash2.mjs';
 import {defaultLoraFolder,validateLoraFolder,scanLoraFolder,loraConfigOf,withLoraConfig,applyLoraLaunch,routeLoraEngine} from './lora-adapters.mjs';
-import {hipMemoryGuard} from './hip-memory-guard.mjs';
+import {hipMemoryGuard,hipStagedEnv,usesSlateDriver} from './hip-memory-guard.mjs';
 import {qwen4ConfigRamReserve} from './qwen4-work-policy.mjs';
 import {modelLimit,engramBytes,offloadPatch,contextWindow,contextMode,offloadLaunch,engramChoices,engramMode,polyResources} from './poly-resources.mjs';
 import {createPolyBridge,POLY_FAMILIES,isPolyConfig} from './polystrata-bridge.mjs';
@@ -16,7 +14,7 @@ import { createJobStore } from './native-job-store.mjs';
 import { isHy4, isHy4Family, isHy4Gguf, isHy4GgufModel, hy4VisionShard, withoutHy4Vision, withoutHy4GgufDrafting } from './hy4.mjs';
 import { isInkling, isInklingFamily, inklingVisionShard, withoutInklingVision } from './inkling.mjs';
 import { ling32ReserveArgs, isLing32, isLing32Family, ling32VisionShard, LING32_ARCH, LING32_MTP_KEY, LING32_MTP_FILE, LING32_MTP_MODE_KEY, ling32MtpChoice, ling32MtpPatch, ling32SkipChoice, ling32WithSkip, withoutLing32Skip, LING32_SKIP_FLAG, LING32_SKIP_MEDIUM, LING32_SKIP_CHOICES, LING32_READY_S, LING32_DRAIN_S } from './ling32.mjs';
-import { isQwen4, isQwen4Family, QWEN4_ARCH, QWEN4_MTP_KEY, QWEN4_MTP_FILE, QWEN4_MTP_MODE_KEY, qwen4MtpChoice, qwen4MtpPatch, qwen4EffortChoice, qwen4LoopChoice, qwen4LoopPath, qwen4WithLoop, qwen4WithoutStaleLoop, QWEN4_LOOP_CHOICES, qwen4LoopReadyFor, qwen4ParallelFor, qwen4MtpReadyFor, qwen4VisionReadyFor, withoutQwen4Vision, QWEN4_LOOP_MISSING, QWEN4_READY_S, QWEN4_DRAIN_S, qwen4RamReserveArgs, qwen4VramReserveArgs, qwen4GgufResources } from './qwen4.mjs';
+import { isQwen4, isQwen4Family, QWEN4_ARCH, QWEN4_MTP_KEY, QWEN4_MTP_FILE, QWEN4_MTP_MODE_KEY, qwen4MtpChoice, qwen4MtpPatch, qwen4EffortChoice, qwen4LoopChoice, qwen4LoopPath, qwen4WithLoop, qwen4WithoutStaleLoop, QWEN4_LOOP_CHOICES, qwen4LoopReadyFor, qwen4ParallelFor, qwen4MtpReadyFor, qwen4VisionReadyFor, withoutQwen4Vision, QWEN4_LOOP_MISSING, QWEN4_READY_S, QWEN4_DRAIN_S, qwen4RamReserveArgs, qwen4VramReserveArgs, qwen4GgufResources, qwen4LoopPackageReady, qwen4Dflash2Ready, withQwen4Dflash2 } from './qwen4.mjs';
 import { isNativeStrata, isNativeStrataFamily, nativeStrataVisionShard, withoutNativeStrataVision } from './native-strata.mjs';
 import { metricsPowerW, noteEnginePower } from './energy-meter.mjs';
 import { spawn } from 'node:child_process';
@@ -647,6 +645,8 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
    const cfg = values.lora_adapter !== undefined || values.lora_scale !== undefined
     ? withLoraConfig(run, values.lora_adapter === undefined ? current.adapter : values.lora_adapter, values.lora_scale ?? current.scale)
     : run;
+   if(cfg.effort_position===undefined)cfg.effort_position='end';
+   if((cfg.arch==='qwen4exp'||isQwen4(cfg))&&cfg.preserve_thinking===undefined)cfg.preserve_thinking=true;
    if(cfg.drafting==='dflash2' && cfg.arch==='qwen4exp') {
      if(!polyDraftReady(cfg))
        throw new Error('Select DFlash2 in Models to prepare its drafter first.');
@@ -716,26 +716,14 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   if(packaged&&cfg.fit_max_tokens===undefined)cfg.fit_max_tokens=true;
   /* Keep reasoning-effort overrides at the trailing turn (#458 / #7241) so switching thinking effort mid-chat never flushes the cached conversation prefix, and pin Inkling's shared system prefix across sessions. */
   if(cfg.effort_position===undefined)cfg.effort_position='end';
+  if(isQwen4(cfg)&&cfg.preserve_thinking===undefined)cfg.preserve_thinking=true;
   if(isInkling(cfg)&&cfg.env?.STRATA_INKLING_SHARED_PREFIX===undefined)cfg.env={...(cfg.env??{}),STRATA_INKLING_SHARED_PREFIX:'1'};
   if(isQwen4(cfg)&&cfg.parallel!==undefined){const slots=qwen4ParallelFor(cfg);if(slots===undefined)delete cfg.parallel;else cfg.parallel=slots;}   /* Qwen4 .strata: Concurrent requests only where the engine takes --parallel (off until it does) and never with Loop on (one request at a time) */
   if(parallelChoice){const applied=applyParallel(cfg,parallelChoice);for(const k of Object.keys(cfg))if(!(k in applied.cfg))delete cfg[k];Object.assign(cfg,applied.cfg);parallelNote=applied.note;}
   /* One slot: the engine parks the chat in host RAM before a helper request would overwrite it (#7620; slot-cache-policy.mjs). Serve passes it to an engine that has the option. */
   if(isInkling(cfg)){const mib=slotCacheMib({parallel:cfg.parallel,ramGb:snapshot.hardware?.ram_gb,configured:cfg.slot_cache_mib});if(mib>0)cfg.slot_cache_mib=mib;}
-  // Ubuntu 7.0.0-44 can fault in amdgpu_hmm_range_valid during a large SVM
-  // registration. Stage pageable transfers for the affected Flash-Next build.
-  if (os.release() === '7.0.0-44-generic' && cfg.backend === 'hip' && isFlashNext(cfg)
-      && cfg.exe?.endsWith('/strata-flash-next')) {
-   cfg.env = {...cfg.env};
-   cfg.env.STRATA_ARENA_PIN_GIB ??= process.env.STRATA_ARENA_PIN_GIB ?? 'none';
-   cfg.env.STRATA_ARENA_LOCK ??= process.env.STRATA_ARENA_LOCK ?? '0';
-   cfg.env.GPU_PINNED_MIN_XFER_SIZE ??= process.env.GPU_PINNED_MIN_XFER_SIZE ?? '1000000';
-  }
-  const cards = (snapshot.hardware?.gpus ?? []).filter(card => card.vendor === 'amd' && card.usable !== false);
-  const roleMain = Object.entries(cfg.gpu_roles ?? {}).find(([, role]) => role === 'main')?.[0];
-  const main = roleMain ?? (Array.isArray(cfg.gpu) && cfg.gpu.length > 1 ? cfg.gpu.at(-1) : cfg.hip_ordinal ?? (Array.isArray(cfg.gpu) ? cfg.gpu[0] : cfg.gpu)) ?? (cards.length === 1 ? cards[0].index : undefined);
-  const driverReserve = cfg.backend === 'hip' && !cfg.gpu_none && main != null &&
-    cards.some(card => card.index === Number(main) && card.reservation_driver === 'slate_xtx_7900');
-  const baseLaunch=hipMemoryGuard(withRamReserve(cfg,ramReserve().gib),snapshot.hardware);
+  const driverReserve = usesSlateDriver(cfg, snapshot.hardware);
+  const baseLaunch=hipMemoryGuard(hipStagedEnv(withRamReserve(cfg,ramReserve().gib),snapshot.hardware),snapshot.hardware);
   const launch=isQwen4(baseLaunch)?qwen4GgufResources(baseLaunch,args.resourceProfile,snapshot.hardware,ramReserve().gib):baseLaunch;
   /* Qwen4 (owner rule, 0.2.26): the RAM the system keeps by the Computer use choice (2 GiB / 20 %), the person's own reserve over both; strata-q4-lite's flag only, and only when its engine takes it (qwen4.mjs). */
   if(isQwen4(launch)&&Array.isArray(launch.args))launch.args=qwen4RamReserveArgs(launch,args.resourceProfile??launch.ui_resource_profile??'work',snapshot.hardware?.ram_gb,qwen4ConfigRamReserve(launch,ramReserve().gib),{strata:snapshot.catalog?.families?.find(f=>f.family==='qwen4-35b-a3b')?.sizes?.some(s=>s.qwen4?.ram_reserve_ready===true)===true});
@@ -857,7 +845,7 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
  /* Which drafter runs, when it is not the one that was asked for (the engine's own words, "Drafting: MTP (DFlash2 didn't fit)"): under Details of the load. */
  /* What the server really serves (announced-context.mjs): the context the engine sized, when it is less than the Load asked for. The agent's window and the chat's follow it. */
  async function noteContext(job,instance,key){try{const r=await fetcher(`http://127.0.0.1:${instance.port}/v1/models`,{headers:{authorization:`Bearer ${key}`},signal:AbortSignal.timeout(2000)});if(!r.ok)return;const announced=announcedContext(await r.json());const asked=Number(instance.context);const use=effectiveContext(asked,announced);if(announced>0&&asked>0&&use<asked){instance.askedContext=asked;instance.context=use;const note=announcedContextNote(asked,announced);if(note)job.details=[job.details,note].filter(Boolean).join('\n');}}catch{/* a convenience: the asked-for context stays */}}
- async function noteDrafting(job,instance,key){let note='',fellBack=false;try{const r=await fetcher(`http://127.0.0.1:${instance.port}/metrics`,{headers:{authorization:`Bearer ${key}`},signal:AbortSignal.timeout(2000)});if(r.ok){const engine=(await r.json())?.engine;note=String(engine?.drafting_note??'');fellBack=engine?.split_fallback===true;instance.slotCache=Number(engine?.slot_cache_mib)||0;}}catch{/* a convenience */}/* the all-cards split engine: the line of what runs (the server starts the normal layer split by itself when the split engine would not come up) */const lines=[job.drafterNote,fellBack?SPLIT_FELL_BACK:instance.splitNote,note].filter(Boolean);if(lines.length)job.details=[job.details,...lines].filter(Boolean).join('\n');}
+ async function noteDrafting(job,instance,key){let note='',fellBack=false;try{const r=await fetcher(`http://127.0.0.1:${instance.port}/metrics`,{headers:{authorization:`Bearer ${key}`},signal:AbortSignal.timeout(2000)});if(r.ok){const engine=(await r.json())?.engine;note=String(engine?.drafting_note??'');fellBack=engine?.split_fallback===true;instance.slotCache=Number(engine?.slot_cache_mib)||0;if(engine&&'conversation_cache_mib' in engine)instance.convCache=Number(engine.conversation_cache_mib)||0;}}catch{/* a convenience */}/* the all-cards split engine: the line of what runs (the server starts the normal layer split by itself when the split engine would not come up) */const lines=[job.drafterNote,fellBack?SPLIT_FELL_BACK:instance.splitNote,note].filter(Boolean);if(lines.length)job.details=[job.details,...lines].filter(Boolean).join('\n');}
  /* ---- The picture files of an installed model that has none (strata_control/pictures.py, run by Control) ----
     Only the Load or the "Download picture-reading files" button the person pressed reaches the network, and only for the picture file (about 0.9 GB, one copy
     shared by the models of a data folder). The model's own files, its pack, its draft layer, the data folder and the settings' data_dir are not touched; the one change
@@ -1026,7 +1014,7 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   repairAllControlPaths();await refresh(true);if(job.state!=='running')return;const {entry,path:configFile}=recordFile(args.model);if(entry.retired)throw new Error(entry.retired.refusal);let config=checkedSettingsConfig(readFileSync(configFile,'utf8'));if(packaged&&!isNativeStrata(config)&&!isPolyConfig(config)){const engine=await control.engine();if(!engine.usable)throw new Error(ENGINE_NOT_RECOGNISED+(engine.notice?` ${engine.notice}`:''));}if(!entry.ready){const error=missingFilesError(args.model,entry.missing);append(args.model,error.details[0]);throw error;}
   job.abort??=new AbortController();
   config=relocateModelResources(config);
-  await prepareModelResources(config,args.values,{signal:job.abort.signal,progress:row=>{job.summary=`Preparing model resource: ${row.file} (${(row.bytes/1e6).toFixed(1)} MB)`;emit();}});
+  await prepareModelResources(config,args.values,{signal:job.abort.signal,progress:row=>{const mb=(row.bytes/1e6).toFixed(1),done=Number.isFinite(row.done)&&row.done>0&&row.done<row.bytes?`${(row.done/1e6).toFixed(1)} / ${mb} MB`:`${mb} MB`;job.summary=`Preparing model resource: ${row.file} (${done})`;emit();}});
   if(job.state!=='running')return;
 
   if(externalRunning().length)throw new Error('A PolyStrata server is already running outside this UI. Stop it before loading here, or connect its API in Settings → Models.');

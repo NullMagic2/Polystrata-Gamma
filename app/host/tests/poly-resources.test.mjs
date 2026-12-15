@@ -13,7 +13,7 @@ const vram = '--vram-reserve-mib';
 const floor = '--conversation-cache-min-free-mib';
 const work = {resourceProfile:'work'};
 
-test('Poly leaves prefill room across architectures on the selected Slate card',()=>{
+test('Poly uses full GPU VRAM on Slate while preserving the system RAM reserve',()=>{
   for (const arch of ['qwen4exp','glm','deepseek']) {
     const cfg={...poly,arch};
     const saved=structuredClone(cfg);
@@ -21,7 +21,8 @@ test('Poly leaves prefill room across architectures on the selected Slate card',
     assert.equal(flagValue(launch.args,vram),'4915');
     assert.equal(flagValue(launch.args,floor),'24781');
     assert.ok(!launch.args.includes('--pool-workers'));
-    assert.equal(flagValue(polyResources({...cfg,gpu:1},work,hw).args,vram),'4096');
+    assert.equal(flagValue(polyResources({...cfg,gpu:1},work,hw).args,vram),'0');
+    assert.equal(flagValue(polyResources({...cfg,gpu:1},work,hw).args,floor),'24781');
     assert.equal(flagValue(polyResources(cfg,{resourceProfile:'performance'},hw).args,vram),'1024');
     assert.deepEqual(cfg,saved);
   }
@@ -86,12 +87,12 @@ test('Hy4 direct reads use the reader of the selected format, without Flash-Next
   assert.equal(engramMode({...split,args:['--no-ple']}),undefined);
 });
 
-test('only a primary Slate card gets the cache margin, without a RAM profile override',()=>{
+test('only a primary Slate card clears the VRAM reserve while keeping the system RAM reserve',()=>{
   const launch=polyResources({...poly,gpu:[0,1]},work,hw);
-  assert.equal(flagValue(launch.args,vram),'4096');
-  assert.equal(flagValue(launch.args,floor),'2560');
+  assert.equal(flagValue(launch.args,vram),'0');
+  assert.equal(flagValue(launch.args,floor),'24781');
   assert.equal(flagValue(polyResources({...poly,gpu:[1,0]},work,hw).args,vram),'4915');
-  assert.equal(flagValue(polyResources({...poly,gpu_roles:{0:'helper',1:'main'}},work,hw).args,vram),'4096');
+  assert.equal(flagValue(polyResources({...poly,gpu_roles:{0:'helper',1:'main'}},work,hw).args,vram),'0');
 });
 
 test('context placement is independent of Engram and preserves model defaults', () => {
@@ -125,4 +126,20 @@ test('only offer context streaming on compatible engines and cache layouts', () 
   const native = {...poly,exe:'component:strata-engine',args:['--max-context','131072']};
   assert.equal(flagValue(withContext(native,'ram').args,'--kv-resident'),'32768');
   assert.equal(flagValue(withContext(native,'gpu').args,'--kv-resident'),'0');
+});
+
+test('Poly enables conversation parking, deeper checkpoint retention, and shared prefix caching by default without overriding explicit user flags', () => {
+  const launch = polyResources(poly, work, hw);
+  assert.equal(flagValue(launch.args, '--conversation-cache-mib'), 'auto');
+  assert.equal(flagValue(launch.args, '--prompt-cache'), '16');
+  assert.equal(launch.shared_prefix_mib, 512);
+
+  const custom = polyResources({
+    ...poly,
+    shared_prefix_mib: 0,
+    user_args: ['--conversation-cache-mib', '0', '--prompt-cache', '8'],
+  }, work, hw);
+  assert.equal(flagValue(custom.args, '--conversation-cache-mib'), null);
+  assert.equal(flagValue(custom.args, '--prompt-cache'), null);
+  assert.equal(custom.shared_prefix_mib, 0);
 });

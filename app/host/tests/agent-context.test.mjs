@@ -504,3 +504,40 @@ test('the summary request asks for the language of the conversation and leaves t
   assert.deepEqual(withSummaryLanguage([{ role: 'assistant', content: 'x' }]), [{ role: 'assistant', content: 'x' }]);
   assert.deepEqual(withSummaryLanguage([]), []);
 });
+
+test('a restored local chat skips large past reasoning once and keeps a stable prompt prefix', async () => {
+  const provider = 'strata-local~s0', model = 'thinkingcap';
+  const adapter = { modelOf: () => ({}), streamWithSnapshot: options => options };
+  const llm = { adapters: new Map([[provider, { adapter }]]), prepareCall: () => {} };
+  applyContextPlugin({ llm, inject: () => {} });
+  await llm.prepareCall({ provider });
+  const request = (messages, extra = {}) => adapter.streamWithSnapshot({
+    provider, model, sessionId: 'long', messages, ...extra,
+  }).messages;
+  const user = id => ({ role: 'user', id, source: { kind: 'user', rpcId: 'req-' + id },
+    content: [{ type: 'text', text: 'question' }, { type: 'image', attachment: { id } }] });
+  const answer = {
+    role: 'assistant', source: { provider, model, replayState: { blocks: [] } },
+    content: [{ type: 'reasoning', text: 'x'.repeat(100000) }, { type: 'text', text: 'visible' },
+      { type: 'tool-call', id: 't1', name: 'read', arguments: '{}' }],
+  };
+  const result = { role: 'tool', toolCallId: 't1', content: [{ type: 'text', text: 'file' }] };
+  const past = [user('a'), answer, result, user('b')];
+  const snapshot = structuredClone(past);
+  assert.equal(request(past, { purpose: 'compaction' }), past);
+  const cold = request(past);
+  assert.deepEqual(cold[1].content, answer.content.slice(1));
+  assert.equal(cold[1].source.replayState, undefined);
+  for (const i of [0, 2, 3]) assert.equal(cold[i], past[i]);
+  const follow = request([...past, answer, result, user('c')]);
+  assert.deepEqual(follow.slice(0, past.length), cold);
+  assert.equal(follow[4], answer, 'active reasoning survives across tool steps and later user turns');
+  assert.deepEqual(past, snapshot);
+  const fresh = [user('a')];
+  assert.equal(request(fresh, { sessionId: 'warm' }), fresh);
+  assert.equal(request(past, { sessionId: 'warm' }), past, 'never rewrite an already warm prefix');
+  const small = [user('a'), { ...answer, content: [{ type: 'reasoning', text: 'short' }] }, user('b')];
+  assert.equal(request(small, { sessionId: 'small' }), small);
+  const remote = past.map(m => m === answer ? { ...answer, source: { provider: 'remote', model } } : m);
+  assert.equal(request(remote, { provider: 'remote' }), remote);
+});

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from serve.frontend import ChatTemplate, openai_to_messages
-from serve.server import ByteTokenizer, MockEngine, Service
+from serve.server import ByteTokenizer, MockEngine, Service, model_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 # Qwen3.6's template is Qwen3.8's but for one line: it keeps an earlier turn's thinking only when told to
@@ -60,6 +60,13 @@ class PreserveThinking(unittest.TestCase):
     def test_with_thinking_off_too(self):
         req = {"messages": CHAT, "chat_template_kwargs": {"enable_thinking": False, "preserve_thinking": True}}
         self.assertIn("4821930571", self.prompt(req))
+
+    def test_qwen4_defaults_preserve_thinking_on(self):
+        self.assertTrue(model_settings({"arch": "qwen4exp"}, {})["preserve_thinking"])
+        self.assertTrue(model_settings({"arch": "qwen4exp_q4_lite"}, {})["preserve_thinking"])
+        self.assertTrue(model_settings({"model_name": "thinkingcap-qwen4-35b-a3b-q4_k_m"}, {})["preserve_thinking"])
+        self.assertFalse(model_settings({"arch": "qwen4exp", "preserve_thinking": False}, {})["preserve_thinking"])
+        self.assertFalse(model_settings({"arch": "qwen35moe", "model_name": "qwen3.8-flash-next"}, {})["preserve_thinking"])
 
 
 class RememberedThinking(unittest.TestCase):

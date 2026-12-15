@@ -16,12 +16,7 @@ def apply(root):
         assert s.count(marker) == 1
         s = s.replace(marker, "from serve import slate_memory\n" + marker)
         pos = s.index("    return env\n", s.index("def child_env("))
-        s = s[:pos] + '''    env.pop("POLYSTRATA_DRIVER_RESERVE", None)
-    if slate_memory.main_uses_slate(cfg, env):
-        env["POLYSTRATA_DRIVER_RESERVE"] = "1"
-        env["STRATA_RAM_KEEP_GIB"] = "0"
-        env["STRATA_RESIDENT_HEADROOM_GIB"] = "0"
-''' + s[pos:]
+        s = s[:pos] + "    slate_memory.apply_env(cfg, env)\n" + s[pos:]
         pos = s.index("        self.spawn = (exe, list(args)")
         s = s[:pos] + '''        if env and env.get("POLYSTRATA_DRIVER_RESERVE") == "1":
             args = slate_memory.launch_args(exe, args)
@@ -112,5 +107,13 @@ def apply(root):
     s = server.read_text()
     if "resources.gpu_environment(cfg, env)" not in s:
         pos = s.index("    return env\n", s.index("def child_env("))
-        s = s[:pos] + '    package = env.get("POLYSTRATA_PACKAGE_ROOT")\n    if package and env.get("POLYSTRATA_GPU_RUNTIME_DIR") and cfg.get("backend") == "hip":\n        sys.path.insert(0, str(Path(package) / "integrations"))\n        import gamma_model_resources as resources\n        resources.gpu_environment(cfg, env)\n' + s[pos:]
+        s = s[:pos] + '    package = env.get("POLYSTRATA_PACKAGE_ROOT")\n    if package and env.get("POLYSTRATA_GPU_RUNTIME_DIR") and cfg.get("backend") == "hip":\n        integrations = str(Path(package) / "integrations")\n        if integrations not in sys.path:\n            sys.path.insert(0, integrations)\n        import gamma_model_resources as resources\n        resources.gpu_environment(cfg, env)\n' + s[pos:]
+        server.write_text(s)
+    old_preserve = '"preserve_thinking": cfg.get("preserve_thinking") is True,'
+    if old_preserve in s:
+        s = s.replace(
+            old_preserve,
+            '"preserve_thinking": (cfg.get("preserve_thinking") is not False) if (str(cfg.get("arch") or "").lower().startswith("qwen4") or "qwen4" in str(cfg.get("model_name") or "").lower()) else (cfg.get("preserve_thinking") is True),',
+            1,
+        )
         server.write_text(s)

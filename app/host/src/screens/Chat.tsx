@@ -1072,8 +1072,8 @@ function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, on
             <ComposerControls draft={draft} onDraft={setDraft} session={session} onPreview={onPreview} streaming={streaming} onSlash={() => { setSlashDismissed(false); setSlashOpen(true); requestAnimationFrame(() => textareaRef.current?.focus()); }} onError={setFileError} onAttach={(name, text) => { setAttachedFiles(prev => [...prev, { id: crypto.randomUUID(), name, kind: 'text', content: text }]); requestAnimationFrame(() => textareaRef.current?.focus()); }} onAttachFile={(file) => { setAttachedFiles(prev => [...prev, { id: crypto.randomUUID(), ...file }]); requestAnimationFrame(() => textareaRef.current?.focus()); }}/>
             {streaming ? <>
               {whileBusy !== 'wait' && !staged && !!draft.trim() && <button type="button" className="composer-send" aria-label={tr("Send")} title={tr("Send")} onClick={handleSend}><Icon name="arrow-up" size={17}/></button>}
-              {canForce && !awaitingQuestion && <button type="button" className="composer-force" onClick={() => sendDraft(true)} title={tr("Send a correction during this response")}>
-                <Icon name="arrow-up" size={15}/>{tr("Force send")}
+              {canForce && !awaitingQuestion && <button type="button" className="composer-force" aria-label={tr("Send a correction during this response")} onClick={() => sendDraft(true)} title={tr("Send a correction during this response")}>
+                <Icon name="send" size={17}/>
               </button>}
               <button type="button" className="composer-stop" aria-label={tr("Stop")} title={tr("Stop")} onClick={stopStreaming}><Icon name="stop" size={14}/></button>
             </> : ((!!draft.trim() && draft.trim() !== '/') || photos.length > 0 || attachedFiles.length > 0) ? <button type="button" className="composer-send" aria-label={tr("Send")} title={tr("Send")} disabled={(!canChat && timeSkipPrompt(draft) === null)} onClick={handleSend}><Icon name="arrow-up" size={17}/></button> : null}

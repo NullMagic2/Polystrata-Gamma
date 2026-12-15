@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { standardPreset } from '../server/agent/preset.mjs';
 import { buildProfile } from '../server/agent/profile.mjs';
 import { apply as applyCompaction } from '../server/agent/plugins/strata-context.mjs';
+import { shapeBody } from '../server/agent/llm-shape.mjs';
+import { proxyCompletion } from '../server/inference.mjs';
+import http from 'node:http';
 
 const parseProfile = (opts) =>
   JSON.parse(buildProfile(opts).patch.split('\n').slice(1).join('\n'));
@@ -108,5 +111,46 @@ describe('KV prefix stability & Chat-only fast path (Step 5)', () => {
       if (orig === undefined) delete process.env.STRATA_COMPACTION_REASONING;
       else process.env.STRATA_COMPACTION_REASONING = orig;
     }
+  });
+
+  it('pins shared system+tools prefix on Turn 1 for Qwen4 while keeping Ling-3.2-Air excluded', () => {
+    const base = {
+      tools: [{ type: 'function', function: { name: 'read' } }],
+      messages: [
+        { role: 'system', content: 'You are helpful.' },
+        { role: 'user', content: 'Hello' },
+      ],
+    };
+    assert.deepEqual(shapeBody({ ...base, model: 'qwen4-35b-a3b-q4_k_m' }, { nativeAgent: true }).strata_prefix, { messages: 1 });
+    assert.deepEqual(shapeBody({ ...base, model: 'thinkingcap-qwen4-35b-a3b-q4_k_m' }, { nativeAgent: true }).strata_prefix, { messages: 1 });
+    assert.equal(shapeBody({ ...base, model: 'ling-3.2-air-q4' }, { nativeAgent: true }).strata_prefix, undefined);
+  });
+
+  it('plain chat proxyCompletion preserves assistant reasoning_content across turns', async (t) => {
+    let seenBody = null;
+    const server = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', c => { raw += c; });
+      req.on('end', () => {
+        seenBody = JSON.parse(raw);
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      });
+    });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    t.after(() => server.close());
+    await proxyCompletion({
+      baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+      modelId: 'qwen4-35b-a3b',
+      message: 'Second question',
+      history: [
+        { role: 'user', content: 'First question' },
+        { role: 'assistant', content: 'First answer', reasoning: 'step by step thought' },
+        { role: 'assistant', content: 'Second answer', reasoning_content: '   ' },
+      ],
+      onFrame: () => {},
+    });
+    assert.equal(seenBody.messages[1].reasoning_content, 'step by step thought');
+    assert.equal('reasoning_content' in seenBody.messages[2], false, 'blank reasoning is omitted');
   });
 });

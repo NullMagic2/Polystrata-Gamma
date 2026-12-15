@@ -1,4 +1,4 @@
-import { EXTRA_QWEN4_GGUF } from './qwen4-extra';
+import { EXTRA_QWEN4_GGUF } from '../../server/qwen4-work-policy.mjs';
 /**
  * Qwen Qwen4-35B-A3B in the screens: the words and numbers of its fit rule and its thinking levels, in ONE place (the server's side is server/qwen4.mjs; the rule itself is
  * terminal/strata_control/qwen4_fit.py, and tests/qwen4-family.test.mjs reads that file and pins the numbers below to it).

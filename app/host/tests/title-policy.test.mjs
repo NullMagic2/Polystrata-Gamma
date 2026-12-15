@@ -33,6 +33,14 @@ test('other engines and API models are not touched', () => {
   assert.equal(skipAutoTitle(undefined, {}), false);
 });
 
+test('single-slot engines with conversation parking disabled skip auto-title to avoid evicting the active chat', () => {
+  assert.equal(skipAutoTitle({ arch: 'qwen4exp', parallel: 1, convCache: 0 }, {}), true);
+  assert.equal(skipAutoTitle({ arch: 'qwen4exp', convCache: 0 }, {}), true);
+  assert.equal(skipAutoTitle({ arch: 'qwen4exp', parallel: 1, convCache: 2048 }, {}), false);
+  assert.equal(skipAutoTitle({ arch: 'qwen4exp', parallel: 2, convCache: 0 }, {}), false);
+  assert.equal(skipAutoTitle({ arch: 'qwen4exp', parallel: 1, convCache: 0 }, { STRATA_TITLE_ONE_SLOT: 'on' }), false);
+});
+
 test('STRATA_TITLE_ONE_SLOT=on asks for the title anyway', () => {
   assert.equal(skipAutoTitle(inkling(1), { STRATA_TITLE_ONE_SLOT: 'on' }), false);
   assert.equal(skipAutoTitle(inkling(1), { STRATA_TITLE_ONE_SLOT: 'ON' }), false);

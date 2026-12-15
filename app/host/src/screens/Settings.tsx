@@ -1,7 +1,3 @@
-import { driverForModel } from '../lib/driver-reserve';
-import type { Roles } from '../lib/gpu-roles';
-import { keptValue } from '../lib/kept-state';
-import { useNative } from '../lib/native';
 import { productText, tr } from '../lib/i18n';
 /** Settings panels share the existing preference controls. */
 import { useRef, useState, type ReactNode } from 'react';
@@ -31,7 +27,6 @@ const PANELS = [{ name: 'Appearance', icon: 'sun', sections: ['General', 'Readin
 const panelId = (name: typeof PANELS[number]['name']) => name.replaceAll(' ', '-');
 export function SettingsScreen() {
     const prefs = useStore(s => s);
-    const driverReserve = driverForModel(useNative(), keptValue<string>('models.size'), keptValue<Roles>('models.roles'));
     const [shell, saveShell] = useShellState();
     const active = prefs.settingsSection === 'Engine' ? 'About' : prefs.settingsSection;
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -61,7 +56,7 @@ export function SettingsScreen() {
         { section: 'Chat context', label: 'Summarize older messages', hint: 'How full a chat has to get before the assistant condenses its beginning to make room. Later keeps more of the conversation and leaves less room for one answer; the assistant picks the new number up on its next message.', aliases: 'compact compaction context window threshold summarize tokens history memory', control: <CompactionSetting /> },
         { section: 'Chat context', label: 'Spread prompt cache checkpoints', hint: 'Passes --prompt-cache-spread to local models so saved checkpoints thin out back through long conversations instead of clustering at the end. Uses the same RAM and cuts compaction re-read time on hybrid models. Applies the next time a model loads.', aliases: 'prompt cache spread compaction hybrid gyro prefill checkpoints memory', advanced: true, control: <PromptCacheSpreadSetting /> },
         { section: 'Chat context', label: 'Context Optimizer (experimental)', hint: 'Let a small local model select excerpts from older assistant messages and tool results when the coding assistant makes room. Off by default. Standard summarization takes over if the selection fails.', aliases: 'compaction context window history memory local model', advanced: true, control: <ContextOptimizerSetting /> },
-        ...(!driverReserve ? [{ section: 'System RAM', label: 'RAM to keep free (GiB) (experimental)', hint: 'Keep system RAM available when loading local models. Applies to all profiles the next time they load.', aliases: 'ram headroom free memory model weights cache keep reserve', control: <RamReserveSetting /> }] : []),
+        { section: 'System RAM', label: 'RAM to keep free (GiB) (experimental)', hint: 'Keep system RAM available when loading local models. Applies to all profiles the next time they load.', aliases: 'ram headroom free memory model weights cache keep reserve', control: <RamReserveSetting /> },
         { section: 'General', label: 'Helper time limit', hint: 'Stops a helper that keeps working longer than this. Off lets helpers run as long as they need.', aliases: 'helper subagent agent time limit timeout stop long running minutes hours', advanced: true, control: <HelperLimitSetting /> },
         { section: 'General', label: 'New chats', hint: 'What every new conversation starts with: how much it may do on its own, how deeply it thinks, and how long one answer may be. A conversation you are already in keeps its own choice.', aliases: 'default mode permission bypass plan manual thinking reasoning effort budget tokens limit', control: <ChatDefaultsSetting /> },
         { section: 'Reading & focus', label: 'Font', hint: 'Choose an installed font for the interface and conversations.', control: <FontChoice /> },
@@ -109,7 +104,7 @@ export function SettingsScreen() {
         {tr(!matchedFields.length && !matchedPanels.length ? <p className="small muted settings-search-empty">{tr("No settings match your search.")}</p> : null)}
       </div> : PANELS.map(panel => <div key={panel.name} role="tabpanel" tabIndex={0} id={`settings-panel-${panelId(panel.name)}`} aria-labelledby={`settings-tab-${panelId(panel.name)}`} hidden={active !== panel.name}>
         {tr(panel.name === 'Models' ? <SettingsModels /> : panel.name === 'Tools' ? (active === panel.name ? <SettingsTools /> : null) : active === panel.name ? <div className="stack stack--lg settings-body">
-          {tr(panel.sections.filter(section => !driverReserve || section !== 'System RAM').map(section => <section className="settings-section" key={section}>
+          {tr(panel.sections.map(section => <section className="settings-section" key={section}>
             <h2 className="h3" style={{ marginBottom: 14 }}>{tr(section)}</h2>
             {tr(section === 'Privacy' ? <PrivacyNotes /> : <div className="st-card st-card--flush">
               {tr(section === 'About' ? <div className="settings-about-brand"><Brand variant="lockup" height={28}/><AboutVersions/></div> : null)}

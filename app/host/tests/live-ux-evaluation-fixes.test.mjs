@@ -37,7 +37,7 @@ const { compactDirLabel, polishEnglishActivity, activeStatusWords, lastReasoning
   await import(pathToFileURL(join(tmp, 'mod.mjs')).href);
 rmSync(tmp, { recursive: true, force: true });
 
-test('pruneSupersededToolImages keeps only the latest tool screenshot while preserving user-attached chat photos', () => {
+test('new screenshots leave the warm image prefix intact, including real user photos', () => {
   const userPhoto = { type: 'image_url', image_url: { url: 'data:image/png;base64,USER_PHOTO' } };
   const shot1 = { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,SHOT_1' } };
   const shot2 = { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,SHOT_2' } };
@@ -61,14 +61,22 @@ test('pruneSupersededToolImages keeps only the latest tool screenshot while pres
   ];
 
   const shaped = shapeBody({ model: 'inkling-2-mini', tools: [{ type: 'function' }], messages: multi }, { nativeAgent: true });
-  // Genuine user photo on turn start is preserved
-  assert.deepEqual(shaped.messages[1].content[1], userPhoto);
-  // Earlier tool screenshots (shot1, shot2) are replaced with concise placeholders
-  assert.equal(shaped.messages[3].content[1].type, 'text');
-  assert.match(shaped.messages[3].content[1].text, /Earlier screenshot omitted/);
-  assert.equal(shaped.messages[6].content[1].type, 'text');
-  // Latest tool screenshot (shot3) is kept intact
-  assert.deepEqual(shaped.messages[8].content[1], shot3);
+  assert.deepEqual(shaped.messages, multi);
+  assert.deepEqual(shaped.messages.slice(0, single.length), single);
+  const realPhoto = { role: 'user', content: [{ type: 'text', text: 'Check this' }, userPhoto] };
+  const more = Array.from({ length: 6 }, (_, i) => ({ role: 'tool', content: [
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,IMG_' + i } },
+  ] }));
+  const pastCap = [...multi, realPhoto, ...more];
+  const trimmed = pruneSupersededToolImages(pastCap);
+  assert.match(trimmed[3].content[1].text, /Earlier screenshot omitted/);
+  assert.equal(trimmed[6].content[1].type, 'text');
+  assert.equal(trimmed[8].content[1].type, 'text');
+  assert.equal(trimmed[1].content[1], userPhoto);
+  assert.equal(trimmed[9], realPhoto);
+  assert.equal(trimmed.at(-1), more.at(-1));
+  assert.deepEqual(pruneSupersededToolImages([...pastCap, more[0]]).slice(0, -1), trimmed);
+  assert.equal(single[3].content[1], shot1, 'saved transcript is unchanged');
 });
 
 test('TurnProjector separates multi-attempt reasoning chunks with paragraph breaks across tool boundaries', () => {

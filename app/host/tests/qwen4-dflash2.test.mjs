@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {withQwen4Dflash2,qwen4Dflash2Ready} from '../server/qwen4-dflash2.mjs';
+import {withQwen4Dflash2,qwen4Dflash2Ready} from '../server/qwen4.mjs';
 const hw={gpus:[{index:0,name:'RX 7900 XTX (gfx1100)',usable:true}]};
 const cfg={arch:'qwen4exp_q4_lite',backend:'hip',model_name:'qwen4-35b-a3b-ud-iq4_xs',drafting:'dflash2',args:['--native','trunk40-UD-IQ4_XS.gguf','--spec','2','--vram-reserve-mib','6144'],user_args:['--vram-reserve-mib','6144'],qwen4_mtp:'/mtp',env:{STRATA_RAM_KEEP_GIB:'32',LD_PRELOAD:'/guard'}};
 test('Qwen4 DFlash2 is opt-in, selects bundled files and preserves memory limits',()=>{
  const root=mkdtempSync(join(tmpdir(),'q4df-'));
- try{for(const f of ['strata','qwen4-dflash2.pack'])writeFileSync(join(root,f),'fixture');
+ try{for(const f of ['strata','BUILD.json','qwen4-dflash2.pack'])writeFileSync(join(root,f),'fixture');
   const orig=structuredClone(cfg),got=withQwen4Dflash2(cfg,hw,root);
   assert.deepEqual(cfg,orig);assert.equal(got.exe,join(root,'strata'));assert.equal(got.mtp,false);assert.equal(got.qwen4_mtp,undefined);
   assert.equal(got.env.STRATA_RAM_KEEP_GIB,'32');assert.equal(got.env.LD_PRELOAD,'/guard');
@@ -25,7 +25,7 @@ test('missing package or unsupported GPU does not advertise DFlash2',()=>{assert
 test('validated Loop package preserves DFlash2 window, custom budgets and explicit Off',()=>{
  const root=mkdtempSync(join(tmpdir(),'q4loop-'));
  try {
-  for(const f of ['strata','qwen4-dflash2.pack','Qwen4-35B-A3B-Loop.safetensors','loop-supported.json'])writeFileSync(join(root,f),'fixture');
+  for(const f of ['strata','BUILD.json','qwen4-dflash2.pack','Qwen4-35B-A3B-Loop.safetensors','loop-supported.json'])writeFileSync(join(root,f),'fixture');
   const loop={...cfg,qwen4_loop:join(root,'Qwen4-35B-A3B-Loop.safetensors')};
   const got=withQwen4Dflash2(loop,hw,root);
   assert.equal(got.polystrata_loop_engine,true);assert.equal(got.qwen4_loop,loop.qwen4_loop);

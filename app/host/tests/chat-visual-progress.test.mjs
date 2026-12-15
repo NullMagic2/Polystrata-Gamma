@@ -100,3 +100,41 @@ test('live-status replaces passive Waiting for the model with active stage/engin
   assert.equal(L.formatTurnElapsed(0, 4167_000), '1h 09m');
   assert.equal(L.formatTurnElapsed(0, 64_000), '1m 04s');
 });
+
+test('live reading reports native prompt progress and distinguishes a later queued chat', async () => {
+  const L = await loadTs('lib/live-status.ts');
+  const live = { state: 'reading', prompt_read: 77371, prompt_total: 91730, elapsed_s: 449, queued: 1 };
+  assert.deepEqual(L.promptProgress(live, 452), { done: 77371, total: 91730, pct: 84, queued: false });
+  assert.deepEqual(L.promptProgress(live, 40), { queued: true });
+  assert.equal(L.promptProgress({ ...live, state: 'generating' }, 452), null);
+  assert.deepEqual(L.promptProgress({ ...live, state: 'generating' }, 20), { queued: true });
+  assert.equal(L.promptProgress({ state: 'reading', prompt_total: 0 }, 50), null);
+  assert.equal(L.promptProgress({ state: 'reading', prompt_read: 99, prompt_tokens: 100 }, 30).pct, 99);
+  assert.equal(L.activeStatusWords({ phase: 'waiting', code: 'model-working' }, 0, { enginePhase: 'reading' }), 'Reading your message…');
+});
+
+test('reading reports only uncached work and does not assume a new send is reading', async () => {
+  const L = await loadTs('lib/live-status.ts');
+  const live = { state: 'reading', prompt_total: 204644, prompt_read: 204435, reused: 204226 };
+  assert.deepEqual(L.promptProgress(live, 3), { done: 209, total: 418, pct: 50, queued: false });
+  assert.equal(L.promptProgress({ ...live, reused: live.prompt_total }, 3), null);
+  const waiting = { phase: 'waiting', code: 'reading-prompt' };
+  assert.equal(L.activeStatusWords(waiting, 0, { enginePhase: 'idle' }), 'Waiting for the model…');
+  assert.equal(L.activeStatusWords(waiting, 0, { enginePhase: 'reading' }), 'Reading your message…');
+});
+
+test('local history only rolls over in blocks and retains at least 40 messages', async () => {
+  const { localHistoryWindow } = await loadTs('lib/local-history.ts');
+  const rows = Array.from({ length: 96 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: String(i) }));
+  let previous = [];
+  let resets = 0;
+  for (let i = 2; i <= rows.length; i += 2) {
+    const current = localHistoryWindow(rows.slice(0, i));
+    assert.deepEqual(current.slice(-40), rows.slice(Math.max(0, i - 40), i));
+    assert.ok(current.length <= 48);
+    if (previous.length && current[0] !== previous[0]) resets++;
+    else assert.deepEqual(current.slice(0, previous.length), previous);
+    previous = current;
+  }
+  assert.equal(resets, 6);
+});

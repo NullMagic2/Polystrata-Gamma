@@ -5856,10 +5856,10 @@ def qwen4_raised_vram_reserve(args, vram_gib, mine=None, *, add_if_missing: bool
 
 
 def is_qwen4_cfg(cfg: dict | None) -> bool:
-    """True when `cfg` is a Qwen4-35B-A3B run config (arch qwen4exp or qwen4 model_name)."""
+    """True when `cfg` is a Qwen4-35B-A3B run config (arch qwen4exp* or qwen4 model_name)."""
     if not isinstance(cfg, dict):
         return False
-    return str(cfg.get("arch") or "").lower() == "qwen4exp" or "qwen4" in str(cfg.get("model_name") or "").lower()
+    return str(cfg.get("arch") or "").lower().startswith("qwen4") or "qwen4" in str(cfg.get("model_name") or "").lower()
 
 
 def _qwen4_is_windows() -> bool:
@@ -6302,11 +6302,7 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
         auto = hip_auto_devices(cfg, env)
         if auto:
             env["HIP_VISIBLE_DEVICES"] = ",".join(str(i) for i in auto)
-    env.pop("POLYSTRATA_DRIVER_RESERVE", None)
-    if slate_memory.main_uses_slate(cfg, env):
-        env["POLYSTRATA_DRIVER_RESERVE"] = "1"
-        env["STRATA_RAM_KEEP_GIB"] = "0"
-        env["STRATA_RESIDENT_HEADROOM_GIB"] = "0"
+    slate_memory.apply_env(cfg, env)
     return env
 
 
@@ -13286,7 +13282,7 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         "reasoning_close_retry": cfg.get("reasoning_close_retry") is True,   # #1053: opt-in, off by default
         "drop_oldest": cfg.get("drop_oldest") is True,                       # #17: opt-in, off by default
         "truncate_middle": cfg.get("truncate_middle") is True,               # opt-in, off by default
-        "preserve_thinking": cfg.get("preserve_thinking") is True,           # #25: opt-in, off by default
+        "preserve_thinking": (cfg.get("preserve_thinking") is not False) if is_qwen4_cfg(cfg) else (cfg.get("preserve_thinking") is True),  # #25: on by default for Qwen4, opt-in elsewhere
         "config_effort": effort,
         "codex_thread_titles": cfg.get("codex_thread_titles") is True,       # #923: opt-in, off by default
         "codex_compaction_cache": cfg.get("codex_compaction_cache") is True,  # #924: opt-in, off by default

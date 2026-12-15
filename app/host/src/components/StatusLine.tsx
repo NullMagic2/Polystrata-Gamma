@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { tr } from '../lib/i18n';
-import { activeStatusWords, formatTurnElapsed, isPlayful, useLiveStatus } from '../lib/live-status';
+import { activeStatusWords, formatTurnElapsed, isPlayful, promptProgress, useLiveStatus } from '../lib/live-status';
 import { useNative } from '../lib/native';
 
 /**
@@ -27,17 +27,17 @@ export function StatusLine({
   hasReasoning?: boolean;
 }) {
   const frame = useLiveStatus(sessionId);
-  const engineSnap = useNative(n => {
-    const inst = n?.instances?.find(i => i.id === n.defaultId && i.status === 'ready')
-      ?? n?.instances?.find(i => i.status === 'ready');
-    if (!inst) return '';
-    const live = inst.metrics?.live as { state?: string; tps?: number; predicted_per_second?: number; prompt_per_second?: number } | undefined;
-    const phase = live?.state ?? inst.phase ?? 'idle';
-    const speed = Number(live?.tps ?? live?.predicted_per_second ?? live?.prompt_per_second ?? 0) || 0;
-    return `${phase}|${speed > 0 ? speed.toFixed(1) : ''}`;
+  const instanceId = frame?.args?.instanceId;
+  const engine = useNative(n => {
+    if (instanceId === null) return undefined;
+    const selected = n?.instances.find(i => i.id === (instanceId ?? n.defaultId) && i.status === 'ready');
+    return selected ?? (instanceId === undefined ? n?.instances.find(i => i.status === 'ready') : undefined);
   });
-  const [enginePhase, engineSpeedRaw] = engineSnap ? engineSnap.split('|') : ['', ''];
-  const engineSpeed = engineSpeedRaw ? Number(engineSpeedRaw) : null;
+  const live = engine?.metrics?.live;
+  const enginePhase = live?.state ?? engine?.phase;
+  const engineSpeed = Number(enginePhase === 'reading'
+    ? live?.prefill_tok_s_mean ?? live?.prompt_per_second
+    : live?.tok_s ?? live?.tps ?? live?.predicted_per_second);
 
   const [now, setNow] = useState(() => Date.now());
   const [rotation, setRotation] = useState(0);
@@ -46,7 +46,7 @@ export function StatusLine({
 
   useEffect(() => {
     lastActivityRef.current = Date.now();
-  }, [frame?.seq, frame?.receivedAt, count, tps, engineSnap]);
+  }, [frame?.seq, frame?.receivedAt, count, tps, enginePhase, live?.prompt_read, live?.generated]);
 
   useEffect(() => {
     if (!frame) return;
@@ -65,14 +65,15 @@ export function StatusLine({
 
   const silentSec = Math.floor(Math.max(0, now - lastActivityRef.current) / 1000);
   const stalled = frame.phase === 'waiting' && (!enginePhase || enginePhase === 'idle') && silentSec >= 45;
-  const shownTps: number | null = !stalled
-    ? (typeof tps === 'number' && tps > 0 ? tps : engineSpeed && engineSpeed > 0 ? engineSpeed : null)
-    : null;
+  const reading = frame.phase === 'waiting' && enginePhase === 'reading';
+  const progress = frame.phase === 'waiting' ? promptProgress(live, (now - startedAt) / 1000) : null;
+  const speed = !reading && tps && tps > 0 ? tps : engineSpeed;
+  const shownTps = !stalled && !progress?.queued && Number.isFinite(speed) && speed > 0 ? speed : null;
   const effectivePhase = (frame.phase === 'answering' && hasContent === false && hasReasoning) ? 'thinking' : frame.phase;
   const label = activeStatusWords(frame, rotation, {
     stageTitle,
     completedStages,
-    enginePhase: enginePhase || null,
+    enginePhase: progress?.queued ? null : enginePhase || null,
     tps: shownTps,
     stalledSec: stalled ? silentSec : 0,
     hasContent,
@@ -83,11 +84,15 @@ export function StatusLine({
     <div className="live-status" data-phase={effectivePhase} data-stalled={stalled ? 'true' : undefined} aria-live="off">
       <span className="live-status__pulse" aria-hidden="true"><i/><i/></span>
       <span className="live-status__verb" key={playful ? rotation : frame.code + String(frame.args?.target ?? '') + (stalled ? ':stalled' : '')} title={label}>{label}</span>
-      {shownTps && (frame.phase === 'thinking' || frame.phase === 'preparing' || frame.phase === 'answering' || enginePhase === 'prompt' || enginePhase === 'generating')
+      {progress && !progress.queued && <>
+        <progress className="live-status__read" value={progress.done} max={progress.total} aria-label={label}/>
+        <span className="live-status__tokens">{progress.pct}% · {progress.done.toLocaleString()} / {tr('{0} tokens', [progress.total.toLocaleString()])}</span>
+      </>}
+      {shownTps && (reading || frame.phase === 'thinking' || frame.phase === 'preparing' || frame.phase === 'answering' || enginePhase === 'prompt' || enginePhase === 'generating')
         ? <span className="live-status__speed">{shownTps.toFixed(1)} tok/s</span>
         : null}
       <span className="live-status__time">{formatTurnElapsed(startedAt, now)}</span>
-      <span className="live-status__tokens">{count ? tr('{0} tokens', [count.toLocaleString()]) : ''}</span>
+      <span className="live-status__tokens">{!reading && count ? tr('{0} tokens', [count.toLocaleString()]) : ''}</span>
     </div>
   );
 }

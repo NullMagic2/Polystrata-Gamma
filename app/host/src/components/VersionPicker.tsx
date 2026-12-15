@@ -1,5 +1,5 @@
 import { usePickerSearch } from './PickerSearch';
-import { EXTRA_QWEN4_TITLES } from '../lib/qwen4-extra';
+import { EXTRA_QWEN4_TITLES } from '../../server/qwen4-work-policy.mjs';
 import { useEffect, useRef, useState } from 'react';
 import { tr } from '../lib/i18n';
 import { Icon } from './ui';

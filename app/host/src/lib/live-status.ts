@@ -114,6 +114,25 @@ export function formatTurnElapsed(startedAt: number, now: number): string {
   return `${h}h ${String(m).padStart(2, '0')}m`;
 }
 
+/** Engine metrics describe the running request. A later chat queued behind it
+ * must not display the other chat's token count. Allow for poll/clock skew. */
+export function promptProgress(live: Record<string, unknown> | undefined, turnSeconds: number) {
+  if (!live || (live.state !== 'reading' && live.state !== 'generating')) return null;
+  if (Number(live.queued) > 0 && Number(live.elapsed_s) > turnSeconds + 3) return { queued: true } as const;
+  if (live.state !== 'reading' || live.prompt_read == null) return null;
+  // RESUME gives the cached prefix. Engine progress is an absolute cursor,
+  // so the prefix belongs in neither the work done nor the work remaining.
+  const total = Number(live.prompt_total ?? live.prompt_tokens);
+  const done = Number(live.prompt_read);
+  const reused = Number(live.reused ?? 0);
+  if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(done) || done < 0) return null;
+  const cached = Number.isSafeInteger(reused) && reused > 0 && reused <= total ? reused : 0;
+  const pending = total - cached;
+  if (!pending) return null;
+  const read = Math.max(0, Math.min(done, total) - cached);
+  return { queued: false, done: read, total: pending, pct: Math.floor(read * 100 / pending) } as const;
+}
+
 export interface LiveStatusContext {
   stageTitle?: string | null;
   completedStages?: number;
@@ -134,6 +153,10 @@ export function activeStatusWords(frame: StatusFrame, rotation = 0, ctx: LiveSta
   }
   if ((frame.phase === 'answering' || frame.code === 'answering') && ctx.hasContent === false && ctx.hasReasoning) {
     return tr('Thinking…');
+  }
+  if (frame.phase === 'waiting' && ctx.enginePhase === 'reading') return tr('Reading your message…');
+  if (frame.phase === 'waiting' && frame.code === 'reading-prompt' && ctx.enginePhase !== 'prompt' && ctx.enginePhase !== 'prefill') {
+    return tr('Waiting for the model…');
   }
   if (frame.phase === 'waiting' && frame.code === 'model-working') {
     if (ctx.enginePhase === 'prompt' || ctx.enginePhase === 'prefill') return tr('Reading context…');

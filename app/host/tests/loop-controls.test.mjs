@@ -4,8 +4,7 @@ import {mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {withFlashNextLoop,flashNextLoopReady} from '../server/flash-next-loop.mjs';
-import {qwen4WithLoop,qwen4LoopChoice,qwen4GgufResources} from '../server/qwen4.mjs';
-import {withQwen4Dflash2} from '../server/qwen4-dflash2.mjs';
+import {qwen4WithLoop,qwen4LoopChoice,qwen4GgufResources,withQwen4Dflash2} from '../server/qwen4.mjs';
 const hw={ram_gb:121,gpus:[{index:0,arch:'gfx1100',usable:true}]};
 function fixture(fn){
  const root=mkdtempSync(join(tmpdir(),'poly-loop-')),old=process.env.POLYSTRATA_QWEN4_DFLASH2_DIR;

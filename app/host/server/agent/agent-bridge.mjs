@@ -631,7 +631,9 @@ export function createAgentBridge({ dataDir, componentsDir = null, bundledDir = 
       raw(frame);
     };
     // What the assistant is doing right now, one small frame (status.mjs). Cleared before the final frame of the turn.
-    const reporter = new StatusReporter({ emit });
+    let instanceId;
+    const reporter = new StatusReporter({ emit: frame => emit(frame.phase === 'waiting'
+      ? { ...frame, args: { ...frame.args, instanceId } } : frame) });
 
     emit({ type: 'queued', requestId });
     reporter.set({ phase: 'starting', code: 'starting', text: 'Starting…' });
@@ -639,6 +641,7 @@ export function createAgentBridge({ dataDir, componentsDir = null, bundledDir = 
     const readySignal = signal ? AbortSignal.any([setupSignal, signal]) : setupSignal;
     const { rt: runtime, route } = await beforeAbort(() => ensureRuntime(choice, readySignal), readySignal);
     setupSignal.throwIfAborted();
+    instanceId = route.kind === 'local' ? route.instanceId : null;
     c.holding = true;   // this chat now works on `runtime`: a restart of the Harness waits for it (busyChats); cleared when its turn exists or the start ends (runTurn)
     const made = await beforeAbort(() => sessionFor(c, workspacePath, runtime, {
       vision: route.vision,

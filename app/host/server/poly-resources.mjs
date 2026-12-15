@@ -2,7 +2,7 @@
 // reboot into the other driver must not turn an automatic choice into an override.
 import {capture, flagValue, setFlag} from './native-user-args.mjs';
 import {reserveChoice} from './native-resources.mjs';
-import {hipMemoryGuard} from './hip-memory-guard.mjs';
+import {hipMemoryGuard, hipStagedEnv, selectMainGpu} from './hip-memory-guard.mjs';
 import {isPolyConfig} from './polystrata-bridge.mjs';
 import {basename, resolve} from 'node:path';
 import {statSync,readFileSync,realpathSync} from 'node:fs';
@@ -142,11 +142,7 @@ export function withEngram(cfg, choice, hardware) {
 export function polyResources(cfg, request, hardware, sharedRam) {
   const profile = (request.resourceProfile ?? cfg.ui_resource_profile) === 'performance' ? 'performance' : 'work';
   const out = {...cfg,ui_resource_profile:profile};
-  const cards = (hardware?.gpus??[]).filter(c=>c.usable!==false && (cfg.backend!=='hip'||c.vendor==='amd'));
-  const main = Object.entries(cfg.gpu_roles ?? {}).find(([,role]) => role === 'main')?.[0];
-  const chosen = main != null ? Number(main) : Array.isArray(cfg.gpu) && cfg.gpu.length > 1
-    ? cfg.gpu.at(-1) : cfg.hip_ordinal ?? (Array.isArray(cfg.gpu) ? cfg.gpu[0] : cfg.gpu);
-  const card = cards.find(c=>c.index===chosen) ?? cards.find(c=>!c.uma && !c.unified) ?? cards[0];
+  const card = selectMainGpu(cfg,hardware,{fallbackDiscrete:true});
   const placed = {...cfg,gpu:cfg.gpu??card?.index};
   const mine = capture(cfg);
   const {asked,defaults} = reserveChoice({...placed,user_args:mine},hardware,request.values);
@@ -161,14 +157,21 @@ export function polyResources(cfg, request, hardware, sharedRam) {
   const floor = ram != null ? Math.round(Number(ram)*1024) :
     ownFloor ?? (profile==='work' ? Math.max(2560,Math.round((hardware?.ram_gb||0)*1024*.2)) : 2560);
   const target = asked ?? defaults[profile];
-  // Keep Poly's expert cache from filling VRAM before the first prompt.
-  // Match the final child arguments in terminal/serve/slate_memory.py.
-  out.args = setFlag(cfg.args,flag,slate ? 4096 : target);
-  out.args = setFlag(out.args,ramFlag,slate ? 2560 : floor);
+  // On Slate, allocate the full GPU VRAM (the driver handles GPU/desktop
+  // memory protection) while keeping the host system RAM reserve intact.
+  out.args = setFlag(cfg.args,flag,slate ? 0 : target);
+  out.args = setFlag(out.args,ramFlag,floor);
+  // Park conversations automatically above the free-RAM floor, keep enough checkpoints
+  // across long hybrid-GDN chats, and cache the static system+tools prefix across sessions.
+  const hasFlag = (name) => flagValue(mine, name) != null || flagValue(out.args, name) != null;
+  if (!hasFlag('--conversation-cache-mib')) out.args = setFlag(out.args, '--conversation-cache-mib', 'auto');
+  if (!hasFlag('--prompt-cache')) out.args = setFlag(out.args, '--prompt-cache', 16);
+  if (out.shared_prefix_mib === undefined && !hasFlag('--shared-prefix-mib')) out.shared_prefix_mib = 512;
   // The Python server merges user_args again after opening the launch copy.
   if (cfg.user_args) out.user_args = setFlag(setFlag(cfg.user_args,flag,null),ramFlag,null);
-  if (slate) return out;
-  const guarded = hipMemoryGuard({...out,gpu:placed.gpu},hardware);
+  const staged = hipStagedEnv(out,hardware);
+  if (slate) return staged;
+  const guarded = hipMemoryGuard({...staged,gpu:placed.gpu},hardware);
   if (cfg.gpu === undefined) delete guarded.gpu;
   return guarded;
 }
