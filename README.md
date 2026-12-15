@@ -12,18 +12,18 @@ Polystrata-γ is a fork of [PolyStrata](https://github.com/simplexai-labs/PolySt
 
 ## Install on Linux
 
-Choose the release for your **amd64 (x86-64)** desktop. **Gamma revision 45** includes the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
+Choose the release for your **amd64 (x86-64)** desktop. **Gamma revision 46** includes the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
 
 | Distribution | Download |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-45-ubuntu) |
-| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-45-mint) |
-| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-45-debian) |
+| Ubuntu 24.04 LTS or 26.04 LTS | [Ubuntu release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-46-ubuntu) |
+| Linux Mint 22.3 | [Mint release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-46-mint) |
+| Debian 13 | [Debian release](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-46-debian) |
 
 Download the desktop package and `SHA256SUMS` from your release page. Open a terminal in the download folder and run
 
 ```bash
-sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14-45_amd64.deb
+sha256sum -c SHA256SUMS && sudo apt install ./polystrata-gamma_0.2.28+poly.14-46_amd64.deb
 ```
 
 The bundled PolyStrata engine supports **gfx1100, gfx1101, gfx1102 and gfx1151**. Gamma’s additional Qwen4 DFlash2, Loop and LoRA engine builds target **gfx1100**, including the Radeon RX 7900 XTX. Install or select your base model in the app.
@@ -54,7 +54,7 @@ In **Settings → Context and memory**, set **Summarize after (tokens)** and **K
 
 You can still view earlier thinking in saved chats. Gamma leaves it out of follow-up prompts. The agent can search saved memories on demand and receives a limited set of relevant notes.
 
-Under **Settings → Appearance → General → Inference power**, choose **Quiet**, **Balanced** or **Maximum performance**. Quiet and Balanced let idle CPU workers sleep sooner on compatible engines. The change applies on the next local model load and leaves system power settings unchanged. Maximum performance keeps the engine defaults.
+Under **Settings → Inference power**, choose **Quiet**, **Balanced** or **Maximum performance**. Quiet and Balanced let idle CPU workers sleep sooner on compatible engines. The change applies on the next local model load and leaves system power settings unchanged. Maximum performance keeps the engine defaults.
 
 ## Memory and storage
 

@@ -20,15 +20,19 @@ for asset in assets[:-1]:
         raise ValueError(f"Local package checksum mismatch: {asset.name}")
 with sums.open("rb") as stream:
     expected[sums.name] = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
-if assets[0].name != "polystrata-gamma_0.2.28+poly.14-45_amd64.deb":
-    raise ValueError("Expected the revision 45 package")
+if assets[0].name != "polystrata-gamma_0.2.28+poly.14-46_amd64.deb":
+    raise ValueError("Expected the revision 46 package")
 os.environ["GH_REPO"] = os.environ["GITHUB_REPOSITORY"]
 for distro, title in (("debian", "Debian 13"), ("mint", "Linux Mint 22.3"), ("ubuntu", "Ubuntu 24.04 and 26.04 LTS")):
-    tag = f"v0.2.28-poly.14-45-{distro}"
-    release_title = f"Polystrata-γ · Revision 45 for {title}"
+    tag = f"v0.2.28-poly.14-46-{distro}"
+    release_title = f"Polystrata-γ · Revision 46 for {title}"
     notes = f"""Run local language models and chat on **{title} (amd64)** with Polystrata-γ. This release includes the Studio desktop interface and the PolyStrata poly.14 engine.
 
-## What’s new in revision 45
+## What’s new in revision 46
+
+- **Inference power** now has its own entry in the Settings sidebar, just below **Context and memory**. The lightning bolt opens the mode selector directly. Your saved mode carries over from revision 45.
+
+## Revision 45
 
 - In **Settings → Context and memory**, choose when to summarize and how much recent conversation to retain in tokens. Saved targets adapt to the available context.
 - Follow-ups omit earlier thinking. Live reasoning and saved chats remain available. Memory search returns a bounded set of relevant notes.
