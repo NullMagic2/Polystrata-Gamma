@@ -22,6 +22,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+def for_text_template(messages):
+    """Use one [IMG] per attachment where the GGUF template expects strings."""
+    result = []
+    for msg in messages:
+        parts = msg.get("content")
+        if isinstance(parts, list):
+            content = "".join("[IMG]" if p.get("type") == "image" else p.get("text", "") for p in parts)
+            msg = {**msg, "content": content}
+        result.append(msg)
+    return result
+
+
 @dataclass(frozen=True)
 class Geometry:
     """What maya-nemochonk's vision tower reads a picture at (from engine INFO)."""

@@ -381,7 +381,7 @@ test('the Models page sends a plain Load, not the installer, when the only gap i
   assert.equal(fetchesPictures({ sourceFamily: 'qwen' }, false), false, 'a source checkout has no Control to fetch them');
   assert.equal(fetchesPictures({ sourceFamily: 'qwen' }, undefined), false);
   assert.equal(fetchesPictures(undefined, true), false);
-  assert.deepEqual(PICTURE_FETCH_FAMILIES.slice().sort(), ['coder', 'gyro', 'hy4-flash', 'inkling-2-mini', 'ling-3.2-air', 'qwen', 'qwen4-35b-a3b', 'qwen4-gsq', 'swift', 'thinkingcap-qwen4', 'unsloth']);
+  assert.deepEqual(PICTURE_FETCH_FAMILIES.slice().sort(), ['coder', 'gyro', 'hy4-flash', 'inkling-2-mini', 'ling-3.2-air', 'nemochonk', 'nemochonk-uncensored', 'qwen', 'qwen4-35b-a3b', 'qwen4-gsq', 'swift', 'thinkingcap-qwen4', 'unsloth']);
   const screen = read('../src/components/NativeModels.tsx');
   assert.match(screen, /const picturesByLoad = fetchesPictures\(selectedSize, native\?\.packaged\)/);
   assert.match(screen, /\(!selectedSize\?\.images \|\| vision === 'no' \|\| picturesByLoad \|\| installed\.images && installed\.images !== 'off'\)/, 'the shortcut to a plain Load no longer needs the pictures to be prepared');

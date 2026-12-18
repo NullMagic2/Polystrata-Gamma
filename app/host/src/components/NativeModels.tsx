@@ -301,7 +301,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
             ? installed.model.slice('nemochonk-studio-'.length) : undefined);
         if (studioId) {
             const result = await nativeAction<NativeJob>('operations', { kind: 'studio-import',
-                args: { id: studioId, model: installed.model, context, resourceProfile, drafting: selectedDraft } });
+                args: { id: studioId, model: installed.model, context, resourceProfile, drafting: selectedDraft, vision: selectedSize.images ? vision : 'no' } });
             setJobId(result.id);
             return;
         }

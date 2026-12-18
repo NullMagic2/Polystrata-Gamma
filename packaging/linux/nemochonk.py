@@ -40,13 +40,13 @@ def catalog(root, install, hw):
                 path, size, sha = spec["projector"]
                 hub["projector"] = dict(rfilename=path, size=size, lfs={"sha256": sha})
                 total += size
-            sizes.append(dict(model=quant, id=tag, about=quant, experimental=True, images=maya,
-                              **({"polyDraft": "mtp"} if maya or quant in ("Q4_K_M", "Q6_K") else {}),
-                              **({"imagesCapable": True} if maya else {}),
+            embedded = maya or (quant in ("Q4_K_M", "Q6_K") and engine(root, "nemochonk-maya").is_file())
+            sizes.append(dict(model=quant, id=tag, about=quant, experimental=True, images=embedded,
+                              **({"polyDraft": "mtp", "imagesCapable": True} if embedded else {}),
                               installed=(install / f"strata-{tag}.json").is_file(), polyEngine=True,
                               download_gb=total / 1e9,
                               memory_gb=sum(f["size"] for f in files) / 2**30 + 1, polyHub=hub))
-        yield dict(family=family, title=spec["title"], about=NOTICE, experimental=True, images=maya, sizes=sizes)
+        yield dict(family=family, title=spec["title"], about=NOTICE, experimental=True, images=any(s["images"] for s in sizes), sizes=sizes)
 
 
 def prepare(root, install, hw, args, runtime):
@@ -85,7 +85,8 @@ def prepare(root, install, hw, args, runtime):
         folder = source.resolve(strict=True)
         # Each Hub transfer owns one folder. Gamma has already hashed all parts.
         if custom:
-            files = sorted(p for p in folder.iterdir() if p.suffix.lower() == ".gguf")
+            files = sorted(p for p in folder.iterdir() if p.suffix.lower() == ".gguf"
+                           and not p.name.lower().startswith(("mmproj-", "mtp-")))
         else:
             files = [folder / Path(name).name for name, _, _ in parts]
     if not files or any((not studio and p.is_symlink()) or not p.is_file() for p in files):
@@ -96,7 +97,7 @@ def prepare(root, install, hw, args, runtime):
     first = files[0]
     k_quant = bool(re.search(r"(?:^|[-_.])Q(?:4_K(?:_[MS])?|6_K)(?:[.-]|$)", first.name, re.I))
     # The Unsloth UD-Q8_K_XL conversion has MXFP4 routed experts.
-    if studio and re.search(r"[-_.]UD-Q8_K_XL[.-]", first.name, re.I):
+    if re.search(r"[-_.]UD-Q8_K_XL[.-]", first.name, re.I):
         k_quant = True
     exe = engine(root, "nemochonk-maya" if k_quant else family)
     env = dict(os.environ, LD_LIBRARY_PATH=os.pathsep.join(filter(None, [str(runtime), os.getenv("LD_LIBRARY_PATH")])))
@@ -126,8 +127,9 @@ def prepare(root, install, hw, args, runtime):
                model_name=tag, state_epoch=1, effort_position="start", arch="nemochonk", backend="hip",
                lib_dirs=[str(runtime)], port=args.get("port", 8080), gpu=gpu, mtp=False, drafting="off",
                own_gguf_dir=str(folder), ui_context_chosen=True, log=str(install / f"strata-{tag}.log"))
-    if studio and k_quant:
+    if k_quant:
         cfg["nemo_k"] = True
+    if studio and k_quant:
         # The optional Studio head is separate from the weight shards.
         for directory in (folder, folder.parent):
             head = directory / "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"

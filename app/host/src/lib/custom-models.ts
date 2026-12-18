@@ -77,7 +77,7 @@ export function customVersion<T extends NativeSize & { sourceFamily?: string }>(
   const profile = (base ?? {}) as Partial<T>;
   return {
     about: '', on_this_pc: null, ...profile,
-    ...(group === 'nemochonk' ? {polyDraft: row.nemoK ? 'mtp' : undefined} : {}),
+    ...(group === 'nemochonk' ? {polyEngine: true, polyDraft: row.nemoK ? 'mtp' : undefined, imagesCapable: !!row.nemoK} : {}),
     id: row.model, model: String(row.base_model ?? profile.model ?? ''),
     download_gb: gb, ram_needed_gb: base ? shift(profile.ram_needed_gb) : gb, experts_gb: base ? shift(profile.experts_gb) : gb,
     ...(finite(profile.fit_gb) ? { fit_gb: shift(profile.fit_gb) } : {}),
@@ -86,7 +86,7 @@ export function customVersion<T extends NativeSize & { sourceFamily?: string }>(
     installed: true, offered: true, needsNewerEngine: false, update_available: false,
     custom: true, displayName: name, customBytes: bytes,
     sourceFamily: String(row.base_family ?? (base as { sourceFamily?: string } | undefined)?.sourceFamily ?? ''), edition: 'Custom',
-    images: !!(base as { images?: boolean } | undefined)?.images || group === 'hy4-flash' || group === 'inkling-2-mini',
+    images: group === 'nemochonk' ? !!row.nemoK : !!(base as { images?: boolean } | undefined)?.images || group === 'hy4-flash' || group === 'inkling-2-mini',
   } as unknown as T & { custom: true; displayName: string; customBytes: number; sourceFamily: string; edition: string; images: boolean };
 }
 
@@ -108,7 +108,9 @@ export function withCustomBuilds<S extends NativeSize & { sourceFamily?: string 
       out.push(target);
     }
     const base = target.sizes.find(s => !(s as { custom?: boolean }).custom && s.model === row.base_model && (!row.base_family || s.sourceFamily === row.base_family)) ?? target.sizes.find(s => !(s as { custom?: boolean }).custom && s.model === row.base_model);
-    target.sizes.push(customVersion(row, base, group) as unknown as S);
+    const version = customVersion(row, base, group);
+    if (version.images) target.images = true;
+    target.sizes.push(version as unknown as S);
   }
   return out;
 }

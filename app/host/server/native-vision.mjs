@@ -32,7 +32,7 @@ export function runtimeVision(config,requested){
 export function markPictures(catalog,visionReader){
  if(!catalog||!Array.isArray(catalog.families))return catalog;
  return {...catalog,families:catalog.families.map(f=>{
-  const builtin=isNativeStrataFamily(f.family)||f.family==='nemochonk-maya';
+  const builtin=isNativeStrataFamily(f.family)||['nemochonk','nemochonk-uncensored','nemochonk-maya'].includes(f.family);
   const ready=(s)=>!!s.images&&(builtin||visionReader===true)&&!(f.family==='qwen4-35b-a3b'&&s.qwen4?.engine_images===false);   // Qwen4: only when the engine says it reads pictures (images=1): the catalog's qwen4.engine_images
   const sizes=(f.sizes??[]).map(s=>({...s,imagesCapable:!!s.images,images:ready(s)}));
   return {...f,imagesCapable:!!f.images,images:sizes.length?sizes.some(s=>s.images):!!f.images&&(builtin||visionReader===true),sizes};

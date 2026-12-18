@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {constants,createReadStream,existsSync,readFileSync} from 'node:fs';
-import {access, lstat, readFile} from 'node:fs/promises';
+import {access, lstat, readFile, realpath} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {basename, dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -62,9 +62,9 @@ async function fetchResources(root,kinds,signal,progress) {
   });
 }
 
-// Poly's HIP installer omits its CUDA reader. Use the installed CPU tower
-// for the Qwen4 builds whose projector and embedding width are known.
+// Maya-L has an embedded encoder. Supported Qwen4 builds use the separate CPU reader.
 export function polyReaderKind(config) {
+  if (nemoK(config)) return 'nemoVision';
   if (config.backend !== 'hip' || config.arch !== 'qwen4exp') return;
   if (/^thinkingcap-qwen4-35b-a3b-/i.test(config.model_name)) return 'thinkingcapVision';
   if (/^qwen4-35b-a3b-gsq-rco-/i.test(config.model_name)) return 'gsqVision';
@@ -86,21 +86,31 @@ async function matchesReader(path, pin, signal) {
 export async function preparePolyReader(config,kind,engineDir,{signal,progress=()=>{}}={}) {
   const root=process.env.POLYSTRATA_QWEN4_DFLASH2_DIR;
   const index=config.args?.indexOf('--model') ?? -1;
-  if (!root || !engineDir || index<0 || !config.args[index+1] || kind!==polyReaderKind(config) || !kind)
+  if (!root || (!engineDir && kind!=='nemoVision') || index<0 || !config.args[index+1] || kind!==polyReaderKind(config) || !kind)
     throw new Error('This engine has no picture reader.');
-  const exe=join(engineDir,'strata-vision');
+  const embedded=kind==='nemoVision';
+  const exe=embedded ? nemoEngine(config) : join(engineDir,'strata-vision');
   await access(exe,constants.X_OK);
   const model=config.args[index+1];
   const manifest=JSON.parse(await readFile(join(packageRoot,'integrations/model-resources.json'),'utf8'));
   const {prefix,files:[pin]}=manifest[kind];
-  let mmproj=join(dirname(model),pin.name);
-  if (!await matchesReader(mmproj,pin,signal)) {
-    mmproj=join(root,prefix,pin.name);
-    if (!await matchesReader(mmproj,pin,signal)) {
-      await fetchResources(root,[kind],signal,progress);
-      if (!await matchesReader(mmproj,pin,signal)) throw new Error('File integrity check failed.');
+  let mmproj=join(root,prefix,pin.name);
+  const local=join(dirname(model),pin.name);
+  // Studio snapshots symlink to a Hub blob, often one level above the shards.
+  // Verify its contents against the model pin before handing the path to Maya.
+  const candidates=embedded ? [local,join(dirname(dirname(model)),pin.name)] : [local];
+  for (const path of candidates) {
+    const target=embedded ? await realpath(path).catch(()=>null) : path;
+    if (target && await matchesReader(target,pin,signal)) {
+      mmproj=target;
+      break;
     }
   }
+  if (!await matchesReader(mmproj,pin,signal)) {
+    await fetchResources(root,[kind],signal,progress);
+    if (!await matchesReader(mmproj,pin,signal)) throw new Error('File integrity check failed.');
+  }
+  if (embedded) return {exe,model,mmproj,gpu:true,embedded:true};
   return {exe,model,mmproj,gpu:false,threads:4,max_tokens:config.vision?.max_tokens ?? 300,elastic:true};
 }
 
@@ -120,7 +130,7 @@ export function nemoK(config) {
   if (config.arch !== 'nemochonk' || config.backend !== 'hip') return false;
   if (config.nemo_k === true) return true;
   const i = config.args?.indexOf('--model') ?? -1;
-  return i >= 0 && /(?:^|[-_.])Q(?:4_K(?:_[MS])?|6_K)(?:[.-]|$)/i.test(basename(config.args[i+1] ?? ''));
+  return i >= 0 && /(?:^|[-_.])(?:UD-Q8_K_XL|Q4_K(?:_[MS])?|Q6_K)(?:[.-]|$)/i.test(basename(config.args[i+1] ?? ''));
 }
 
 function nemoHead(config) {
@@ -134,11 +144,15 @@ export function nemoHeadReady(config) {
   return !!path && existsSync(path);
 }
 
+function nemoEngine(cfg) {
+  const dir = dirname(cfg.exe);
+  return join(basename(dir) === 'maya-l' ? dir : join(dir,'maya-l'), 'maya-nemochonk');
+}
+
 export function configureNemoK(cfg) {
   if (!nemoK(cfg)) return;
   cfg.nemo_k = true;
-  const dir = dirname(cfg.exe);
-  cfg.exe = join(basename(dir) === 'maya-l' ? dir : join(dir,'maya-l'), 'maya-nemochonk');
+  cfg.exe = nemoEngine(cfg);
   delete cfg.nemo_mtp;
   if (cfg.drafting === 'mtp' || (cfg.drafting === 'auto' && nemoHeadReady(cfg))) {
     if (!nemoHeadReady(cfg)) throw new Error('NemoChonk MTP download is incomplete.');

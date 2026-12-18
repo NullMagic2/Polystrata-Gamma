@@ -3,6 +3,13 @@ import { AGENT_PROMPT, OS_LINES, PREVIEW_PROMPT } from './preset.mjs';
 // Select from the Harness's own, already permission-scoped catalog. This tool
 // can only reveal schemas. Calls still go through the normal approval gates.
 const core = new Set(['read', 'glob', 'grep', 'bash', 'pwsh', 'edit', 'write', 'ask_user_question']);
+
+// Inline images are model input. Project files still need workspace tools.
+export function useLightTools(body, attached, defaultWorkspace, message) {
+  return body.mode === 'bypass' && !body.agent && !body.tools && !body.useTools &&
+    !attached.length && defaultWorkspace && !/(?:^|\s)@\S/.test(message);
+}
+
 function group(name) {
   if (core.has(name)) return 'workspace';
   if (name.startsWith('mcp__strata-visual-browser__')) return 'visual_browser';

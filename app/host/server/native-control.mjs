@@ -891,7 +891,7 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
    job.abort??=new AbortController();
    job.summary=PICTURES_WORDS.check;emit();
    try {
-    const {engine}=await control.engine();
+    const engine=readerKind==='nemoVision' ? null : (await control.engine()).engine;
     const vision=await preparePolyReader(config,readerKind,engine?.root || (engine?.exe && dirname(engine.exe)),{
      signal:job.abort.signal,progress:()=>{job.summary=PICTURES_WORDS.download;emit();}
     });
@@ -903,7 +903,7 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
    }catch(error){
     if(job.state!=='running')return keep;
     append(args.model,`Picture files: ${error.message}`);
-    if(strict)throw error;
+    if(strict || (readerKind==='nemoVision' && askedPictures(args.vision)))throw error;
     job.summary=PICTURES_WORDS.loading;emit();
     return {config,args:{...args,vision:'no',visionUnavailable:true},note:PICTURES_WORDS.failed};
    }
@@ -1394,7 +1394,7 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
    return begin('install',async job=>{
     const values=await studioSelection(args.id,control);
     return install(job,{...values,context:args.context??values.context,contextChosen:true,
-     resourceProfile:args.resourceProfile,drafting:args.drafting,loadAfter:true});
+     resourceProfile:args.resourceProfile,drafting:args.drafting,loadVision:args.vision,loadAfter:true});
    },{model:args.model});
   }
   if(kind==='hub-install' || kind==='catalog-install'){

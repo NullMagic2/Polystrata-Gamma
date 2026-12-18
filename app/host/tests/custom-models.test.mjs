@@ -226,4 +226,9 @@ test('downloaded NemoChonk conversions appear in the installed picker under thei
  assert.equal(installed.family,'nemochonk');
  assert.equal(installed.sizes[0].displayName,row.display_name);
  assert.equal(installed.sizes[0].id,row.model);
+ assert.equal(installed.sizes[0].images,false);
+ const [studio]=installedCatalog(nativeCatalogModels([{family:'nemochonk',feed:true,title:'NemoChonk',sizes:[]}], [{...row,nemoK:true,studioId:'0123456789abcdef'}]),new Set([row.model]));
+ assert.equal(studio.sizes[0].images,true);
+ assert.equal(studio.sizes[0].imagesCapable,true);
+ assert.equal(studio.sizes[0].polyDraft,'mtp');
 });

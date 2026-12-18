@@ -11,7 +11,8 @@ import nemo_mtp
 from io import BytesIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "upstream/polystrata/terminal"))
-from serve.frontend import ChatTemplate, parser_for_template
+from serve.frontend import ChatTemplate, parser_for_template, images_of
+from serve.nemochonk_vision import for_text_template
 from tools.strata_tokenizer import TEKKEN_NUM3_PATTERN
 import regex
 
@@ -36,6 +37,10 @@ class NemoChonkTest(unittest.TestCase):
         release = self.root / "engine-poly/maya-l/maya-nemochonk"
         release.parent.mkdir()
         release.touch()
+        for row in catalog():
+            if row["family"] != "nemochonk-maya":
+                for size in row["sizes"]:
+                    self.assertEqual(size["images"], size["model"] in ("Q4_K_M", "Q6_K"))
         maya = next(row for row in catalog() if row["family"] == "nemochonk-maya")
         size, = maya["sizes"]
         self.assertEqual(size["polyDraft"], "mtp")
@@ -45,6 +50,13 @@ class NemoChonkTest(unittest.TestCase):
         self.assertEqual(catalog(), [])
         self.hw = dict(gpus=[dict(index=0, arch="gfx1151")])
         self.assertEqual(catalog(), [])
+
+    def test_text_template_image_order(self):
+        messages = [{"role": "user", "content": [{"type": "image", "source": "first"},
+                                                 {"type": "text", "text": "Compare with "},
+                                                 {"type": "image", "source": "second"}]}]
+        self.assertEqual(for_text_template(messages)[0]["content"], "[IMG]Compare with [IMG]")
+        self.assertEqual(images_of(messages), ["first", "second"])
 
     def test_mtp_range_and_cache(self):
         data = b"head" * 32

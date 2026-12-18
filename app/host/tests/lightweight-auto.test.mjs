@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { projectTools, loader, clock } from '../server/agent/tool-loading.mjs';
+import { useLightTools, projectTools, loader, clock } from '../server/agent/tool-loading.mjs';
 import { agentPromptFor, PREVIEW_PROMPT } from '../server/agent/preset.mjs';
 import { manualDecision } from '../server/agent/plugins/strata-gate.mjs';
 import { createCognitiveMemoryStore } from '../server/cognitive-memory.mjs';
@@ -25,6 +25,22 @@ const call = { role: 'assistant', content: [{ type: 'tool-call', name: 'load_too
 const result = { role: 'tool', toolCallId: 'id1', content: [{ type: 'text', text: 'Done' }] };
 const opts = { tools, provider: 'strata-local~s0', messages: [system, initial] };
 const names = messages => projectTools({ ...opts, messages }).tools.map(t => t.name);
+
+test('Auto keeps inline pictures lightweight and tools available', () => {
+  const image = { type: 'image', url: 'data:image/png;base64,AAAA' };
+  const body = { mode: 'bypass', images: [image] };
+  const light = useLightTools(body, [], true, 'Describe this chart');
+  assert.equal(light, true);
+  assert.equal(useLightTools({ ...body, useTools: true }, [], true, ''), false);
+  assert.equal(useLightTools(body, ['notes.txt'], true, ''), false);
+  assert.equal(useLightTools(body, [], false, ''), false);
+  assert.equal(useLightTools(body, [], true, 'Check @notes'), false);
+  const user = { ...initial, content: [image, ...initial.content] };
+  const projected = projectTools({ ...opts, messages: [system, user] });
+  assert.equal(projected.messages[1].content[0], image);
+  assert.deepEqual(names([system, user]), starters);
+  assert.ok(names([system, user, call, result]).includes(click));
+});
 
 test('Auto loads schemas on successful requests only and preserves instructions', () => {
   const projected = projectTools(opts);

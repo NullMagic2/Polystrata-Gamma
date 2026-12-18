@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {copyFileSync,mkdirSync,mkdtempSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {directNemoTurn} from '../server/agent/agent-window.mjs';
-import {configureNemoK,nemoK,nemoHeadReady,nemoTextChat} from '../server/model-resources.mjs';
+import {configureNemoK,nemoK,nemoHeadReady,nemoTextChat,polyReaderKind} from '../server/model-resources.mjs';
 
 const file = 'NemoChonk-Nano-95B-A7B-Preview-Q4_K_M-00001-of-00002.gguf';
 const config = {model_name:'nemochonk-hf-78117092dad11f72', backend:'hip', arch:'nemochonk',
@@ -16,6 +18,35 @@ test('NemoChonk Hub installs and catalog shard names select only compatible K fo
   for (const quant of ['Q3_K_M','Q5_K_M','IQ4_XS','Q8_0','MXFP4_MOE'])
     assert.equal(nemoK({...config,args:['--model',file.replace('Q4_K_M',quant)]}),false);
   assert.equal(nemoK({...config,arch:'qwen4exp'}),false);
+});
+
+test('Maya-L vision reuses verified Studio links, rejects stale files and keeps the text engine separate',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'gamma-nemo-vision-'));
+  const key='POLYSTRATA_QWEN4_DFLASH2_DIR', old=process.env[key];
+  process.env[key]=root;
+  t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;rmSync(root,{recursive:true});});
+  for(const dir of ['host/server','integrations','weights/UD-Q8_K_XL','bin/maya-l','shared'])
+    mkdirSync(join(root,dir),{recursive:true});
+  const name='mmproj-F16.gguf', bytes=Buffer.from('test projector');
+  const pin={name,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+  writeFileSync(join(root,'integrations/model-resources.json'),JSON.stringify({nemoVision:{prefix:'shared',files:[pin]}}));
+  const module=join(root,'host/server/model-resources.mjs');
+  copyFileSync(new URL('../server/model-resources.mjs',import.meta.url),module);
+  const {preparePolyReader}=await import(pathToFileURL(module));
+  const exe=join(root,'bin/maya-l/maya-nemochonk');
+  writeFileSync(exe,'',{mode:0o755});
+  const model=join(root,'weights/UD-Q8_K_XL',file.replace('Q4_K_M','UD-Q8_K_XL'));
+  const cfg={...config,exe:join(root,'bin/maya-nemochonk'),args:['--model',model]};
+  const blob=join(root,'blob'),cached=join(root,'shared',name);
+  writeFileSync(blob,bytes);
+  symlinkSync(blob,join(root,'weights',name));
+  assert.equal(polyReaderKind(cfg),'nemoVision');
+  assert.equal(polyReaderKind(config),'nemoVision');
+  assert.equal(polyReaderKind({...cfg,args:['--model','NemoChonk-IQ2_S.gguf']}),undefined);
+  assert.deepEqual(await preparePolyReader(cfg,'nemoVision'),{exe,model,mmproj:blob,gpu:true,embedded:true});
+  writeFileSync(blob,Buffer.alloc(bytes.length));
+  writeFileSync(cached,bytes);
+  assert.equal((await preparePolyReader(cfg,'nemoVision')).mmproj,cached);
 });
 
 test('MTP is separate, Auto reuses a cached head, Off omits it', t=>{

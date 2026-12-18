@@ -119,6 +119,7 @@ import { nativeModelEntries } from './native-models.mjs';
 import { proxyCompletion } from './inference.mjs';
 import { apiPath } from './api-paths.mjs';
 import { findFreePort, listenProblem } from './ports.mjs';
+import { useLightTools } from './agent/tool-loading.mjs';
 import { validateChatImages } from './chat-images.mjs';
 import { createTimeSkip, measureFolder, timeskipRevisionMessage, imageTypeOf, forgetTrial } from './timeskip.mjs';
 
@@ -826,8 +827,7 @@ async function runAgentTurn({ res, controller, chatId, body, message, workspaceI
     // Only host-created local chat requests opt in. The adapter sees this id
     // on the user event, including after resume. It never parses user text as a mode.
     if (instance && !body.planId && !body.goalAction && !/^(?:\/|SCRIPT:)/.test(rawUserMessage)) {
-      const light = body.mode === 'bypass' && !body.agent && !body.tools && !body.useTools &&
-        !images.length && !attached.length && cwd === WORKSPACE && !/(?:^|\s)@\S/.test(rawUserMessage);
+      const light = useLightTools(body, attached, cwd === WORKSPACE, rawUserMessage);
       turnOptions.requestId = 'req-' + (light ? 'light-' : 'tools-') + randomUUID();
     }
     const result = typeof body.planId === 'string' && body.message === '/plan start' ? await agent.planGoal({ ...turnOptions, planId: body.planId })

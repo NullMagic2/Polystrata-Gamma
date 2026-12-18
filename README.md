@@ -6,9 +6,10 @@ The NemoChonk Maya-L catalog entry uses Project Maya 1.2.23 with MTP drafting an
 
 Polystrata-γ is a fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) for running large language models on your Linux desktop. In Studio, you can choose a model, see how much RAM and graphics memory is free, and start a chat. If you already use Strata, Gamma can reuse your local model library.
 
-- **Lightweight Auto mode.** On local models with tool support, Auto starts ordinary chats with a small set of tools. It can open a web page, check the current time, run installed programs or load more tools as needed. Manual and Plan keep their permission checks.
+- **Lightweight Auto mode.** On local models with tool support, Auto starts ordinary chats, including chats with inline pictures, with a small set of tools. It can open a web page, check the current time, run installed programs or load more tools as needed. Manual and Plan keep their permission checks.
 - **Local GGUF discovery.** Compatible models already downloaded with Unsloth Studio or stored in the Hugging Face cache appear in the model picker. Gamma uses the existing files in place.
-- **NemoChonk chat.** In Auto mode, a new text chat in the default workspace skips the agent instructions when the installed template only accepts text. Projects, attachments, commands and existing agent sessions still use the agent.
+- **NemoChonk vision.** In **Models**, turn on **Read pictures** and reload a compatible model. Gamma reuses the matching projector or downloads it on first use. The encoder releases its temporary GPU buffers after processing an image. Turn the setting off and reload to skip the encoder entirely.
+- **NemoChonk chat.** In Auto mode, a new text chat in the default workspace skips the agent instructions when the installed template only accepts text. Projects, file attachments, commands and existing agent sessions still use the agent.
 - **Live corrections.** In a local Qwen4 or NemoChonk text chat, type a clarification while a response streams and press **Ctrl+Enter** or click the correction button. Gamma keeps the text already shown and continues the same response. Image and tool requests follow their existing workflows.
 - **Token drafting.** Choose a drafting mode in **Models** or **Expert settings**. Depending on the model, format and hardware, you can use DFlash2, MTP or DFly2. A drafter proposes several tokens at a time for the main model to verify, which can speed up generation.
 - **Integrated desktop and chat.** Gamma restores the graphical interface that upstream PolyStrata removed. You can open the app, choose a model from your existing Strata library, set aside memory for other apps, and chat in the same window. [Upstream release notes](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.1)
@@ -20,13 +21,13 @@ Polystrata-γ is a fork of [PolyStrata](https://github.com/simplexai-labs/PolySt
 
 ## Install on Linux
 
-Download **one** amd64 (x86-64) installer from [Gamma revision 61](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-61). All three include the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
+Download **one** amd64 (x86-64) installer from [Gamma revision 63](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-63). All three include the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
 
 | Distribution | Installer |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | `polystrata-gamma_0.2.28+poly.14-61+ubuntu_amd64.deb` |
-| Linux Mint 22.3 | `polystrata-gamma_0.2.28+poly.14-61+linuxmint22.3_amd64.deb` |
-| Debian 13 | `polystrata-gamma_0.2.28+poly.14-61+debian13_amd64.deb` |
+| Ubuntu 24.04 LTS or 26.04 LTS | `polystrata-gamma_0.2.28+poly.14-63+ubuntu_amd64.deb` |
+| Linux Mint 22.3 | `polystrata-gamma_0.2.28+poly.14-63+linuxmint22.3_amd64.deb` |
+| Debian 13 | `polystrata-gamma_0.2.28+poly.14-63+debian13_amd64.deb` |
 
 Save the matching installer and `SHA256SUMS` in an empty folder. Open a terminal there and run
 

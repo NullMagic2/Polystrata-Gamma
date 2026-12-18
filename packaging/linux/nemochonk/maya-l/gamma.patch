@@ -2808,3 +2808,465 @@ index a4ae735..6a254c9 100644
 +                     int T, int L, int Fx);
 +
  }  // namespace nc
+--- a/src/nemochonk/nc_main.cpp
++++ b/src/nemochonk/nc_main.cpp
+@@ -727,7 +727,8 @@
+                 (vision_gpu >= 0 ? (" (on-demand GPU " + std::to_string(vision_gpu) + ", 0 MiB resident)") : " (CPU)"));
+         } catch (const std::exception & e) {
+             vision_off = e.what();
+-            say("maya-nemochonk: WARNING - --mmproj could not be loaded (pictures off): " + vision_off);
++            say("maya-nemochonk: cannot load --mmproj: " + vision_off);
++            return 1;
+         }
+     }
+
+--- a/src/nemochonk/nc_mmproj.cpp
++++ b/src/nemochonk/nc_mmproj.cpp
+@@ -57,8 +57,10 @@
+     if (!f->get("clip.projector_type", proj)) {
+         f->get("nemochonk.vision_encoder.mm_projector_id", proj);
+     }
+-    if (!proj.empty() && proj != "nemochonk" && proj != "patch_merge") {
+-        throw error("mmproj: unsupported projector type '" + proj + "' (expected 'nemochonk' or 'patch_merge')");
++    // Unsloth exports the NemoChonk encoder using llama.cpp's Pixtral tensor names.
++    const bool pixtral = proj == "pixtral";
++    if (!proj.empty() && proj != "nemochonk" && proj != "patch_merge" && !pixtral) {
++        throw error("mmproj: unsupported projector type '" + proj + "' (expected 'nemochonk', 'patch_merge' or 'pixtral')");
+     }
+     hp.projector = proj.empty() ? "nemochonk" : proj;
+
+@@ -116,8 +118,12 @@
+         throw error("mmproj: invalid patch/merge/image geometry");
+     }
+
++    if (pixtral && (hp.n_embd != 2048 || hp.n_ff != 6144 || hp.n_layer != 30 || hp.n_head != 16 ||
++                    hp.patch_size != 14 || hp.spatial_merge_size != 2 || hp.n_out != 3072)) {
++        throw error("mmproj: Pixtral encoder does not match NemoChonk Nano 95B");
++    }
+     mmproj_tensors & w = mp->w_;
+-    w.patch_conv = req_tensor(*f, "vision_encoder.patch_conv.weight");
++    w.patch_conv = req_tensor(*f, pixtral ? "v.patch_embd.weight" : "vision_encoder.patch_conv.weight");
+     const int64_t patch_in = (int64_t) hp.n_channels * (int64_t) hp.patch_size * (int64_t) hp.patch_size;
+     if (!((w.patch_conv->n_dims == 4 && w.patch_conv->ne[0] == (int64_t) hp.patch_size &&
+            w.patch_conv->ne[1] == (int64_t) hp.patch_size && w.patch_conv->ne[2] == (int64_t) hp.n_channels &&
+@@ -127,22 +133,23 @@
+         throw error("mmproj: patch_conv.weight has unexpected shape " + w.patch_conv->shape_str());
+     }
+
+-    w.ln_pre = req_tensor(*f, "vision_encoder.ln_pre.weight");
++    w.ln_pre = req_tensor(*f, pixtral ? "v.pre_ln.weight" : "vision_encoder.ln_pre.weight");
+     check_1d(w.ln_pre, (int64_t) hp.n_embd);
+
+     w.layers.resize(hp.n_layer);
+     for (uint32_t i = 0; i < hp.n_layer; ++i) {
+         const std::string p = "vision_encoder.transformer.layers." + std::to_string(i) + ".";
++        const std::string v = "v.blk." + std::to_string(i) + ".";
+         mmproj_layer & l = w.layers[i];
+-        l.attn_norm = req_tensor(*f, p + "attention_norm.weight");
+-        l.wq        = req_tensor(*f, p + "attention.wq.weight");
+-        l.wk        = req_tensor(*f, p + "attention.wk.weight");
+-        l.wv        = req_tensor(*f, p + "attention.wv.weight");
+-        l.wo        = req_tensor(*f, p + "attention.wo.weight");
+-        l.ffn_norm  = req_tensor(*f, p + "ffn_norm.weight");
+-        l.w1        = req_tensor(*f, p + "feed_forward.w1.weight");
+-        l.w2        = req_tensor(*f, p + "feed_forward.w2.weight");
+-        l.w3        = req_tensor(*f, p + "feed_forward.w3.weight");
++        l.attn_norm = req_tensor(*f, pixtral ? v + "ln1.weight" : p + "attention_norm.weight");
++        l.wq        = req_tensor(*f, pixtral ? v + "attn_q.weight" : p + "attention.wq.weight");
++        l.wk        = req_tensor(*f, pixtral ? v + "attn_k.weight" : p + "attention.wk.weight");
++        l.wv        = req_tensor(*f, pixtral ? v + "attn_v.weight" : p + "attention.wv.weight");
++        l.wo        = req_tensor(*f, pixtral ? v + "attn_out.weight" : p + "attention.wo.weight");
++        l.ffn_norm  = req_tensor(*f, pixtral ? v + "ln2.weight" : p + "ffn_norm.weight");
++        l.w1        = req_tensor(*f, pixtral ? v + "ffn_gate.weight" : p + "feed_forward.w1.weight");
++        l.w2        = req_tensor(*f, pixtral ? v + "ffn_down.weight" : p + "feed_forward.w2.weight");
++        l.w3        = req_tensor(*f, pixtral ? v + "ffn_up.weight" : p + "feed_forward.w3.weight");
+         check_1d(l.attn_norm, (int64_t) hp.n_embd);
+         check_2d(l.wq, (int64_t) hp.n_embd, (int64_t) hp.n_embd);
+         check_2d(l.wk, (int64_t) hp.n_embd, (int64_t) hp.n_embd);
+@@ -155,7 +162,7 @@
+     }
+
+     if (hp.pre_proj_norm) {
+-        w.pre_proj_norm = req_tensor(*f, "pre_mm_projector_norm.weight");
++        w.pre_proj_norm = req_tensor(*f, pixtral ? "mm.input_norm.weight" : "pre_mm_projector_norm.weight");
+         check_1d(w.pre_proj_norm, (int64_t) hp.n_embd);
+     } else {
+         w.pre_proj_norm = f->tensor("pre_mm_projector_norm.weight");
+@@ -163,13 +170,13 @@
+     }
+
+     if (hp.spatial_merge_size > 1) {
+-        w.patch_merger = req_tensor(*f, "patch_merger.merging_layer.weight");
++        w.patch_merger = req_tensor(*f, pixtral ? "mm.patch_merger.weight" : "patch_merger.merging_layer.weight");
+         const int64_t m2 = (int64_t) hp.spatial_merge_size * (int64_t) hp.spatial_merge_size;
+         check_2d(w.patch_merger, (int64_t) hp.n_embd * m2, (int64_t) hp.n_embd);
+     }
+
+-    w.adapter_w_in  = req_tensor(*f, "vision_language_adapter.w_in.weight");
+-    w.adapter_w_out = req_tensor(*f, "vision_language_adapter.w_out.weight");
++    w.adapter_w_in  = req_tensor(*f, pixtral ? "mm.1.weight" : "vision_language_adapter.w_in.weight");
++    w.adapter_w_out = req_tensor(*f, pixtral ? "mm.2.weight" : "vision_language_adapter.w_out.weight");
+     if (hp.n_out == 0) { hp.n_out = (uint32_t) w.adapter_w_out->ne[1]; }
+     check_2d(w.adapter_w_in, (int64_t) hp.n_embd, (int64_t) hp.n_out);
+     check_2d(w.adapter_w_out, (int64_t) hp.n_out, (int64_t) hp.n_out);
+--- a/src/nemochonk/gpu/nc_vision_gpu.cu
++++ b/src/nemochonk/gpu/nc_vision_gpu.cu
+@@ -18,6 +18,7 @@
+ #include <cuda_runtime.h>
+
+ #include <algorithm>
++#include <array>
+ #include <cmath>
+ #include <cstdint>
+ #include <cstring>
+@@ -446,6 +447,22 @@
+     return (uint16_t) (u >> 16);
+ }
+
++// The on-demand tower converts every F16 weight for each image. Round the
++// 65,536 possible inputs once, without materializing a full FP32 matrix.
++void convert_f16_weights(const uint8_t * src, size_t count, std::vector<uint16_t> & out) {
++    static const auto lut = [] {
++        std::array<uint16_t, 65536> table{};
++        for (size_t i = 0; i < table.size(); ++i) {
++            table[i] = f32_to_bf16_rn(fp16_to_fp32((uint16_t) i));
++        }
++        return table;
++    }();
++    out.resize(count);
++    for (size_t i = 0; i < count; ++i) {
++        out[i] = lut[src[2*i] | (src[2*i + 1] << 8)];
++    }
++}
++
+ bool upload_weight_bf16(const gguf_tensor & t, uint16_t * d_buf, std::vector<uint16_t> & h_tmp,
+                         cudaStream_t st, std::string & err) {
+     if (t.type == T_BF16) {
+@@ -453,9 +470,13 @@
+         if (e != cudaSuccess) { err = std::string("cudaMemcpyAsync(bf16): ") + cudaGetErrorString(e); return false; }
+         return true;
+     }
+-    const std::vector<float> f = tensor_f32(t);
+-    h_tmp.resize(f.size());
+-    for (size_t i = 0; i < f.size(); ++i) { h_tmp[i] = f32_to_bf16_rn(f[i]); }
++    if (t.type == T_F16) {
++        convert_f16_weights(t.data, (size_t) t.nelements(), h_tmp);
++    } else {
++        const std::vector<float> f = tensor_f32(t);
++        h_tmp.resize(f.size());
++        for (size_t i = 0; i < f.size(); ++i) { h_tmp[i] = f32_to_bf16_rn(f[i]); }
++    }
+     const cudaError_t e = cudaMemcpyAsync(d_buf, h_tmp.data(), h_tmp.size() * sizeof(uint16_t),
+                                           cudaMemcpyHostToDevice, st);
+     if (e != cudaSuccess) { err = std::string("cudaMemcpyAsync(conv->bf16): ") + cudaGetErrorString(e); return false; }
+--- a/src/nemochonk/nc_serve.cpp
++++ b/src/nemochonk/nc_serve.cpp
+@@ -587,7 +587,7 @@
+     std::vector<std::shared_ptr<const vision_output>> held;       // the pictures the pieces point into
+     std::vector<std::vector<float>>                   spliced;    // spliced [IMG]/[IMG_BREAK]/[IMG_END] rows
+     std::vector<int32_t>                              token_pos;  // every token's position (a picture was read)
+-    std::string                                       signature;  // the pictures and where they sit ("" : none)
++    convo_marks                                       marks;
+     int64_t                                           n = 0;
+     // The position the first token of the answer takes (-1: linear, one past the sequence's last position).
+     int32_t next_pos = -1;
+@@ -1343,7 +1343,6 @@
+     uint64_t                              picture_clock  = 0;
+     // The pictures the live conversation's state was read with: a prompt whose pictures differ (same ids, other
+     // pixels, or the same picture somewhere else) cannot go on from that state, so it is read from the start.
+-    std::string                           last_picture_sig;
+
+     // Several conversations (--parallel, 3.4): a slot per conversation, each with its own sequence (its own convo),
+     // sampler, end set, logits and request. One thread drives them (the worker), a step each in turn.
+@@ -1369,7 +1368,6 @@
+         std::vector<std::pair<int32_t, float>>  st_keep;
+         std::vector<int64_t>                    snap_at;     // cv.prepare's points for this prompt
+         prompt_plan                             plan;        // its pieces (a picture's rows among the text's tokens)
+-        std::string                             picture_sig; // the pictures its state was read with
+         bool             cvec_on = false, ablate_on = false;  // its request's steering (the single path's rule)
+         int32_t          pending = -1;      // the token written, not yet appended (the batched step)
+         bool             fresh   = false;   // logits holds the row to pick from
+@@ -1679,6 +1677,7 @@
+     // no positions, as every request was before.
+     std::string plan_prompt(const gen_req & r, prompt_plan & plan) {
+         plan = prompt_plan();
++        plan.marks = r.marks;
+         plan.n = (int64_t) r.ids.size();
+         if (!r.geni) {
+             plan.pieces.push_back(prompt_plan::piece{0, plan.n, r.ids.data(), nullptr, nullptr});
+@@ -1706,7 +1705,6 @@
+         plan.token_pos.resize((size_t) plan.n);  // every input's t position (the text's are the tokens' positions)
+         int64_t next   = 0;                      // the position the next input gets
+         int64_t cursor = 0;
+-        std::string sig;
+         for (size_t i = 0; i < pics.size(); ++i) {
+             const mmi1_picture & p = pics[i];
+             if (p.start < cursor || p.start >= plan.n) {
+@@ -1785,14 +1783,13 @@
+                 plan.pieces.push_back(prompt_plan::piece{p.start, rows, nullptr, out->embd.data(), nullptr});
+             }
+             plan.held.push_back(out);
+-            sig += strf("%016llx@%lld;", (unsigned long long) picture_digest(p.image), (long long) next);
++            plan.marks.pictures.emplace_back(p.start, picture_digest(p.image));
+             next += span_len;
+             cursor = p.start + span_len;
+         }
+         if (cursor < plan.n) {
+             plan.pieces.push_back(prompt_plan::piece{cursor, plan.n - cursor, r.ids.data() + cursor, nullptr, nullptr});
+         }
+-        plan.signature = sig;
+         plan.next_pos  = -1;  // NemoChonk is NoPE (linear sequence positions)
+         return "";
+     }
+@@ -1868,10 +1865,8 @@
+                 ao.cvec   = cvec_on;
+                 ao.ablate = ablate_on;
+                 cv.set_steer((cvec_on ? 1u : 0u) | (ablate_on ? 2u : 0u));  // (a change starts the conversation over)
+-                // (a prompt whose pictures are not the ones its state was read with cannot go on from that state)
+-                const bool pictures_differ = plan.has_pictures() && plan.signature != last_picture_sig;
+-                reused            = cv.prepare(r.ids, r.marks, ao.snap_at,
+-                                               opt.no_reuse || r.cold || pictures_differ);
++                reused            = cv.prepare(r.ids, plan.marks, ao.snap_at,
++                                               opt.no_reuse || r.cold);
+                 const std::vector<int64_t> snaps = ao.snap_at;  // the prompt's points, in id indices
+                 const int32_t seq = cv.seq();
+
+@@ -1917,7 +1912,6 @@
+                 }
+                 prompt_ms = ms_between(t0, clk::now());
+                 t_dec     = clk::now();
+-                last_picture_sig = plan.signature;
+
+                 if (stopped_by == halt::none && !out_broken && read == n - reused) {
+                     if (logits.size() != n_vocab) {
+@@ -2266,11 +2260,8 @@
+         if (!s.prepared) {
+             // the steering setting the conversation is read with: a change starts it over (as in the single path)
+             s.cv->set_steer((s.cvec_on ? 1u : 0u) | (s.ablate_on ? 2u : 0u));
+-            // (a prompt whose pictures are not the ones its state was read with starts over, as in the single path)
+-            const bool other = s.plan.has_pictures() && s.plan.signature != s.picture_sig;
+-            s.reused   = s.cv->prepare(s.r.ids, s.r.marks, s.snap_at, opt.no_reuse || s.r.cold || other);
++            s.reused   = s.cv->prepare(s.r.ids, s.plan.marks, s.snap_at, opt.no_reuse || s.r.cold);
+             s.prepared = true;
+-            s.picture_sig = s.plan.signature;
+         }
+         const int64_t total = (int64_t) s.r.ids.size() - s.reused;
+         const int64_t off   = s.reused + s.off;  // the id index the next input is
+--- a/src/nemochonk/nc_convo.h
++++ b/src/nemochonk/nc_convo.h
+@@ -33,6 +33,7 @@
+ #include <functional>
+ #include <memory>
+ #include <string>
++#include <utility>
+ #include <vector>
+
+ namespace nc {
+@@ -52,7 +53,10 @@
+ };
+
+ // The server's restore positions for one prompt (7.4); -1: none.
++using picture_keys = std::vector<std::pair<int64_t, uint64_t>>;  // first token and RGB digest
++
+ struct convo_marks {
++    picture_keys         pictures;
+     std::vector<int32_t> marks;
+     int64_t              tail   = -1;  // the server's tail position (a position of the prompt, 7.4)
+     int64_t              shared = -1;  // the end of what conversations share (the root)
+--- a/src/nemochonk/nc_convo.cpp
++++ b/src/nemochonk/nc_convo.cpp
+@@ -141,6 +141,7 @@
+     };
+     struct kept_conv {
+         std::vector<int32_t>    hist;
++        picture_keys            images;
+         std::vector<uint8_t>    state;
+         std::vector<kept_point> pts;
+         uint64_t                used   = 0;
+@@ -163,6 +164,7 @@
+
+     int32_t              seq = -1;
+     std::vector<int32_t> live;
++    picture_keys         live_images;
+     std::vector<point>   pts;
+     uint64_t             pts_bytes = 0;
+     uint64_t             tick      = 0;
+@@ -192,6 +194,7 @@
+         if (seq < 0) {
+             seq = be.seq_new();
+             live.clear();
++            live_images.clear();
+         }
+         return seq;
+     }
+@@ -312,9 +315,16 @@
+     // the longest usable prefix of ids (shorter than ids) that a history and its points reach; *at_point: the
+     // position of the point used (-1: the history goes on as it is)
+     static int64_t reach(const std::vector<int32_t> & hist, const std::vector<int64_t> & positions,
+-                         const std::vector<int32_t> & ids, int64_t * at_point) {
++                         const std::vector<int32_t> & ids, int64_t * at_point,
++                         const picture_keys & prior, const picture_keys & current) {
+         const int64_t n   = (int64_t) ids.size();
+-        const int64_t m   = std::min<int64_t>((int64_t) hist.size(), n);
++        int64_t m = std::min<int64_t>((int64_t) hist.size(), n);
++        // Equal placeholder tokens can carry different pixels. Reuse is safe
++        // only up to the first inserted, removed, moved or changed picture.
++        size_t i = 0;
++        while (i < prior.size() && i < current.size() && prior[i] == current[i]) { ++i; }
++        if (i < prior.size())   { m = std::min(m, prior[i].first); }
++        if (i < current.size()) { m = std::min(m, current[i].first); }
+         int64_t       lcp = 0;
+         while (lcp < m && hist[(size_t) lcp] == ids[(size_t) lcp]) {
+             ++lcp;
+@@ -408,6 +418,7 @@
+         kept_conv c;
+         try {
+             c.hist = live;
++            c.images = live_images;
+             be.seq_write(seq, c.state);
+             for (const point & p : pts) {
+                 kept_point k;
+@@ -434,6 +445,7 @@
+             free_all_points();
+             be.seq_clear(seq);
+             live.clear();
++            live_images.clear();
+             pinned = false;
+         }
+     }
+@@ -448,6 +460,7 @@
+                 throw error(fmt("it holds %lld inputs, its history %zu", (long long) be.seq_len(seq), c.hist.size()));
+             }
+             live = c.hist;
++            live_images = c.images;
+             for (const kept_point & k : c.pts) {
+                 const restore_point rp = be.rp_read(k.bytes.data(), k.bytes.size());
+                 if (rp.pos > (int64_t) live.size()) {
+@@ -459,6 +472,7 @@
+         } catch (...) {
+             free_all_points();
+             live.clear();
++            live_images.clear();
+             try {
+                 be.seq_clear(seq);
+             } catch (...) {
+@@ -484,7 +498,7 @@
+         const int64_t n = (int64_t) ids.size();
+
+         int64_t at_live = -1;
+-        int64_t r_live  = cold ? 0 : reach(live, live_positions(), ids, &at_live);
++        int64_t r_live  = cold ? 0 : reach(live, live_positions(), ids, &at_live, live_images, mk.pictures);
+
+         // a kept conversation that goes further (never for a cold request: every prompt is read from token 0)
+         size_t  best   = SIZE_MAX;
+@@ -492,7 +506,7 @@
+         if (io && !cold) {
+             for (size_t i = 0; i < kept.size(); ++i) {
+                 int64_t       at = -1;
+-                const int64_t r  = reach(kept[i].hist, kept_positions(kept[i]), ids, &at);
++                const int64_t r  = reach(kept[i].hist, kept_positions(kept[i]), ids, &at, kept[i].images, mk.pictures);
+                 if (r > r_best || (r == r_best && best != SIZE_MAX && r > 0 && kept[i].used > kept[best].used)) {
+                     best   = i;
+                     r_best = r;
+@@ -510,6 +524,7 @@
+                 free_all_points();
+                 be.seq_clear(seq);
+                 live.clear();
++                live_images.clear();
+                 pinned = false;
+             }
+             try {
+@@ -517,7 +532,7 @@
+             } catch (const std::exception & e) {
+                 say(std::string("maya-nemochonk: slots: a kept conversation was refused (read from 0): ") + e.what());
+             }
+-            r_live = reach(live, live_positions(), ids, &at_live);
++            r_live = reach(live, live_positions(), ids, &at_live, live_images, mk.pictures);
+             kept_limit(SIZE_MAX);  // (the file's reading may have kept more)
+         } else {
+             int64_t root_at = 0;
+@@ -532,7 +547,7 @@
+                 (pinned || ((int64_t) live.size() - r_live >= o.keep_min && o.keep_max > 0))) {
+                 set_aside(r_live == 0);  // a copy, unless nothing of it is reused
+                 pinned = false;          // (the copy holds the pin)
+-                r_live = reach(live, live_positions(), ids, &at_live);
++                r_live = reach(live, live_positions(), ids, &at_live, live_images, mk.pictures);
+             }
+         }
+
+@@ -550,6 +565,7 @@
+         } else if (r_live == 0 && !live.empty()) {
+             be.seq_clear(seq);
+             live.clear();
++            live_images.clear();
+             free_all_points();
+         } else if (live.empty()) {
+             free_all_points();
+@@ -564,6 +580,7 @@
+         if (reused > 0 && reused == n - 1 && !have) {
+             take_here(false, true);
+         }
++        live_images = mk.pictures;
+         plan(ids, mk, reused, snap_at);
+         return reused;
+     }
+@@ -601,6 +618,7 @@
+         }
+         want(mk.shared > 0 ? mk.shared : second, true);
+         want(last, false);
++        for (const auto & image : mk.pictures) { want(image.first, false); }
+         for (point & p : pts) {  // the points the next turn goes on from: given up after the others (written ones too)
+             p.prot = p.prot || p.pos == n - 1 || (last > 0 && p.pos == last);
+         }
+@@ -672,6 +690,7 @@
+
+     void drop() {
+         live.clear();
++        live_images.clear();
+         pinned = false;
+         free_all_points();
+         if (seq >= 0) {
+@@ -704,6 +723,13 @@
+             put_u8(body, k.root ? 1 : 0);
+             put_bytes(body, k.bytes);
+         }
++        // Optional suffix. Old records have no image keys and therefore
++        // cannot match beyond the first image in a new prompt.
++        for (const auto & image : c.images) {
++            if (image.first >= (int64_t) c.hist.size()) { break; }
++            put_u64(body, (uint64_t) image.first);
++            put_u64(body, image.second);
++        }
+     }
+
+     void save() {
+@@ -719,6 +745,7 @@
+             kept_conv c;
+             try {
+                 c.hist = live;
++                c.images = live_images;
+                 be.seq_write(seq, c.state);
+                 for (const point & p : pts) {
+                     kept_point k;
+@@ -905,6 +932,13 @@
+                     }
+                     c.pts.push_back(std::move(kp));
+                 }
++                while (q.left >= 16) {
++                    const int64_t at = (int64_t) q.u64();
++                    if (at < 0 || at >= (int64_t) nh || (!c.images.empty() && at <= c.images.back().first)) {
++                        throw error("invalid picture position");
++                    }
++                    c.images.emplace_back(at, q.u64());
++                }
+                 if (q.left != 0) {
+                     throw error("bytes past its end");
+                 }
+@@ -936,6 +970,7 @@
+         tick = std::max<uint64_t>(tick, n_rec);
+         kept_limit(SIZE_MAX, 2);  // all save() wrote: the live conversation, keep_max kept ones and a pinned one
+         live.clear();
++        live_images.clear();
+         say(fmt("maya-nemochonk: slots: read %zu conversation%s from ", taken, taken == 1 ? "" : "s") + o.file +
+             (refused ? fmt(" (%zu refused)", refused) : std::string()));
+     }

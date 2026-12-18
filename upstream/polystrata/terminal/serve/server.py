@@ -8862,6 +8862,10 @@ class Service:
             kwargs.pop("reasoning_effort", None)
         elif self.qwen4 and kwargs.get("reasoning_effort") == "medium":
             kwargs["reasoning_effort"] = "high"
+        # Some NemoChonk GGUFs have a string-only [INST] template. Preserve
+        # the structured originals for images_of(), caching and retries.
+        if self.family == "nemochonk" and "[IMG]" not in getattr(self.template, "source", ""):
+            messages = nemochonk_vision.for_text_template(messages)
         if self.openai_tools and tools:   # their templates read a tool as OpenAI sends it (_read_tokenizer())
             tools = [{"type": "function", "function": t} for t in tools]
         if self.call_format == "inkling":
@@ -9094,6 +9098,9 @@ class Service:
             if self.offline and any(src.startswith(("http://", "https://")) for src in images):
                 raise ValueError("offline mode cannot download an image URL; send a data: image instead")
             if self.vision is None:
+                if self.family == "nemochonk":
+                    raise ValueError("NemoChonk was loaded without vision. Enable vision in Models and reload "
+                                     "a compatible build such as UD-Q8_K_XL, Q4_K_M, Q6_K or Maya-L MXFP4.")
                 raise ValueError("this server was started without the vision encoder (run setup again and choose "
                                  "'vision'), so it cannot read images")
             mark, before, around = self.image_marks
