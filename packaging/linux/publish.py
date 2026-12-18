@@ -26,10 +26,17 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 | --- | --- |
 {rows}
 
-## What’s new in revision 46
+## What’s new in revision {revision}
 
-- **Settings → Power saving** has its own sidebar entry below **Context and memory**. Choose Quiet, Balanced or Maximum performance. Saved preferences carry over.
-- Each distribution has a separate installer. APT resolves system libraries from your distribution. All three packages include the same Studio interface and PolyStrata poly.14 inference engines.
+- **Lighter Auto chats.** Local models with tool support start ordinary chats with a small set of tools. They can open a web page, check the current time, run installed Python, compilers and profilers, and request additional tools when needed. The browser uses a separate profile.
+- **Cleaner conversation history.** Gamma keeps approval and clock notices out of user messages, filters unrelated memories and carries complete visible messages into a new agent session. Earlier thinking stays in the saved chat.
+- **Model settings.** Use model-specific sampling defaults or keep your saved overrides. Reasoning choices follow the supported Qwen4 and NemoChonk effort levels.
+- **Local models.** Gamma discovers compatible GGUFs in Unsloth Studio and the Hugging Face cache and reuses the existing files.
+- **Experimental NemoChonk on AMD gfx1100.** Maya-L supports hybrid CPU and GPU inference for compatible Q4_K_M and Q6_K downloads. Select **Drafting → MTP** to fetch the separate 1.88 GB head. The Maya-L catalog model also supports optional vision. [Model details](https://github.com/NullMagic2/Polystrata-Gamma/blob/{tag}/packaging/linux/nemochonk/README.md)
+- **Live corrections.** Press **Ctrl+Enter** to clarify a request while a supported local Qwen4 or NemoChonk text reply is streaming.
+- **Installer fixes.** Required interface files remain readable after installation, including when the package was built with restrictive permissions.
+
+Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya
 
 ## Install or upgrade
 
@@ -43,7 +50,7 @@ Quit and reopen **Polystrata-γ**. Model files, the AMD runtime and optional dra
 
 ## Compatibility
 
-The packages passed installation and application host checks in Ubuntu 24.04 and 26.04, the Linux Mint 22.3 container image and Debian 13. These checks do not cover GPU inference or a full desktop session. The bundled PolyStrata engine targets gfx1100, gfx1101, gfx1102 and gfx1151. Gamma’s extra Qwen4 DFlash2 and Loop builds target gfx1100.
+Browser tools require an installed Chrome, Edge or Chromium. You can set `STRATA_BROWSER_PATH` to a specific executable. Development tools use programs installed on your system. The bundled PolyStrata engine targets gfx1100, gfx1101, gfx1102 and gfx1151. Gamma’s extra Qwen4 DFlash2 and Loop builds target gfx1100.
 """
 
 

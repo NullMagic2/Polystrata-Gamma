@@ -23,6 +23,8 @@ import { saveCheckpoint, workspaceState } from './update-checkpoint.mjs';
 import { GatewayClient } from './gateway-client.mjs';
 import { HarnessProcess, resolveHarness, redact, stopStaleAgent } from './harness-runtime.mjs';
 import { StatusReporter } from './status.mjs';
+import { isNemoChonk, nemoEffortWord } from '../nemochonk-effort.mjs';
+import { isQwen4Instance } from '../qwen4-effort.mjs';
 import { buildProfile, routeFor, MODE_PRESETS, modeOf, effortOf, localOutputBudget, compactionThreshold } from './profile.mjs';
 import { TurnProjector, parseArguments as parseArgs, baselineItems } from './events.mjs';
 import { ChildProjector } from './children.mjs';
@@ -579,7 +581,16 @@ export function createAgentBridge({ dataDir, componentsDir = null, bundledDir = 
     c.wake = watch;
   }
 
-  async function runTurnInner(c, { chatId, message, workspacePath, choice = null, mode = null, history = [], onFrame, requestId = `req-${randomUUID()}`, signal, goal = null, thinking = null, thinkingBudget = 0, images = [], planTask = null, planRun = null, researchTopic = null, adopt = null }) {
+  // The Harness rejects the entire prompt for an invalid browser zone.
+  function validTimeZone(value) {
+    if (typeof value !== 'string' || value.length > 100) return;
+    try {
+      const zone = new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
+      if (zone === 'UTC' || zone.includes('/')) return zone;
+    } catch { /* use the host's clock */ }
+  }
+
+  async function runTurnInner(c, { chatId, message, workspacePath, choice = null, mode = null, history = [], onFrame, requestId = `req-${randomUUID()}`, clientTimeZone, signal, goal = null, thinking = null, thinkingBudget = 0, images = [], planTask = null, planRun = null, researchTopic = null, adopt = null }) {
     // FIX-APP A6: every page that follows this turn is a subscriber: the one that started it and each one that takes it over (a second window on the same chat, a page that reloaded).
     // They all get every frame from the moment they joined; a page that leaves (its connection closed) drops out alone. Before, a page that took the turn over replaced the one
     // that had it, so the other window got nothing but the heartbeat until the turn ended (soak 11-18: the "stuck chats" whose frames had gone to the driver's page check).
@@ -657,9 +668,10 @@ export function createAgentBridge({ dataDir, componentsDir = null, bundledDir = 
     const isHy4Route = route.kind === 'local' && /^hy4-flash/i.test(String(route.modelId ?? '')) || (route.kind === 'local' && route.arch === 'hy4flash');
     const isInklingRoute = route.kind === 'local' && (/^inkling-2-mini/i.test(String(route.modelId ?? '')) || route.arch === 'inkling2_loop');
     const isLingRoute = route.kind === 'local' && (/^ling-3\.2-air/i.test(String(route.modelId ?? '')) || route.arch === 'ling32');   // Ling-3.2-Air thinks only when asked: its default level is Off
-    const isQwen4Route = route.kind === 'local' && (/^qwen4-35b-a3b/i.test(String(route.modelId ?? '')) || route.arch === 'qwen4exp_q4_lite');   // Qwen4-35B-A3B: four levels (profile.mjs QWEN4_LOCAL_EFFORTS), High is its own default
+    const isQwen4Route = route.kind === 'local' && isQwen4Instance(route);   // Qwen4-35B-A3B: four levels (profile.mjs QWEN4_LOCAL_EFFORTS), High is its own default
     const rawLevel = effortOf(thinking ?? (isQwen4Route ? 'High' : isHy4Route ? 'High' : isInklingRoute ? 'Low' : isLingRoute ? 'Off' : 'Medium'));   // Inkling's default level is Low (0.2.21)
-    const level = (isHy4Route && (rawLevel === 'low' || rawLevel === 'medium' || rawLevel === 'minimal') ? 'high' : rawLevel);
+    const level = route.kind === 'local' && isNemoChonk(route) ? nemoEffortWord(rawLevel)
+      : (isHy4Route && (rawLevel === 'low' || rawLevel === 'medium' || rawLevel === 'minimal') ? 'high' : rawLevel);
     // Response settings the Harness cannot send itself (the thinking budget, the Expert sampling) go through this host's forwarding
     // endpoint, on a copy of the route; with every setting at its default the route is used directly, as before.
     const budget = level === 'off' ? 0 : nearestBudget(thinkingBudget);
@@ -683,12 +695,16 @@ export function createAgentBridge({ dataDir, componentsDir = null, bundledDir = 
     if (!adopt) await applyMode(runtime, sessionId, appliedMode, setupSignal);
     setupSignal.throwIfAborted();
 
+    // Count exactly what we will send, including the visible chat on the first agent turn.
+    const prompt = fresh && !goal && !adopt ? withEarlierConversation(history, message) : message;
     // Does the message fit the model's window? Asked before anything is sent, with the model server's own count (context-fit.mjs). A message
     // that fits once the older messages are a summary is sent after a summary; one that can never fit is not sent, and the person is told
     // plainly and offered the two ways out. Whatever cannot be counted goes through: the Harness recovers from a refusal by itself.
     if (!goal && !adopt && route.kind === 'local') {
-      const fit = await beforeAbort(() => fitCheck({ runtime, route, sessionId, fresh, history, message }).catch(() => null), setupSignal);
+      const fit = await beforeAbort(() => fitCheck({ runtime, route, sessionId, fresh, prompt }).catch(() => null), setupSignal);
       if (fit?.action === 'too-large') {
+        // Nothing was sent. A retry must still carry the earlier conversation.
+        if (fresh) retireSession(c, sessionId);
         reporter.clear();
         const values = [grouped(fit.tokens), grouped(fit.window)];
         const text = fill(FIT_TEXT.tooLarge, values);
@@ -1455,12 +1471,10 @@ ${note.text}
     } else if (adopt) {
       // Nothing to send: the Harness already started this turn, and its events are replayed from the one that opened it.
     } else {
-      let prompt = message;
-      if (fresh && history.length) prompt = withEarlierConversation(history, message);
       fix.texts.add(prompt); fix.since = Date.now();
       try {
         await Promise.race([
-          boundedRpc(runtime, 'session/prompt', { request: { requestId, sessionId, mode: 'queue', content: [{ type: 'text', text: prompt }, ...imageParts(images)] } }),
+          boundedRpc(runtime, 'session/prompt', { request: { requestId, sessionId, mode: 'queue', clientTimeZone: validTimeZone(clientTimeZone), content: [{ type: 'text', text: prompt }, ...imageParts(images)] } }),
           turn.ended.promise,
         ]);
       } catch (e) {
@@ -1981,13 +1995,11 @@ ${note.text}
   }
 
   /** The decision of context-fit.mjs for the message about to be sent, or null when the model server cannot count it. */
-  async function fitCheck({ runtime, route, sessionId, fresh, history, message }) {
+  async function fitCheck({ runtime, route, sessionId, fresh, prompt }) {
     const inst = localInstances().find(i => i.id === route.instanceId);
     if (!inst || !(route.contextWindow > 0)) return null;
-    const carried = fresh && history.length ? withEarlierConversation(history, message) : message;
-    if (carried.length < COUNT_ABOVE_CHARS) return null;
-    const count = text => countTokens({ baseUrl: inst.baseUrl, key: inst.key, model: inst.modelId, text });
-    let tokens = await count(carried);
+    if (prompt.length < COUNT_ABOVE_CHARS) return null;
+    const tokens = await countTokens({ baseUrl: inst.baseUrl, key: inst.key, model: inst.modelId, text: prompt });
     if (tokens == null) return null;
     const now = fresh ? null : await contextOf(runtime, sessionId);
     const window = now?.window || route.contextWindow;
@@ -1996,12 +2008,7 @@ ${note.text}
     // STRATA_COMPACTION_THRESHOLD_RATIO moves the pressure fraction the same way the generated profile tells the Harness to).
     const reply = localOutputBudget(window);
     const threshold = compactionThreshold(window, reply);
-    let verdict = decideFit({ window, pressure, messageTokens: tokens, threshold });
-    // The earlier conversation carried into a fresh session is what pushed it over: send the message alone instead.
-    if (verdict.action === 'too-large' && carried !== message) {
-      const alone = await count(message);
-      if (alone != null) { tokens = alone; verdict = decideFit({ window, pressure, messageTokens: alone, threshold }); }
-    }
+    const verdict = decideFit({ window, pressure, messageTokens: tokens, threshold });
     return { ...verdict, tokens, window, pressure };
   }
 
@@ -2368,16 +2375,21 @@ export function plainGoalError(e) {
   return 'The goal could not be changed right now. Try again in a moment.';
 }
 
-/** The Harness session of a chat that existed before the agent did (or moved folders) knows nothing; carry a bounded summary including prior tool actions. */
+// A fresh agent session has no earlier turns. Carry visible text verbatim, including
+// captions from multimodal messages, without replaying private reasoning or image data.
 export function withEarlierConversation(history, message) {
-  const rows = history.filter(m => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && (m.content.trim() || (Array.isArray(m.agentTools) && m.agentTools.length))).slice(-12);
-  if (!rows.length) return message;
-  const text = rows.map(m => {
+  const rows = [];
+  for (const m of history) {
+    if (m?.role !== 'user' && m?.role !== 'assistant') continue;
+    const body = typeof m.content === 'string' ? m.content : Array.isArray(m.content)
+      ? m.content.filter(p => p?.type === 'text' && typeof p.text === 'string').map(p => p.text).join('\n')
+      : '';
     const toolsNote = m.role === 'assistant' && Array.isArray(m.agentTools) && m.agentTools.length
       ? ` [tools: ${m.agentTools.slice(0, 8).map(t => `${t.name}${t.preview ? ` ${String(t.preview).slice(0, 80)}` : ''} (${t.state ?? 'done'})`).join(', ')}]`
       : '';
-    const body = m.content.length > 1500 ? `${m.content.slice(0, 1499)}…` : m.content;
-    return `${m.role}:${toolsNote} ${body}`.replace(':  ', ': ');
-  }).join('\n');
-  return `Earlier in this conversation, before you were given tools:\n${text}\n\nCurrent message:\n${message}`;
+    if (body.trim() || toolsNote) rows.push(`${m.role}:${toolsNote} ${body}`);
+  }
+  if (!rows.length) return message;
+  const text = rows.join('\n');
+  return `Earlier in this conversation:\n${text}\n\nCurrent message:\n${message}`;
 }

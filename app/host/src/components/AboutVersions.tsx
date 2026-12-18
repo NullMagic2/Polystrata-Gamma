@@ -13,5 +13,5 @@ export function AboutVersions() {
     const engine = shownEngineVersion(native, engineVersion);
     const [harnessVersion, setHarnessVersion] = useState<string | null>(null);
     useEffect(() => { let alive = true; api.get<{ harness?: { version?: string | null } }>('/api/agent/status').then(s => { if (alive) setHarnessVersion(s.harness?.version ?? null); }).catch(() => undefined); return () => { alive = false; }; }, []);
-    return <p className="settings-about-version"><strong>{tr("PolyStrata")} {app ?? ''}</strong>{engine ? <span className="muted"> · {tr("Engine")} {engine}</span> : null}{harnessVersion ? <span className="muted"> · {tr("Harness")} {harnessVersion}</span> : null}</p>;
+    return <p className="settings-about-version"><strong>{tr("PolyStrata")} {app ?? ''}</strong>{engine ? <span className="muted"> · {tr("Engine")} {engine}</span> : null}{harnessVersion ? <span className="muted"> · {tr("Harness")} {harnessVersion}</span> : null}<br/>Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya</p>;
 }

@@ -7,7 +7,7 @@ import { build } from 'esbuild';
 
 const root = resolve(import.meta.dirname, '..');
 const bundle = await build({
-  stdin: { contents: `import React from 'react'; import { renderToStaticMarkup } from 'react-dom/server'; import { Markdown } from './src/components/Markdown.tsx'; export const html = text => renderToStaticMarkup(React.createElement(Markdown, { text }));`, resolveDir: root, loader: 'ts' },
+  stdin: { contents: `import React from 'react'; import { renderToStaticMarkup } from 'react-dom/server'; import { Markdown } from './src/components/Markdown.tsx'; export const html = (text,preserveLines=false) => renderToStaticMarkup(React.createElement(Markdown, { text,preserveLines }));`, resolveDir: root, loader: 'ts' },
   bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic', external: ['katex', 'katex/dist/katex.min.css'],
   plugins: [{ name: 'stub', setup(b) {
     b.onResolve({ filter: /^\.\/ui$/ }, () => ({ path: 'ui', namespace: 'test-stub' }));
@@ -31,4 +31,10 @@ test('two trailing spaces or a backslash keep a line break', () => {
 test('a list, heading or code block right after a line still starts its own block', () => {
   const out = html('Intro\n- a\n- b\n## Head\ntext\n```\ncode\n```');
   assert.match(out, /<p>Intro<\/p><ul>/); assert.match(out, /<h2>Head<\/h2><p>text<\/p>/);
+});
+
+test('assistant prose keeps every single newline', () => {
+  const lines = Array.from({length:44}, (_,i) => (i+1)+' story line').join('\n');
+  assert.equal(html(lines,true).match(/<br\/>/g)?.length,43);
+  assert.equal(paragraphs(html('One\n\nTwo',true)),2);
 });

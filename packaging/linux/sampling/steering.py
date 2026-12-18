@@ -37,7 +37,7 @@ def integrate_steering(serve):
     before('                        except EngineNonFinite:', '''                                if (live is not None and live.pending is not None and not cancel.is_set()
                                         and not emb and not force and parser.state in ("reasoning", "content")
                                         and parser.clean and not detok.pending()):
-                                    correction = live.take(self.tok, parser.state, max_new - n)
+                                    correction = live.take(self.tok, parser, max_new - n)
                                     if correction is not None:
                                         break
 ''', '                        correction = None')

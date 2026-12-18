@@ -76,6 +76,15 @@ test('a model switch removes only foreign reasoning and replay state from the re
   assert.equal(chain[1].source.replayState.signature, 'opaque', 'the durable history is untouched');
 });
 
+test('only runtime notices are removed, including on resume and compaction', () => {
+  const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'The approval policy changed from "ask" to "never". Time sampled while preparing turn 1.' }] };
+  const messages = [{ ...user, source: { kind: 'user-approval' } }, user, { ...user, source: { kind: 'time-context' } }];
+  for (const purpose of [undefined, 'compaction']) {
+    assert.deepEqual(projectForeignReasoning({ messages, purpose }).messages, [user]);
+    assert.equal(messages.length, 3);
+  }
+});
+
 test('calibration is cleared when the session selects another model', () => {
   const session = { id: 'calibration', requestHeader: () => ({ tools: [] }) };
   const meter = { measure: () => ({ surfaceTokens: 500, totalTokens: 500, nodes: [{ seq: 1, heuristicTokens: 500, tokens: 500 }] }) };

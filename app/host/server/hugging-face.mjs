@@ -82,6 +82,12 @@ const localName = part=>part.name ?? basename(part.path);
 
 // Present one choice per complete set. Auxiliary weights cannot be installed as a model.
 export function modelFiles(siblings) {
+  return groupedModelFiles(siblings, true);
+}
+
+// Studio's installed snapshots have no Hub API response. Check the local
+// shard headers on selection, and keep hashes mandatory for every download.
+export function groupedModelFiles(siblings, requireHash) {
   const groups = new Map();
   for (const row of siblings ?? []) {
     const path = row.rfilename;
@@ -103,7 +109,7 @@ export function modelFiles(siblings) {
     parts.sort((a,b) => a.index-b.index);
     const bytes = parts.reduce((sum,p) => sum + p.bytes, 0);
     if (parts.length !== count || !Number.isSafeInteger(bytes) || !parts.every((p,i) =>
-      p.index === i+1 && Number.isSafeInteger(p.bytes) && p.bytes > 0 && /^[0-9a-f]{64}$/i.test(p.hash))) continue;
+      p.index === i+1 && Number.isSafeInteger(p.bytes) && p.bytes > 0 && (!requireHash || /^[0-9a-f]{64}$/i.test(p.hash)))) continue;
     files.push({name, path:parts[0].path, bytes, count, parts});
   }
   return files.sort((a,b) => a.bytes-b.bytes);
@@ -160,11 +166,12 @@ async function requestFile(url, fetcher, signal, token, range) {
 }
 
 const archFamilies = {
+  nemochonk:['nemochonk'],
   qwen4exp:['qwen4-35b-a3b','qwen','unsloth','swift','gyro','coder'],
   qwen35moe:['qwen36','ornith'], inkling2:['inkling-2-mini'], inkling2_loop:['inkling-2-mini'],
   hy_v4_flash:['hy4-flash'], qwen3vl_moe:[], qwen3moe:[], bailing_moe_v3:['ling-3.2-air']
 };
-function checkHeader(head) {
+export function checkHeader(head) {
   check(head.subarray(0,4).equals(Buffer.from('GGUF')), incompatible);
   const tag = Buffer.from('general.architecture'), pos = head.indexOf(tag);
   if (pos < 8 || head.readBigUInt64LE(pos-8) !== BigInt(tag.length)) return;
@@ -203,11 +210,24 @@ function polyMatch(catalog, repo, path, file) {
   for (const family of catalog?.families ?? []) {
     for (const version of family.sizes ?? []) {
       const source=version.polyHub;
-      if (!version.polyEngine || !source || source.repo.toLowerCase()!==repo.toLowerCase()) continue;
+      if (!version.polyEngine || !source) continue;
+      // NemoChonk mirrors may rename or nest the same weights. Without a
+      // Hub listing (offline resume), require the original repo and path.
+      const byDigest=source.arch==='nemochonk' && !!file;
+      if (!byDigest && source.repo.toLowerCase()!==repo.toLowerCase()) continue;
       const [expected]=modelFiles(source.siblings);
-      if (!expected || expected.count!==source.siblings.length || expected.path!==path) continue;
-      if (file && (file.count!==expected.count || !expected.parts.every((p,i)=>
-        p.path===file.parts[i].path && p.bytes===file.parts[i].bytes && p.hash===file.parts[i].hash.toLowerCase()))) continue;
+      if (!expected || expected.count!==source.siblings.length || (byDigest ? file.path : expected.path)!==path) continue;
+      if (file && (file.count!==expected.count || file.parts.length!==expected.count || !expected.parts.every((p,i)=>
+        (byDigest || p.path===file.parts[i].path) && p.bytes===file.parts[i].bytes && p.hash===file.parts[i].hash.toLowerCase()))) continue;
+      if (byDigest) {
+        // Fetch from the selected revision, but install under the names required by the engine.
+        expected.path=file.path;
+        expected.name=file.name;
+        expected.parts.forEach((p,i)=>{
+          p.name=basename(p.path);
+          p.path=file.parts[i].path;
+        });
+      }
       // Exact digest verification also covers Poly architectures outside Control's probe list.
       for (const p of expected.parts) p.polyVerified=true;
       const status=family.available===false || version.needsNewerEngine || version.offered===false ? 'unsupported':'verified';
@@ -238,7 +258,7 @@ export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSigna
   headers(token);
   const cached=metadataCache.get(cacheKey(repo,token));
   let listing=!fresh && cached?.expires>Date.now() ? cached.listing : await hubFiles(repo,fetcher,signal,token);
-  if(fresh==='resume' && listing.revision!==sha){
+  if(listing.revision!==sha && (fresh==='resume' || polyMatch(catalog,repo,path)?.revision===sha)){
     const pinned=await metadata('/'+repo+'/revision/'+sha+'?blobs=true',fetcher,signal,token);
     listing={revision:pinned.sha,files:modelFiles(pinned.siblings),projectors:projectorFiles(pinned.siblings),restricted:!!(pinned.private || pinned.gated)};
   }
@@ -277,6 +297,12 @@ export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSigna
       if(e.message===incompatible)status='unsupported';
       else throw e;
     }
+  }
+  // A matching architecture can use the custom-build route. Only the
+  // catalog matches above are verified builds. Do not mutate cached listings.
+  if (arch==='nemochonk') {
+    if (!family) status='unsupported';
+    return {file:{...file,arch}, info:{status,family,arch,extra:0}, restricted:listing.restricted};
   }
   const version=available.find(f=>f.family===family)?.sizes.find(v=>v.model===model);
   const compatible=pin ? [pin] : pins.filter(row=>row.family===family && (!model || row.model===model));
@@ -439,7 +465,15 @@ export async function hubSelection(control, download, signal, catalog) {
     check(paths.length===set.parts.length && set.parts.every((p,i)=>paths[i]===join(dir,localName(p))),integrity);
     if(file.projector)check(match.projectors.some(([sha,size,name])=>file.projector.hash===sha &&
         file.projector.bytes===size && file.projector.name===name),integrity);
+    if (match.info.arch === 'nemochonk') options.context = 32768;
+    if (family === 'nemochonk-maya') options.drafting = 'auto';
     return {...options,family,model,gguf_dir:dir};
+  }
+  if (file?.arch==='nemochonk') {
+    // Each conversion needs its own config and tokenizer, even at the same bit depth.
+    const id=createHash('sha256').update(file.parts.map(p=>p.hash).join('')).digest('hex').slice(0,16);
+    return {...options,family:'nemochonk',model:'hf-'+id,context:32768,gguf_dir:dir,
+      custom_label:customLabel(basename(file.name).replace(/\.gguf$/i,''))};
   }
   const flash=file && pinFor(file);
   if(flash && ['qwen','coder','swift','gyro','unsloth'].includes(flash.family)) return {...options,family:flash.family,model:flash.model,gguf_dir:dir};

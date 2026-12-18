@@ -1,24 +1,32 @@
 # Polystrata-γ
 
+Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya
+
+The NemoChonk Maya-L catalog entry uses Project Maya 1.2.23 with MTP drafting and optional vision. NemoChonk Preview Q4_K_M and Q6_K downloads use the same Maya-L backend with hybrid CPU and GPU processing. Gamma reuses the installed GGUF files. Experimental [NemoChonk support](packaging/linux/nemochonk/README.md) for AMD gfx1100 is available through the model manager.
+
 Polystrata-γ is a fork of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) for running large language models on your Linux desktop. In Studio, you can choose a model, see how much RAM and graphics memory is free, and start a chat. If you already use Strata, Gamma can reuse your local model library.
 
+- **Lightweight Auto mode.** On local models with tool support, Auto starts ordinary chats with a small set of tools. It can open a web page, check the current time, run installed programs or load more tools as needed. Manual and Plan keep their permission checks.
+- **Local GGUF discovery.** Compatible models already downloaded with Unsloth Studio or stored in the Hugging Face cache appear in the model picker. Gamma uses the existing files in place.
+- **NemoChonk chat.** In Auto mode, a new text chat in the default workspace skips the agent instructions when the installed template only accepts text. Projects, attachments, commands and existing agent sessions still use the agent.
+- **Live corrections.** In a local Qwen4 or NemoChonk text chat, type a clarification while a response streams and press **Ctrl+Enter** or click the correction button. Gamma keeps the text already shown and continues the same response. Image and tool requests follow their existing workflows.
 - **Token drafting.** Choose a drafting mode in **Models** or **Expert settings**. Depending on the model, format and hardware, you can use DFlash2, MTP or DFly2. A drafter proposes several tokens at a time for the main model to verify, which can speed up generation.
 - **Integrated desktop and chat.** Gamma restores the graphical interface that upstream PolyStrata removed. You can open the app, choose a model from your existing Strata library, set aside memory for other apps, and chat in the same window. [Upstream release notes](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.1)
 - **LoRA adapters.** In **Models**, choose a GGUF adapter trained for your base model and set its strength. The model manager provides an adapter selector across model families. Compatible gfx1100 engines apply the adapter in memory, so you only need one copy of the model on disk. Support depends on the model format and the tensors the adapter changes.
 - **Automatic desktop rendering.** Gamma lets WebKit and Mesa select rendering from the system’s EGL/GBM capabilities, including custom kernel drivers. If window startup fails, Gamma retries once with software rendering, smooth scrolling and simpler visual effects. [Rendering and troubleshooting](docs/GAMMA_RENDERING.md).
-- **Generation settings.** Adjust temperature and the DRY repetition penalty in **Models** or **Settings → Models**. The sliders move in steps of 0.1. Expand **DRY settings** to adjust the base, allowed repetition and history. Save once to use the settings across local models.
+- **Generation settings.** Use the model’s default temperature or set your own temperature and DRY repetition penalty in **Models** or **Settings → Models**. The sliders move in steps of 0.1. Expand **DRY settings** to adjust the base, allowed repetition and history. Save once to use the settings across local models.
 
 ![Polystrata-γ Studio showing an installed Qwen4 model and live VRAM and RAM readings](docs/images/polystrata-gamma-model-manager.png)
 
 ## Install on Linux
 
-Download **one** amd64 (x86-64) installer from [Gamma revision 46](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-46). All three include the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
+Download **one** amd64 (x86-64) installer from [Gamma revision 61](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-61). All three include the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
 
 | Distribution | Installer |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | `polystrata-gamma_0.2.28+poly.14-46+ubuntu_amd64.deb` |
-| Linux Mint 22.3 | `polystrata-gamma_0.2.28+poly.14-46+linuxmint22.3_amd64.deb` |
-| Debian 13 | `polystrata-gamma_0.2.28+poly.14-46+debian13_amd64.deb` |
+| Ubuntu 24.04 LTS or 26.04 LTS | `polystrata-gamma_0.2.28+poly.14-61+ubuntu_amd64.deb` |
+| Linux Mint 22.3 | `polystrata-gamma_0.2.28+poly.14-61+linuxmint22.3_amd64.deb` |
+| Debian 13 | `polystrata-gamma_0.2.28+poly.14-61+debian13_amd64.deb` |
 
 Save the matching installer and `SHA256SUMS` in an empty folder. Open a terminal there and run
 
@@ -56,9 +64,13 @@ You can still view earlier thinking in saved chats. Gamma leaves it out of follo
 
 Under **Settings → Power saving**, choose **Quiet**, **Balanced** or **Maximum performance**. Quiet and Balanced let idle CPU workers sleep sooner on compatible engines. The change applies on the next local model load and leaves system power settings unchanged. Maximum performance keeps the engine defaults.
 
+## Using tools in Auto
+
+For coding tasks the agent uses the system shell. Install the programs you need, such as Python 3, a C or C++ compiler, Rust, gprof or Valgrind. The browser uses a separate profile in an installed Chrome, Edge or Chromium. To select a particular browser executable, set `STRATA_BROWSER_PATH` to its absolute path before starting Gamma. Chat-only mode stays tool-free.
+
 ## Memory and storage
 
-In **Models**, choose your conversation length up to the model’s maximum. When **Offload context to RAM** is available, choose how much of that history stays on the GPU. For example, a 384K conversation can keep 32K on the GPU and use RAM for up to 352K more tokens. Longer prompts can take more time to process.
+In **Models**, choose your conversation length up to the model’s maximum. When **Offload context to RAM** is available, choose how much of that history stays on the GPU. For example, a 384K conversation can keep 32K on the GPU and use RAM for up to 352K more tokens. In Auto, the bundled Qwen4 Poly engine stages long prompt reads on the GPU and uses a block cache backed by RAM beyond 32K tokens. Manual splits keep the placement you select.
 
 **RAM for offloading** sets a shared budget for context and Engram across local models. Automatic uses 40% of system RAM. You can choose a custom limit up to 90%, and Gamma remembers it.
 

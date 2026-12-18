@@ -127,6 +127,18 @@ export async function startScriptedWorker({ port = 0, chunkDelayMs = 40, model =
     // Only this prompt's own tool results count: a chat that has run tools before carries older ones.
     const promptAt = messages.findLastIndex(m => m.role === 'user' && /SCRIPT:/.test(text(m)));
     const toolMessages = messages.slice(promptAt + 1).filter(m => m.role === 'tool');
+    if (directive?.[1] === 'browse' && body.tools?.length) {
+      if (!toolMessages.length) return toolCall('mcp__browser__browser_navigate', { url: directive[2].trim() });
+      if (toolMessages.length === 1 && body.tools.some(t => t.function.name === 'mcp__browser__browser_snapshot')) {
+        return toolCall('mcp__browser__browser_snapshot', {});
+      }
+    }
+    if (directive?.[1] === 'loadread' && body.tools?.length) {
+      if (!toolMessages.length) return toolCall('load_tools', { group: 'workspace' });
+      if (toolMessages.length === 1 && body.tools.some(t => t.function.name === 'read')) {
+        return toolCall('read', { file_path: directive[2].trim() });
+      }
+    }
     if (last.role === 'tool' && ['retrywrite', 'retryshell'].includes(directive?.[1]) && toolMessages.length === 1 && /escalation available/.test(text(last))) {
       const [file, ...rest] = (directive[2] ?? '').trim().split(/\s+/);
       const value = rest.join(' ') || 'run';

@@ -13,16 +13,19 @@ _turns = {}
 class Turn:
     pending = None
 
-    def take(self, tokenizer, state, remaining):
+    def take(self, tokenizer, parser, remaining):
         item = self.pending
         if item is None:
             return None
         # Never tokenize user input as template control tokens. Keep an open
         # thought open, but give a correction during visible output a user role.
         text = item.text
-        if state == "reasoning":
+        user_turn = getattr(parser, "live_user_tokens", None) if parser.state == "content" else None
+        if parser.state == "reasoning":
             cue = "\n\n[User clarification received during this response: " + json.dumps(text, ensure_ascii=False) + "]\n\n"
             extra = tokenizer.encode(cue, parse_special=False, plain=[(0, len(cue))])
+        elif user_turn:
+            extra = user_turn(tokenizer, text)
         else:
             extra = (tokenizer.encode("<|im_end|>\n<|im_start|>user\n", parse_special=True)
                      + tokenizer.encode(text, parse_special=False, plain=[(0, len(text))])
@@ -34,6 +37,8 @@ class Turn:
             item.accepted = len(extra) + 1 <= remaining
             item.done.set()
         if item.accepted:
+            if user_turn:
+                parser.start_reply()
             return ({"text": item.text, "at": datetime.now(timezone.utc).isoformat(),
                      "id": "steer-" + uuid.uuid4().hex}, extra)
         return None

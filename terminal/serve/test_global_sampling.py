@@ -31,7 +31,8 @@ class Engine:
 class SamplingTests(unittest.TestCase):
     def test_defaults_and_edits(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, XDG_CONFIG_HOME=directory):
-            self.assertEqual(sampling.read_defaults(), sampling.DEFAULTS)
+            self.assertNotIn("temperature", sampling.read_defaults())
+            self.assertEqual(sampling.read_defaults()["dry_multiplier"], 0)
             path = Path(directory) / "polystrata/sampling.json"
             path.parent.mkdir()
             path.write_text(json.dumps(dict(sampling.DEFAULTS, dry_allowed_length=4, temperature=0)))

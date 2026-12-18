@@ -126,18 +126,22 @@ test('reading reports only uncached work and does not assume a new send is readi
   assert.equal(L.activeStatusWords(waiting, 0, { enginePhase: 'reading' }), 'Reading your message…');
 });
 
-test('local history only rolls over in blocks and retains at least 40 messages', async () => {
+test('local text retains a stable prefix beyond 40 messages without bringing back old pictures', async () => {
   const { localHistoryWindow } = await loadTs('lib/local-history.ts');
   const rows = Array.from({ length: 96 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: String(i) }));
+  rows[1].content = 'a'.repeat(130000) + 'END';
   let previous = [];
-  let resets = 0;
   for (let i = 2; i <= rows.length; i += 2) {
     const current = localHistoryWindow(rows.slice(0, i));
-    assert.deepEqual(current.slice(-40), rows.slice(Math.max(0, i - 40), i));
-    assert.ok(current.length <= 48);
-    if (previous.length && current[0] !== previous[0]) resets++;
-    else assert.deepEqual(current.slice(0, previous.length), previous);
+    assert.deepEqual(current, rows.slice(0, i));
+    assert.deepEqual(current.slice(0, previous.length), previous);
     previous = current;
   }
-  assert.equal(resets, 6);
+  rows[0].photos = ['old'];
+  rows[94].photos = ['new'];
+  const current = localHistoryWindow(rows);
+  assert.equal(current[0].photos, undefined);
+  assert.deepEqual(rows[0].photos, ['old']);
+  assert.deepEqual(current[94].photos, ['new']);
+  assert.equal(current[1].content, rows[1].content);
 });

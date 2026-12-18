@@ -384,6 +384,13 @@ test('browser: the tool server is found in the agent component; the screen can s
   } finally { cleanup(dir); }
 });
 
+test('browser discovery respects an explicit Chromium executable and ignores missing paths', () => {
+  const path = join(tmpdir(), 'custom-chromium');
+  const options = { platform: 'linux', exists: file => file === path || file === '/usr/bin/chromium' };
+  assert.equal(findBrowser({ ...options, env: { STRATA_BROWSER_PATH: path } }).path, path);
+  assert.equal(findBrowser({ ...options, env: { STRATA_BROWSER_PATH: path + '-missing' } }).path, '/usr/bin/chromium');
+});
+
 const browserNow = findBrowser();
 const playwrightCli = HARNESS ? findPlaywrightMcp(HARNESS) : null;
 // Opt-in: it starts a real (headless) Chrome, which a test run must not do on someone's PC unasked.
@@ -407,7 +414,8 @@ test('real browser: the assistant opens a local page in the person\'s Chrome or 
   t.after(async () => { await bridge.close(); await worker.close(); cleanup(dir); });
   const go = async (chatId, tool, args, mode, answer) => {
     const frames = [];
-    await bridge.runTurn({ chatId, message: `SCRIPT:call ${tool} ${JSON.stringify(args)}`, workspacePath: ws, mode, onFrame: f => {
+    const message = mode === 'bypass' ? 'SCRIPT:browse ' + args.url : 'SCRIPT:call ' + tool + ' ' + JSON.stringify(args);
+    await bridge.runTurn({ chatId, message, workspacePath: ws, mode, requestId: mode === 'bypass' ? 'req-light-browser' : undefined, onFrame: f => {
       frames.push(f);
       if (answer && f.type === 'agent-tool' && f.tool.state === 'proposed') void bridge.approve({ chatId, callId: f.tool.id, decision: answer }).catch(() => {});
     } });
@@ -419,8 +427,16 @@ test('real browser: the assistant opens a local page in the person\'s Chrome or 
   assert.ok(denied.some(c => c.state === 'proposed' && /Open the web page/.test(c.effect ?? '')), 'Manual asked first');
   const opened = await go('b2', 'mcp__browser__browser_navigate', { url }, 'manual', 'approve');
   assert.ok(opened.some(c => c.state === 'proposed'));
-  assert.equal(opened.at(-1).state, 'done');
+  assert.equal(opened.at(-1).state, 'done', opened.at(-1).result);
   const looked = await go('b2', 'mcp__browser__browser_snapshot', {}, 'manual', 'approve');
   assert.ok(!looked.some(c => c.state === 'proposed'), 'looking at the page does not ask');
   assert.match(looked.at(-1).result, /Hello from the browser test/);
+  const at = worker.requests.length;
+  const auto = await go('b3', 'mcp__browser__browser_navigate', { url }, 'bypass');
+  assert.ok(worker.requests[at].toolNames.includes('mcp__browser__browser_navigate'));
+  assert.ok(!worker.requests[at].toolNames.includes('mcp__browser__browser_click'));
+  assert.ok(worker.requests.at(-1).toolNames.includes('mcp__browser__browser_click'));
+  assert.equal(auto.filter(c => c.state === 'done').length, 2);
+  assert.equal(auto.at(-1).state, 'done', auto.at(-1).result);
+  assert.match(auto.at(-1).result, /Hello from the browser test/);
 });

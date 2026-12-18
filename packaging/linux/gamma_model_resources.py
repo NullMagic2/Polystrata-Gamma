@@ -80,6 +80,9 @@ def run_converter(argv):
 
 
 def ensure(package, root, kind):
+    if kind == "nemoMtp":
+        import nemo_mtp
+        return nemo_mtp.ensure(root)
     manifest = json.loads((package / 'integrations/model-resources.json').read_text())
     recipe = manifest[kind]
     marker = root / ('.' + kind + '.json')

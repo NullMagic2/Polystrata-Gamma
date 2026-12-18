@@ -34,7 +34,7 @@ if _poly_os.environ.get("POLYSTRATA_ROOT") and "--config" in _poly_sys.argv:
         _poly_config = _poly_json.loads(_PolyPath(_poly_sys.argv[_poly_index]).read_text())
     except (OSError, ValueError, IndexError):
         _poly_config = {}
-    if _PolyPath(str(_poly_config.get("exe", ""))).name == "strata-poly":
+    if _PolyPath(str(_poly_config.get("exe", ""))).name in ("strata-poly", "maya-nemochonk"):
         _poly_root = _PolyPath(_poly_os.environ["POLYSTRATA_ROOT"])
         _poly_python = str(_poly_root / "python/bin/python3")
         _poly_os.execv(_poly_python, [_poly_python, str(_poly_root / "serve/server.py"), *_poly_sys.argv[1:]])
@@ -6813,7 +6813,7 @@ class Service:
                                 if (live is not None and live.pending is not None and not cancel.is_set()
                                         and not emb and not force and parser.state in ("reasoning", "content")
                                         and parser.clean and not detok.pending()):
-                                    correction = live.take(self.tok, parser.state, max_new - n)
+                                    correction = live.take(self.tok, parser, max_new - n)
                                     if correction is not None:
                                         break
                         except EngineNonFinite:

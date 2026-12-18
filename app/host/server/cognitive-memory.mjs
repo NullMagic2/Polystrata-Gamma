@@ -70,6 +70,28 @@ function lightStem(word) {
     .replace(/(?:es|ed|s)$/u, '');
 }
 
+// Vector ranking deliberately has high recall. Automatic injection also
+// needs a subject in common. Generic request words and numbers do not count.
+const filler = new Set(('about after again also before could from have help into just like line lines make need nice please tell that their them then these this want what when where which with would write your ' +
+  'ainda algo com como conte esse essa esta fazer mais para pode quero sobre uma você escreva linhas').split(' '));
+function subjects(text) {
+  return new Set(tokenize(text).filter(w => !filler.has(w) && /\p{L}/u.test(w) && (w.length >= 3 || CONCEPT_LOOKUP.has(w) || /[^\p{Script=Latin}]/u.test(w))).map(lightStem));
+}
+
+export function relevantMemory(memory, message) {
+  const { kind, scope, title, tags = [], content } = memory;
+  const project = /\b(?:code|coding|debug|file|folder|project|repository|repo|build|compile|bug|api|database|test|tests|function|validation|implementation|commit|git|python|javascript|rust|arquivo|código|pasta|projeto|repositório|compilar|teste|função)\b|[\w-]+\.\w{1,7}\b|\w+\(\)/iu;
+  const aboutProject = project.test(message);
+  const standing = kind === 'convention' || kind === 'preference';
+  if (standing && (aboutProject || (scope === 'global' && !project.test(title + ' ' + content)))) return true;
+  const query = subjects(message);
+  const topic = subjects([title, ...tags].join(' '));
+  if ([...topic].some(term => query.has(term))) return true;
+  // A short mention buried in a long note is weak evidence on its own.
+  const body = subjects(content);
+  return [...query].filter(term => body.has(term)).length >= 2;
+}
+
 function hashFeature(feature, seed = 0) {
   let h = (0x811c9dc5 ^ seed) >>> 0;
   for (let i = 0; i < feature.length; i++) {
@@ -464,14 +486,14 @@ export function createCognitiveMemoryStore({ dataDir }) {
    */
   function recallForFirstTurn({ message = '', workspacePath = '', maxChars = 2200 } = {}) {
     const standing = recall({ query: '', workspacePath, limit: 4, touch: false })
-      .filter(m => m.kind === 'convention' || m.kind === 'preference' || m.kind === 'architecture');
+      .filter(m => m.kind === 'convention' || m.kind === 'preference');
     const queryHits = String(message ?? '').trim()
-      ? recall({ query: message, workspacePath, limit: 5, touch: true })
+      ? recall({ query: message, workspacePath, limit: 10, touch: false })
       : [];
     const seen = new Set();
     const merged = [];
     for (const m of [...standing, ...queryHits]) {
-      if (seen.has(m.id)) continue;
+      if (seen.has(m.id) || !relevantMemory(m, message)) continue;
       seen.add(m.id);
       merged.push(m);
     }
@@ -484,7 +506,9 @@ export function createCognitiveMemoryStore({ dataDir }) {
       const entry = `- (${m.kind}) ${m.title}: ${m.content.replace(/\s+/g, ' ').trim()}${staleTag}`;
       if (lines.join('\n').length + entry.length + 1 > maxChars) continue;
       lines.push(entry);
+      ensureDb().stmtBumpUse.run(m.id);
       used.push({ id: m.id, title: m.title, kind: m.kind, stale: m.stale });
+      if (used.length === 5) break;
     }
     if (!used.length) return { block: '', memories: [] };
     return { block: lines.join('\n'), memories: used };

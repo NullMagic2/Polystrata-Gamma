@@ -29,7 +29,7 @@ import { NativeDeleteDialog } from './NativeDelete';
 import { plainFailureText } from '../lib/plain-errors';
 import { api } from '../lib/client';
 import { go, setSettingsSection, selectRemoteModel, pushToast } from '../lib/store';
-import { installedListPending, nativeAction, useNative, type NativeJob } from '../lib/native';
+import { installedListPending, nativeAction, useNative, type NativeJob, type NativeState } from '../lib/native';
 import { tuneEffective } from '../lib/native-tune';
 import { tunedFields } from '../lib/tune-values';
 import { shownVision, steadyNoReader } from '../lib/pictures-choice';
@@ -63,8 +63,23 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const [toastedJob, setToastedJob] = useKept('models.toasted', ''), [appliedSig, setAppliedSig] = useState('');
     const presetPending = useRef(false), visionPicks = useRef(new Map<string, string>());   // Read pictures per version: what the person set, or what the version opened with; later reports of the host never overwrite it
     const [deleting, setDeleting] = useState<string | null>(null);
-    const catalog = nativeCatalogModels(native?.catalog?.families ?? [], native?.installed?.models);
-    const readyIds = useMemo(() => new Set((native?.installed?.models ?? []).filter(m => m.ready && !m.retired).map(m => m.model)), [native?.installed?.models]);
+    type LibraryRow = NonNullable<NativeState['installed']>['models'][number] & {studioId?: string};
+    const [studio, setStudio] = useState<LibraryRow[]>([]);
+    useEffect(() => {
+        if (!native?.packaged || !native.available) return;
+        let active = true;
+        api.get<{models: LibraryRow[]}>('/api/native/studio').then(({models}) => {
+            if (active) setStudio(models);
+        }).catch(() => {}); // Optional local caches must never block the regular library.
+        return () => { active = false; };
+    }, [native?.packaged, native?.available, manage]);
+    const downloaded = useMemo<LibraryRow[]>(() => {
+        const existing = native?.installed?.models ?? [];
+        return [...existing, ...studio.filter(s => !existing.some(m =>
+            m.model === s.model || (m.ready && m.custom && m.display_name === s.display_name)))];
+    }, [native?.installed?.models, studio]);
+    const catalog = nativeCatalogModels(native?.catalog?.families ?? [], downloaded);
+    const readyIds = useMemo(() => new Set(downloaded.filter(m => m.ready && !m.retired).map(m => m.model)), [downloaded]);
     const families = installedCatalog(catalog, readyIds);
     const selectedFamily = families.find(f => f.family === family || f.sizes.some(size => size.sourceFamily === family)) ?? families[0], selectedSize = selectedFamily?.sizes.find(s => s.id === size) ?? selectedFamily?.sizes[0];
     const isHy4Selected = isNativeStrataFamily(selectedFamily?.family);        // Hy4-Flash, Inkling-2-Mini or Ling-3.2-Air: a native program, none of the Flash-Next options
@@ -78,14 +93,14 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const draftLayerValue = !!q4 && draftLayerLocked ? 'off' : lingMtp, draftLayerWords: Record<string, string> = { auto: 'Auto (recommended)', on: 'MTP', off: 'Off' };
     const lingNoEngine = !!ling && ling.engine_exists === false;        // this make of card has no Ling engine yet (Intel until SYCL exists): the download would be for nothing
     const isGgufSelected = selectedFamily?.family === HY4_FAMILY && selectedSize?.format === 'gguf';        // AngelSlim's Hy4-Flash GGUF build (NVIDIA): its own Context-memory choice (INT8 or FP16)
-    const installed = native?.installed?.models.find(m => m.model === selectedSize?.id), listPending = installedListPending(native);
+    const installed = downloaded.find(m => m.model === selectedSize?.id), listPending = installedListPending(native);
     // The sizes this model offers for the conversation context; it opens at 128K (or its largest size when that is smaller).
     const listedContexts = (isQ4Selected ? (q4?.contexts?.length ? q4.contexts : qwen4Contexts(selectedSize?.model)) : null) ?? native?.catalog?.contexts ?? [8192, 32768, 65536, 131072, 262144];        // Qwen4: its own menu, one maximum per source (qwen4_fit.contexts_for: UD GGUF up to 1M, .strata up to 512K)
     const contextList = contextSizes(listedContexts,installed?.modelLimit);
     const maxContext = installed?.modelLimit ?? (isQ4Selected && contextList.length ? Math.max(...contextList) : undefined);
     useEffect(() => { if (maxContext && context > maxContext) setContext(maxContext); }, [maxContext,context]);
     // The model that is running is shown as running, with Unload: not offered for loading again.
-    const downloaded = native?.installed?.models ?? [], allSizes = catalog.flatMap(f => f.sizes);
+    const allSizes = catalog.flatMap(f => f.sizes);
     // A DeepSeek model of an earlier PolyStrata (Control: no longer run): one line with where its files are, nothing to load or delete here.
     const retiredModels = downloaded.filter(m => m.retired);
     const library = downloaded.filter(m => !m.retired && (m.ready || m.diskGb || m.custom));
@@ -113,11 +128,11 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     // After a tuning, Expert mode shows the values the tuning set (the active preset's), not the ones the model was prepared with.
     const [tunedNow, setTunedNow] = useState<{ name: string; fields: ReturnType<typeof tunedFields> } | null>(null);
     useEffect(() => {
-        if (!selectedSize || !installed?.ready || isHy4Selected) { setTunedNow(null); return; }
+        if (!selectedSize || !installed?.ready || installed.studioId || isHy4Selected) { setTunedNow(null); return; }
         let alive = true;
         tuneEffective(selectedSize.id, resourceProfile, selectedSize.images ? vision : 'no').then(t => { if (alive) setTunedNow(t.applied && t.preset ? { name: t.preset.name, fields: tunedFields(t.changed) } : null); }).catch(() => { if (alive) setTunedNow(null); });
         return () => { alive = false; };
-    }, [selectedSize?.id, installed?.ready, resourceProfile, vision, native?.jobs.filter(j => j.state === 'done').length]);
+    }, [selectedSize?.id, installed?.ready, installed?.studioId, resourceProfile, vision, native?.jobs.filter(j => j.state === 'done').length]);
     useEffect(() => { if (tunedNow?.fields.kv) setKv(tunedNow.fields.kv as typeof kv); if (tunedNow?.fields.lowRam) setLowRam(tunedNow.fields.lowRam as typeof lowRam); }, [tunedNow]);
     const active = native?.jobs.find(j => j.state === 'running');
     // Catalog groups share quantization names. A remembered job must still belong
@@ -281,7 +296,16 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const needsDraftFile = !installed?.polyDraftReady && (selectedSize?.polyDraftExternal && selectedDraft !== 'off' || selectedSize?.polyDflash2 && selectedDraft === 'dflash2');
     const picturesByLoad = fetchesPictures(selectedSize, native?.packaged);
     async function load() { if (!selectedSize || !installed?.ready)
-        return; setPlan(null); setDrafterGb(null); await perform(async () => { if (installed?.ready && !needsDraftFile && context === installed.context && (!selectedSize?.images || vision === 'no' || picturesByLoad || installed.images && installed.images !== 'off') && (!installed.kv || kv === installed.kv || kv === tunedNow?.fields.kv) && (lowRam === (installed.lowRamMode ?? 'auto') || lowRam === tunedNow?.fields.lowRam) && !((isLingSelected || isQ4Selected) && lingMtp === 'on' && installed.draftLayer === false) && !(q4Own && !q4BundledLoop && q4Loop !== 'off' && installed.q4Loop === 'off')) {
+        return; setPlan(null); setDrafterGb(null); await perform(async () => {
+        const studioId = installed.studioId ?? (context !== installed.context && installed.model.startsWith('nemochonk-studio-')
+            ? installed.model.slice('nemochonk-studio-'.length) : undefined);
+        if (studioId) {
+            const result = await nativeAction<NativeJob>('operations', { kind: 'studio-import',
+                args: { id: studioId, model: installed.model, context, resourceProfile, drafting: selectedDraft } });
+            setJobId(result.id);
+            return;
+        }
+        if (installed?.ready && !needsDraftFile && context === installed.context && (!selectedSize?.images || vision === 'no' || picturesByLoad || installed.images && installed.images !== 'off') && (!installed.kv || kv === installed.kv || kv === tunedNow?.fields.kv) && (lowRam === (installed.lowRamMode ?? 'auto') || lowRam === tunedNow?.fields.lowRam) && !((isLingSelected || isQ4Selected) && lingMtp === 'on' && installed.draftLayer === false) && !(q4Own && !q4BundledLoop && q4Loop !== 'off' && installed.q4Loop === 'off')) {
         const loadValues: Record<string, any> = {
             ...offloadValues,
             ...(selectedDraft ? { drafting: selectedDraft, ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(isQ4Selected && q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? {q4_loop:q4Loop} : {}) } : isLingSelected && (lingMtp !== (installed?.lingMtp ?? 'auto') || lingSkip !== (installed?.lingSkip ?? 'off')) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { ling_mtp: lingMtp } : {}), ...(lingSkip !== (installed?.lingSkip ?? 'off') ? { ling_skip: lingSkip } : {}) } : isQ4Selected && (lingMtp !== (installed?.lingMtp ?? 'auto') || (q4Own && q4Loop !== (installed?.q4Loop ?? 'off'))) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { q4_mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? { q4_loop: q4Loop } : {}) } : {}),
@@ -335,7 +359,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
        <span className="native-manage-title"><strong>{rowTitle}</strong><span className={loaded ? 'version-tag version-tag--have' : m.custom ? 'version-tag version-tag--custom' : 'version-tag'}>{tr(loaded ? 'Loaded' : !m.ready ? 'On disk' : m.custom && !m.hubManaged ? 'Local' : 'Downloaded')}</span></span>
        {rowSub ? <small>{rowSub}</small> : null}
      </span>
-     <span className="native-manage-actions"><Btn size="sm" variant="secondary" disabled={!!active || !v || !m.ready} onClick={() => { if (v) { if (fam) setFamily(fam.family); setSize(v.id); } go('models'); }}>{tr(isCurrent ? 'Selected' : 'Use version')}</Btn><Btn size="sm" variant="danger" disabled={!!active} onClick={() => setDeleting(m.model)}>{tr('Delete')}</Btn></span>
+     <span className="native-manage-actions"><Btn size="sm" variant="secondary" disabled={!!active || !v || !m.ready} onClick={() => { if (v) { if (fam) setFamily(fam.family); setSize(v.id); } go('models'); }}>{tr(isCurrent ? 'Selected' : 'Use version')}</Btn>{!m.studioId && !m.model.startsWith('nemochonk-studio-') && <Btn size="sm" variant="danger" disabled={!!active} onClick={() => setDeleting(m.model)}>{tr('Delete')}</Btn>}</span>
     </div>; }))}</div> : <p className="small muted native-manage-empty">{tr("No downloaded models")}</p>)}
     <div className="studio-files">
         <section className="st-card"><h2 className="h4">{tr("Model files")}</h2><code className="native-path">{native?.downloadDirectory ?? installed?.dataFolder ?? native?.installed?.data_folder ?? tr('Choose an installation')}</code><div className="model-files__actions"><Btn size="sm" variant="secondary" onClick={() => { setSettingsSection('Storage'); go('settings'); }}>{tr("Storage settings")}</Btn><Btn size="sm" variant="secondary" onClick={() => { onOtherModels(); }} className="other-models">{tr("Other local models\u2026")}</Btn></div></section><div className="native-api-link"><Btn size="sm" variant="ghost" icon="link" onClick={() => { setSettingsSection('Models'); go('settings'); }}>{tr("Connect an API model")}</Btn></div>
@@ -384,7 +408,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
             <div className="studio-fields">
        <div className="native-choice__col"><span className="native-choice__label">{tr("Context")}</span><Select ariaLabel={tr("Conversation context")} value={String(context)} options={contextChoices(contextList, Math.min(context,maxContext ?? context)).map(n => ({ value: String(n), label: n >= 1048576 && n % 1048576 === 0 ? `${n / 1048576}M` : n % 1024 === 0 ? `${n / 1024}K` : `${n.toLocaleString()} tokens` }))} onChange={n => { setContextPicked(true); setContext(Number(n)); }}/></div>
        {tr(!draftingChoices && draftLayerShown ? <div className="native-choice__col"><span className="native-choice__label">{tr("Drafting")}</span><Select ariaLabel={tr("Drafting")} value={draftLayerValue} disabled={!!active || draftLayerLocked} options={['auto', 'on', 'off'].map(v => ({ value: v, label: tr(draftLayerWords[v]) }))} onChange={v => setLingMtp(String(v))}/></div> : null)}
-       {tr(draftingChoices ? <div className="native-choice__col"><span className="native-choice__label">{tr("Drafting")}</span><Select ariaLabel={tr("Drafting")} value={selectedDraft ?? 'auto'} disabled={!!active} options={draftingChoices.map(v => ({ value: v, label: loadedSelected?.drafterMissing?.kind === v && (v === 'mtp' || v === 'dflash2') ? tr("{0} (download {1} GB)", [tr(draftingWords[v]), String(loadedSelected.drafterMissing.gb ?? '')]) : tr(draftingWords[v]) }))} onChange={v => setDrafting(String(v))}/></div> : null)}
+       {tr(draftingChoices ? <div className="native-choice__col"><span className="native-choice__label">{tr("Drafting")}</span><Select ariaLabel={tr("Drafting")} value={selectedDraft ?? 'auto'} disabled={!!active} options={draftingChoices.map(v => ({ value: v, label: v === 'mtp' && installed?.nemoK && !installed.polyDraftReady ? tr("{0} (download {1} GB)", ['MTP', (1.88).toLocaleString()]) : loadedSelected?.drafterMissing?.kind === v && (v === 'mtp' || v === 'dflash2') ? tr("{0} (download {1} GB)", [tr(draftingWords[v]), String(loadedSelected.drafterMissing.gb ?? '')]) : tr(draftingWords[v]) }))} onChange={v => setDrafting(String(v))}/></div> : null)}
       {flashLoopReady ? <LoopPicker value={flashLoop} onChange={setFlashLoop} disabled={!!active}/> : null}
       {tr(q4 ? <Qwen4Plan selectedModel={selectedSize?.model} q4={q4} loop={q4Loop} onLoop={setQ4Loop} loopOffered={q4Own} bundledLoop={q4BundledLoop} disabled={!!active}/> : null)}
             </div>
@@ -449,7 +473,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
           </>}
      <EngineWarning native={native} family={selectedFamily?.family} onSetup={() => go('setup')}/>
      <EngineUpdateDialog open={false} onClose={() => {}}/>
-     {selectedSize && installed?.ready && !isHy4Selected ? <NativeTuneBadge model={selectedSize.id} resourceProfile={resourceProfile} vision={selectedSize.images ? vision : 'no'}/> : null}
+     {selectedSize && installed?.ready && !installed.studioId && !isHy4Selected ? <NativeTuneBadge model={selectedSize.id} resourceProfile={resourceProfile} vision={selectedSize.images ? vision : 'no'}/> : null}
         </section>
     {tr(expert && IMAGE_GENERATION_VISIBLE ? <><details className="native-generation"><summary>{tr("Image generation ")}<span className="muted">{tr("Optional")}</span></summary><RunImageModel library={imageLibrary} disabled={pending || !!active} onChange={() => { }}/></details></> : null)}
     {tr(expert ? <section id="native-expert-settings" className="st-card native-execution"><h2 className="h4">{tr("Expert settings")}</h2>{tr(tunedNow ? <p className="small muted native-tuned-note">{tr("Showing the values of your tuning '{0}'.", [tunedNow.name])}</p> : null)}<label className="native-toggle"><span><strong>{tr("Run multiple models")}</strong><small>{tr("Loading another model keeps the others loaded.")}</small></span><button className="st-toggle" role="switch" aria-label={tr("Run multiple models")} aria-checked={multiple} onClick={() => setMultiple(v => !v)}/></label>{tr(cardsGpus.length > 1 && !isHy4Selected ? <label className="native-setting-row"><span><strong>{tr("Layer split")}</strong></span><input className="st-input" value={split} placeholder={tr("auto or 16,32")} onChange={e => setSplit(e.target.value)}/></label> : null)}{tr(isGgufSelected ? <div className="native-field-grid" data-single><label className="input-field"><span>{tr("Context memory")}</span><Select ariaLabel={tr("Context memory")} value={kv === 'fp16' ? 'fp16' : 'int8'} options={KV_GGUF_CHOICES.map(c => ({ value: c.value, label: c.label, title: c.hint }))} onChange={setKv}/><small className="muted native-kv-hint">{tr(KV_GGUF_CHOICES.find(c => c.value === (kv === 'fp16' ? 'fp16' : 'int8'))!.hint)}</small></label></div> : null)}{tr(hasKvChoice(selectedFamily?.family) || !isHy4Selected ? <div className="native-field-grid" data-single={!hasKvChoice(selectedFamily?.family) || isHy4Selected || undefined}>{tr(hasKvChoice(selectedFamily?.family) ? <label className="input-field"><span>{tr("Context memory")}</span><Select ariaLabel={tr("Native KV format")} value={kv} options={KV_CHOICES.map(c => ({ value: c.value, label: c.label, title: c.hint }))} onChange={setKv}/>{tr(KV_CHOICES.find(c => c.value === kv)?.hint ? <small className="muted native-kv-hint">{tr(KV_CHOICES.find(c => c.value === kv)!.hint)}</small> : null)}</label> : null)}{tr(!isHy4Selected ? <label className="input-field"><span>{tr("Low-RAM mode")}</span><Select ariaLabel={tr("Native low RAM mode")} value={lowRam} options={['auto', 'resident', 'mmap'].map(v => ({ value: v, label: v === 'auto' ? 'Automatic' : v === 'resident' ? 'Keep experts in RAM' : 'Read experts from disk' }))} onChange={setLowRam}/></label> : null)}</div> : null)}{tr(installed ? <><NativeSettingsFile model={installed.model}/><NativeSettings model={installed.model} driverReserve={driverReserve}/></> : <p className="small muted native-unprepared-note">{tr("More engine parameters become available after preparing this version.")}</p>)}</section> : null)}
@@ -462,10 +486,10 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
      {tr(plan?.plan?.disk_short ? <ErrorNotice message={plan.plan.disk_short}/> : null)}
      {tr(error ? <ErrorNotice message={error} onDismiss={() => setError('')}/> : null)}
       <div className="studio-dock">
-     <div className="native-model-actions">{tr(loadedSelected ? <>{tr(!expert ? <Btn disabled={pending || !!active} onClick={() => void perform(() => nativeAction(`instances/${loadedSelected.id}/unload`))}>{tr("Unload")}</Btn> : null)}{tr(onReady ? <Btn variant="primary" onClick={onReady}>{tr("Start chatting")}</Btn> : <span className="native-ready">{tr("Ready")}</span>)}</> : onReady && native?.instances.some(i => i.status === 'ready') ? <Btn variant="primary" onClick={onReady}>{tr("Start chatting")}</Btn> : <>{tr(!isHy4Selected ? <Btn icon="gauge" disabled={listPending || !installed?.ready || !native?.available || !!active || !selectedSize || selectedSize.needsNewerEngine} onClick={() => setTuneOpen(true)}>{tr("Tune model")}</Btn> : null)}<Btn variant="primary" icon="play" disabled={pending || listPending || !native?.available || !!active || !selectedSize || !!selectedSize.needsNewerEngine || lingNoEngine || q4NoEngine} onClick={() => void load()}>{tr(pending || listPending ? 'Checking…' : 'Load model')}</Btn></>)}</div>
+     <div className="native-model-actions">{tr(loadedSelected ? <>{tr(!expert ? <Btn disabled={pending || !!active} onClick={() => void perform(() => nativeAction(`instances/${loadedSelected.id}/unload`))}>{tr("Unload")}</Btn> : null)}{tr(onReady ? <Btn variant="primary" onClick={onReady}>{tr("Start chatting")}</Btn> : <span className="native-ready">{tr("Ready")}</span>)}</> : onReady && native?.instances.some(i => i.status === 'ready') ? <Btn variant="primary" onClick={onReady}>{tr("Start chatting")}</Btn> : <>{tr(!installed?.studioId && !isHy4Selected ? <Btn icon="gauge" disabled={listPending || !installed?.ready || !native?.available || !!active || !selectedSize || selectedSize.needsNewerEngine} onClick={() => setTuneOpen(true)}>{tr("Tune model")}</Btn> : null)}<Btn variant="primary" icon="play" disabled={pending || listPending || !native?.available || !!active || !selectedSize || !!selectedSize.needsNewerEngine || lingNoEngine || q4NoEngine} onClick={() => void load()}>{tr(pending || listPending ? 'Checking…' : 'Load model')}</Btn></>)}</div>
       </div>
     </footer>
- {selectedSize && !isHy4Selected ? <NativeTune open={tuneOpen} onClose={() => setTuneOpen(false)} model={selectedSize.id} resourceProfile={resourceProfile} vision={selectedSize.images ? vision : 'no'} visionUnavailable={noReader}/> : null}
+ {selectedSize && !isHy4Selected && !installed?.studioId ? <NativeTune open={tuneOpen} onClose={() => setTuneOpen(false)} model={selectedSize.id} resourceProfile={resourceProfile} vision={selectedSize.images ? vision : 'no'} visionUnavailable={noReader}/> : null}
  </>;
 }
 /** setup's "5/7: downloading …" as a sentence a person can read. */

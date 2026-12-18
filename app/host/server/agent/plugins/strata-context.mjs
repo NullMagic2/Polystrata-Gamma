@@ -17,6 +17,7 @@
  */
 import { existsSync } from 'node:fs';
 import { optimizeContext, savedContextOptimizer } from '../context-optimizer.mjs';
+import { clock, loader, projectTools } from '../tool-loading.mjs';
 import { replyCap } from '../reply-cut.mjs';
 import { densityOf, estimateMessage, estimateTools, isContextOverflow, MAX_DENSITY, pressureNow, promptTokensOf, splitMessages, summaryBudget, usageOfEvent, WINDOW_SLACK, withSummaryLanguage } from '../context-budget.mjs';
 
@@ -36,17 +37,31 @@ const careful = new Map();
 const startsAnswer = m => m?.role === 'user' && (!m.source?.kind || m.source.kind === 'user') &&
   !m.source?.rpcId?.startsWith('steer-');
 
+// These events describe the runtime, never the user's words. Keep the log
+// and the actual permission checks intact, including on resumed sessions.
+const internalNotice = m => m?.role === 'user' && ['time-context', 'user-approval'].includes(m.source?.kind);
+
 // The Harness prices the saved transcript. Discount only completed reasoning,
 // keeping every seq in place so tool pairs and compaction ranges stay aligned.
 function visibleMeasurement(session, measured, header) {
   if (!session.eventAt || !session.deriveEventMessage) return measured;
+  const active = [];
   let past = false, removed = 0;
   const nodes = measured.nodes.slice();
   for (let i = nodes.length - 1; i >= 0; i--) {
     const node = nodes[i];
     const event = session.eventAt(node.seq);
+    if (event.type === 'user/message' && internalNotice(event.data)) {
+      removed += node.tokens;
+      nodes[i] = { ...node, tokens: 0, heuristicTokens: 0 };
+      continue;
+    }
     if (!past) {
-      if (event.type === 'user/message') past = startsAnswer(session.deriveEventMessage(event));
+      if (['user/message', 'assistant/message', 'tool/result'].includes(event.type)) {
+        const current = session.deriveEventMessage(event);
+        if (current) active.push(current);
+        if (event.type === 'user/message') past = startsAnswer(current);
+      }
       continue;
     }
     if (event.type !== 'assistant/message') continue;
@@ -59,11 +74,15 @@ function visibleMeasurement(session, measured, header) {
     removed += delta;
     nodes[i] = { ...node, tokens: node.tokens - delta, heuristicTokens: node.heuristicTokens - delta };
   }
-  if (!removed) return measured;
+  // Price only the tools actually offered. The persisted header must keep
+  // the complete registry so the next step can enable another group.
+  const view = projectTools({ ...header?.config, messages: active.reverse(), tools: header?.tools });
+  if (!removed && view.tools === header?.tools) return measured;
+  const toolTokens = estimateTools(view);
   // Earlier server usage may already exclude past thinking. Rebuild the estimate
   // from the projected nodes and calibrate against prompt usage in measure().
   const surfaceTokens = measured.surfaceTokens - removed;
-  return { ...measured, nodes, surfaceTokens, totalTokens: surfaceTokens + estimateTools(header) };
+  return { ...measured, nodes, surfaceTokens, toolTokens, totalTokens: surfaceTokens + toolTokens };
 }
 
 // Keep the live model's tool loop intact. A new user request ends that loop.
@@ -73,6 +92,7 @@ export function projectForeignReasoning(options) {
   const start = options.purpose === undefined ? options.messages.findLastIndex(startsAnswer) : -1;
   let changed = false;
   const messages = options.messages.flatMap((message, index) => {
+    if (internalNotice(message)) { changed = true; return []; }
     if (message.role !== 'assistant') return [message];
     const { source, content } = message;
     if (start >= 0 && index > start && source?.provider && source.provider === options.provider &&
@@ -96,6 +116,7 @@ export function apply(ctx, config = {}) {
   const paused = () => pauseFile && existsSync(pauseFile);
   const pauseReason = 'Agent work is paused for the PolyStrata update.';
   if (pauseFile) ctx.on('tools/pre-execute', (exec, next) => paused() ? { kind: 'deny', reason: pauseReason } : next());
+  ctx.inject(['tools'], scope => { scope.tools.register(loader); scope.tools.register(clock); });
   const meter = ctx.tokenMeter;
   const llm = ctx.llm;
   const optimizer = savedContextOptimizer(config.contextOptimizer);
@@ -111,7 +132,7 @@ export function apply(ctx, config = {}) {
       const m = visibleMeasurement(session, original.call(this, session, requestHeader), requestHeader ?? session.requestHeader?.());
       const sample = samples.get(session);
       if (!sample) return m;
-      const now = m.surfaceTokens + estimateTools(requestHeader ?? session.requestHeader?.());
+      const now = m.surfaceTokens + (m.toolTokens ?? estimateTools(requestHeader ?? session.requestHeader?.()));
       const total = Math.max(m.totalTokens, pressureNow({ sample, now }));
       if (total <= m.totalTokens) return m;
       const density = densityOf(sample.real, sample.estimated);
@@ -134,7 +155,7 @@ export function apply(ctx, config = {}) {
         // The request that was just answered saw the conversation without this answer: its price is the surface before the answer's node.
         const m = visibleMeasurement(session, original.call(meter, session), session.requestHeader?.());
         const heuristic = m.nodes.reduce((n, x) => n + (x.seq === event.seq ? 0 : x.heuristicTokens), 0);
-        const estimated = heuristic + estimateTools(session.requestHeader?.());
+        const estimated = heuristic + (m.toolTokens ?? estimateTools(session.requestHeader?.()));
         if (!(estimated > 0)) return;
         const sample = { real, estimated };
         samples.set(session, sample);
@@ -180,7 +201,7 @@ export function apply(ctx, config = {}) {
     const stream = adapter.streamWithSnapshot;
     adapter.streamWithSnapshot = function streamWithSnapshot(options, snapshot) {
       if (paused()) throw new Error(pauseReason);
-      let next = projectForeignReasoning(options);
+      let next = projectTools(projectForeignReasoning(options));
       try {
         if (isLocalRoute(options?.provider) && options.purpose === undefined) {
           const model = this.modelOf(snapshot, options.provider, options.model);

@@ -60,6 +60,8 @@ export const OS_LINES = {
   linux: 'This computer runs Linux and the shell tool is a Unix shell. There is no need to check which system this is.',
 };
 
+export const PREVIEW_PROMPT = '\n\nFor native Linux GUI screenshots, launch the foreground executable with `polystrata-preview -- ./program [args]` in the shell, then inspect the printed PNG path with read_image. The helper runs on a private display, waits for drawing, captures the window and closes it. For slow GUIs use --wait 3 --timeout 30 before --. Never probe desktop displays or authentication files.';
+
 /** AGENT_PROMPT with the sentence for `platform` after its first line. */
 export function agentPromptFor(platform = process.platform, { modelNames = false } = {}) {
   // #5971: {{model_name}} is registered by plugins/strata-models.mjs (the model's name as the person knows it); without that plugin in the
@@ -78,7 +80,7 @@ export function agentPromptFor(platform = process.platform, { modelNames = false
 export function standardPreset({ platform = process.platform, search = false, off = new Set(), skillsDir = null, skillTool = true, compaction = [], compactionLimits = {}, modelNames = false } = {}) {
   const windows = platform === 'win32';
   const preview = platform === 'linux' && !off.has('shell') && !off.has('files')
-    ? '\n\nFor native Linux GUI screenshots, launch the foreground executable with `polystrata-preview -- ./program [args]` in the shell, then inspect the printed PNG path with read_image. The helper runs on a private display, waits for drawing, captures the window and closes it. For slow GUIs use --wait 3 --timeout 30 before --. Never probe desktop displays or authentication files.'
+    ? PREVIEW_PROMPT
     : '';
   const plugins = [
     { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: agentPromptFor(platform, { modelNames }) + preview, complete: true, includeRuntimeContext: false } },

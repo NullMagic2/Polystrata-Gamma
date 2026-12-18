@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib import request, error
 import unittest
 from serve.server import ByteTokenizer, MockEngine, Service, serve
-from serve.frontend import ChatTemplate
+from serve.frontend import ChatTemplate, OutputParser
 from serve import live_steering
 
 
@@ -15,7 +15,7 @@ class Steering(unittest.TestCase):
         with live_steering.listen(server, key) as turn:
             self.assertFalse(live_steering.submit(object(), req, 0))
             self.assertFalse(live_steering.submit(server, req, 0))
-            self.assertIsNone(turn.take(ByteTokenizer(), "reasoning", 8192))
+            self.assertIsNone(turn.take(ByteTokenizer(), OutputParser(), 8192))
         self.assertFalse(live_steering.submit(server, req, 0))
 
     def test_reasoning(self):

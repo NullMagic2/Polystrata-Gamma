@@ -10,7 +10,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -48,7 +48,7 @@ async function rig(t, { connections = [], dataDir } = {}) {
           void bridge.approve({ chatId, callId: f.tool.id, decision: answerWith }).catch(e => frames.push({ type: 'test-error', message: e.message }));
         }
       },
-      signal: opts.signal,
+      signal: opts.signal, requestId: opts.requestId, clientTimeZone: opts.clientTimeZone,
     });
     return { frames, promise };
   };
@@ -57,6 +57,76 @@ async function rig(t, { connections = [], dataDir } = {}) {
 
 const states = (frames, id) => frames.filter(f => f.type === 'agent-tool' && (!id || f.tool.id === id)).map(f => f.tool.state);
 const text = frames => frames.filter(f => f.type === 'delta').map(f => f.text).join('');
+
+test('a new agent receives the entire story and retains the handoff after an oversized retry', { skip }, async t => {
+  const r = await rig(t);
+  const story = 'Once '.repeat(1014) + 'FULL-STORY-END';
+  const history = [{ role: 'user', content: 'FIRST-TURN' },
+    ...Array.from({ length: 14 }, (_, i) => ({ role: i % 2 ? 'user' : 'assistant', content: String(i) })),
+    { role: 'assistant', content: story, reasoning: 'DO-NOT-REPLAY' }];
+  const oversized = r.run('chat-story', 'SCRIPT:hello', { history: [...history, { role: 'user', content: 'z'.repeat(150000) }] });
+  await oversized.promise;
+  assert.ok(oversized.frames.some(f => f.code === 'CONTEXT_MESSAGE_TOO_LARGE'));
+  assert.equal(r.worker.requests.length, 0);
+  const retry = r.run('chat-story', 'SCRIPT:hello', { history });
+  await retry.promise;
+  assert.equal(text(retry.frames), 'Hello from the scripted worker.');
+  const raw = r.worker.requests.at(-1).raw;
+  assert.ok(raw.includes(story));
+  assert.match(raw, /FIRST-TURN/);
+  assert.doesNotMatch(raw, /DO-NOT-REPLAY/);
+});
+
+test('Auto loads only the requested tools, reads a file, and returns to chat without losing history', { skip, timeout: 35000 }, async t => {
+  const r = await rig(t);
+  const id = 'chat-dynamic';
+  writeFileSync(join(r.ws, 'memo.txt'), 'MOON-174');
+  const send = (n, msg) => r.run(id, msg, { mode: 'bypass', requestId: 'req-light-' + n }).promise;
+  await send(1, 'SCRIPT:echo opening-of-story');
+  assert.deepEqual(r.worker.requests.at(-1).toolNames, [process.platform === 'win32' ? 'pwsh' : 'bash', 'current_time', 'load_tools']);
+  await send(2, 'SCRIPT:loadread memo.txt');
+  const requests = r.worker.requests.filter(q => q.directive === 'loadread');
+  assert.equal(requests.length, 3);
+  assert.deepEqual(requests[0].toolNames, [process.platform === 'win32' ? 'pwsh' : 'bash', 'current_time', 'load_tools']);
+  assert.ok(requests[1].toolNames.includes('read'));
+  assert.ok(!requests[1].toolNames.includes('web_search'));
+  assert.match(requests[2].raw, /MOON-174/);
+  await send(3, 'SCRIPT:echo ending-of-story');
+  const last = r.worker.requests.at(-1);
+  assert.deepEqual(last.toolNames, [process.platform === 'win32' ? 'pwsh' : 'bash', 'current_time', 'load_tools']);
+  assert.match(last.raw, /opening-of-story/);
+  assert.match(last.raw, /MOON-174/);
+  for (const q of r.worker.requests) assert.doesNotMatch(q.raw, /The approval policy changed|Time sampled while preparing|Browser time zone for this request/);
+});
+
+test('Auto clock uses the browser zone, with no runtime notices in the request', { skip, timeout: 35000 }, async t => {
+  const r = await rig(t);
+  for (const [n, clientTimeZone] of ['Asia/Tokyo', 'America/Sao_Paulo', 'bad zone'].entries()) {
+    const turn = r.run('clock', 'SCRIPT:call current_time {}', { mode: 'bypass', requestId: 'req-light-time' + n, clientTimeZone });
+    await turn.promise;
+    const result = turn.frames.find(f => f.type === 'agent-tool' && f.tool.state === 'done')?.tool.result;
+    const expected = n === 2 ? Intl.DateTimeFormat().resolvedOptions().timeZone : clientTimeZone;
+    assert.ok(result?.includes('[' + expected + ']'), JSON.stringify({ result, expected, states: states(turn.frames) }));
+    assert.doesNotMatch(r.worker.requests.at(-1).raw, /The approval policy changed|Time sampled while preparing|Browser time zone for this request/);
+  }
+});
+
+test('Auto runs Python, compiles C and profiles both through the native shell', {
+  skip: skip || process.platform !== 'linux' || !['python3', 'cc', 'gprof'].every(name => existsSync('/usr/bin/' + name)), timeout: 35000,
+}, async t => {
+  const r = await rig(t);
+  writeFileSync(join(r.ws, 'words.py'), 'def count(): return len("one two three".split())\nprint("WORDS", count())\n');
+  writeFileSync(join(r.ws, 'tiny.c'), '#include <stdio.h>\nint plus(int x){return x+1;}\nint main(void){printf("ANSWER %d\\n",plus(41));return 0;}\n');
+  const command = 'python3 -m cProfile words.py && cc -O0 -pg tiny.c -o tiny && ./tiny && gprof -b ./tiny gmon.out';
+  const turn = r.run('compile', 'SCRIPT:call bash ' + JSON.stringify({ command, description: 'Run and profile two tiny programs' }),
+    { mode: 'bypass', requestId: 'req-light-compiler' });
+  await turn.promise;
+  const req = r.worker.requests;
+  assert.ok(req[0].toolNames.includes('bash'));
+  assert.ok(req.at(-1).toolNames.includes('read'));
+  const output = JSON.parse(req.at(-1).raw).messages.findLast(m => m.role === 'tool')?.content;
+  for (const pattern of [/WORDS 3/, /words.py.*count/, /ANSWER 42/, /Flat profile/, /plus/]) assert.match(JSON.stringify(output), pattern);
+});
 
 test('A01/A02 a turn streams reasoning and text, then finishes with usage', { skip }, async t => {
   const r = await rig(t);

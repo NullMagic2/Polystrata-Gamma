@@ -400,3 +400,120 @@ test('a named complete Tiel GGUF with embedded MTP is distinct from its projecto
  const name='Tiel-Coder-35B-A3B-MTP-UD-IQ3_XXS.gguf';
  assert.deepEqual(modelFiles([name,'mmproj-BF16.gguf','MTP/model.gguf'].map(n=>entry(n))).map(f=>f.name),[name]);
 });
+
+test('NemoChonk on gfx1100 selects each complete pinned set in place with 32K and drafting off',async()=>{
+ const {isPolyConfig,POLY_FAMILIES}=await import('../server/polystrata-bridge.mjs');
+ const {polyResources}=await import('../server/poly-resources.mjs');
+ const pins=JSON.parse(await readFile(new URL('../../../packaging/linux/nemochonk.json',import.meta.url)));
+ const cfg={exe:'/engine-poly/maya-nemochonk',arch:'nemochonk',backend:'hip',gpu:0,args:['--model','test.gguf']};
+ assert.ok(isPolyConfig(cfg));
+ const hardware={gpus:[{index:0,vendor:'amd',arch:'gfx1100',reservation_driver:'slate_xtx_7900'}]};
+ assert.equal(polyResources(cfg,{},hardware).env.NC_REGISTER,'0');
+ assert.throws(()=>polyResources(cfg,{},{gpus:[{index:0,arch:'gfx1151'}]}),/gfx1100/);
+ for(const [family,{repo,revision,builds,projector}] of Object.entries(pins)){
+  assert.ok(POLY_FAMILIES.has(family));
+  for(const [model,parts] of Object.entries(builds)){
+   const siblings=parts.map(([rfilename,size,sha256])=>({rfilename,size,lfs:{sha256}}));
+   const polyHub={repo,revision,arch:'nemochonk',siblings};
+   if(projector)polyHub.projector={rfilename:projector[0],size:projector[1],lfs:{sha256:projector[2]}};
+   const {markPictures}=await import('../server/native-vision.mjs');
+   const catalog=markPictures({families:[{family,sizes:[{model,polyEngine:true,polyHub,images:!!projector}]}]},false);
+   const {file,info}=await inspectHub({repo,revision,path:siblings[0].rfilename},catalog,
+     async()=>Response.json({sha:revision,siblings:projector?[...siblings,polyHub.projector]:siblings}),undefined,true);
+   assert.equal(info.status,'verified');
+   assert.ok(file.parts.every(p=>p.polyVerified));
+   const dir='/models/hf-abcdef';
+   const paths=file.parts.map(p=>join(dir,p.path.split('/').at(-1)));
+   if(projector){
+    assert.equal(file.projector.hash,projector[2]);
+    paths.push(join(dir,file.projector.name));
+   }
+   assert.deepEqual(await hubSelection({}, {repo,file,dir,paths},AbortSignal.timeout(1000),catalog),
+     {family,model,context:32768,gguf_dir:dir,vision:projector?'yes':'no',drafting:projector?'auto':'off',kv:'int8',loadAfter:false});
+  }
+ }
+});
+
+const atomicRepo='AtomicChat/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GGUF';
+test('AtomicChat nested NemoChonk copies match the bundled builds only with all pinned digests',async()=>{
+ const family='nemochonk-uncensored';
+ const pin=JSON.parse(await readFile(new URL('../../../packaging/linux/nemochonk.json',import.meta.url)))[family];
+ for(const [model,parts] of Object.entries(pin.builds)){
+  const originals=parts.map(([rfilename,size,sha256])=>({rfilename,size,lfs:{sha256}}));
+  const polyHub={repo:pin.repo,revision:pin.revision,arch:'nemochonk',siblings:originals};
+  const catalog={families:[{family,sizes:[{model,polyEngine:true,polyHub}]}]};
+  const siblings=originals.map(p=>({...p,rfilename:'NemoChonk-Nano-95B-A7B-Preview-Uncensored-'+model+'/'+p.rfilename}));
+  const args={repo:atomicRepo,revision,path:siblings[0].rfilename};
+  const fetcher=async url=>url.includes('/api/')?Response.json({sha:revision,siblings}):new Response(header('nemochonk').subarray(0,65536),{status:206,headers:{'Content-Range':'bytes 0-65535/'+siblings[0].size}});
+  const {file,info}=await inspectHub(args,catalog,fetcher,undefined,true);
+  assert.equal(info.status,'verified');
+  assert.equal(info.model,model);
+  assert.deepEqual(file.parts.map(p=>p.path),siblings.map(p=>p.rfilename));
+  assert.deepEqual(file.parts.map(p=>p.name),originals.map(p=>p.rfilename));
+  catalog.families[0].available=false;
+  assert.equal((await inspectHub(args,catalog,fetcher,undefined,true)).info.status,'unsupported');
+  catalog.families[0].available=true;
+  siblings.at(-1).lfs={sha256:'0'.repeat(64)};
+  assert.equal((await inspectHub(args,catalog,fetcher,undefined,true)).info.status,'unsupported');
+ }
+});
+
+test('NemoChonk mirror downloads the selected paths and hands canonical filenames to setup',async t=>{
+ const root=await sandbox(t);
+ const content=[header('nemochonk'),Buffer.concat([header('nemochonk'),Buffer.of(1)])];
+ const originals=content.map((bytes,i)=>entry('model-0000'+(i+1)+'-of-00002.gguf',bytes));
+ const siblings=content.map((bytes,i)=>entry('folder/mirror-0000'+(i+1)+'-of-00002.gguf',bytes));
+ const polyHub={repo,revision:'b'.repeat(40),arch:'nemochonk',siblings:originals};
+ const catalog={families:[{family:'nemochonk-uncensored',sizes:[{model:'Q4_K_M',polyEngine:true,polyHub}]}]};
+ const urls=[];
+ let prepared;
+ const transfer=createHubTransfer({directory:root,root:()=>root,installRoot:()=>root,catalog:()=>catalog,emit:()=>{},idle:()=>true,
+  fetcher:async url=>{
+   if(url.includes('/api/'))return Response.json({sha:revision,siblings});
+   urls.push(url);
+   return new Response(content[urls.length-1]);
+  },
+  async prepare(download,values){prepared={download,values};}});
+ transfer.start({repo:atomicRepo,revision,path:siblings[0].rfilename});
+ await until(()=>!transfer.state() || transfer.state().error);
+ assert.equal(transfer.state(),null);
+ assert.deepEqual(urls,siblings.map(p=>'https://huggingface.co/'+atomicRepo+'/resolve/'+revision+'/'+p.rfilename));
+ const {download,values}=prepared;
+ assert.equal(values.family,'nemochonk-uncensored');
+ assert.equal(values.context,32768);
+ assert.deepEqual(download.paths,originals.map(p=>join(values.gguf_dir,p.rfilename)));
+ assert.deepEqual(await Promise.all(download.paths.map(p=>readFile(p))),content);
+});
+
+test('AtomicChat Preview and other NemoChonk conversions use the AMD custom build flow',async t=>{
+ const root=await sandbox(t);
+ const source='AtomicChat/NemoChonk-Nano-95B-A7B-Preview-GGUF';
+ const family={family:'nemochonk',feed:true,sizes:[{model:'Q3_K_M',polyEngine:true}]};
+ const catalog={families:[family]};
+ const bytes=header('nemochonk');
+ const name='NemoChonk-Nano-95B-A7B-Preview-IQ2_M';
+ const row=entry(name+'/'+name+'.gguf',bytes);
+ const args={repo:source,revision,path:row.rfilename};
+ const fetcher=async(url,opts)=>url.includes('/api/')?Response.json({sha:revision,siblings:[row]}):
+  opts.headers.Range?rangeResponse(bytes,0,65535):new Response(bytes);
+ const inspect=async c=>(await inspectHub(args,c,fetcher,undefined,true)).info;
+ assert.equal((await inspect({families:[]})).status,'unsupported');
+ assert.equal((await inspect(catalog)).status,'likely');
+ let options;
+ const transfer=createHubTransfer({directory:root,root:()=>root,catalog:()=>catalog,emit:()=>{},idle:()=>true,
+  fetcher,async prepare(download,values){options=values;}});
+ transfer.start(args);
+ await until(()=>!transfer.state() || transfer.state().error);
+ assert.equal(transfer.state(),null);
+ assert.equal(options.family,'nemochonk');
+ assert.equal(options.custom_label,name);
+ assert.match(options.model,/^hf-[0-9a-f]{16}$/);
+ assert.equal(options.context,32768);
+ assert.deepEqual(await readFile(join(options.gguf_dir,name+'.gguf')),bytes);
+ row.lfs.sha256='0'.repeat(64);
+ options=null;
+ transfer.start(args);
+ await until(()=>transfer.state()?.error);
+ assert.equal(transfer.state().error,'File integrity check failed.');
+ assert.equal(options,null);
+});

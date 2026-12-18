@@ -352,7 +352,7 @@ def inspect(config_path: Path | None, *, profile_id: str | None = None, live: bo
         components.append(_item(f"tokenizer/{child}", tokenizer / child, "file"))
 
     args = cfg["args"]
-    poly = exe.name.lower() in ("strata-poly", "strata-poly.exe")
+    poly = exe.name.lower() in ("strata-poly", "strata-poly.exe", "maya-nemochonk")
     for index, arg in enumerate(args):
         if poly and arg == "--model" and index + 1 < len(args):
             # Poly reads the numbered set in place. Check the weights themselves

@@ -170,8 +170,6 @@ export const QWEN4_READY_S = 900;
 export const QWEN4_DRAIN_S = 45;
 export const isQwen4 = config => config?.arch === QWEN4_ARCH || String(config?.exe ?? '').split('/')[0] === `component:${QWEN4_COMPONENT}` || /(^|[\\/:])strata-q4-lite(\.exe)?$/i.test(String(config?.exe ?? ''));
 export const isQwen4Family = family => family === QWEN4_FAMILY;
-/** A loaded instance (or a model id / API model id): Qwen4-35B-A3B. */
-export const isQwen4Instance = instance => instance?.arch === QWEN4_ARCH || /^qwen4-35b-a3b/i.test(String(instance?.model ?? instance?.apiModelId ?? ''));
 /** Return the `--vision <shard.strata>` path from a Qwen4 run config's args, or null if absent. */
 export function qwen4VisionShard(config) {
   if (!isQwen4(config) || !Array.isArray(config?.args)) return null;
@@ -192,31 +190,9 @@ export function withoutQwen4Vision(args) {
   }
   return out;
 }
-/** THE table of Qwen4's thinking levels (terminal/strata_control/qwen4_family.py EFFORTS, EFFORT_WORDS, EFFORT_CONFIG_KEY; tests/qwen4-family.test.mjs reads that file and pins the two together):
- *  four levels, never collapsed: a request carries reasoning_effort = off | low | high | xhigh as picked, the saved run config says it in the key "effort", and the chat template decides how
- *  serve passes each level (the app only sends the word; serve maps off to enable_thinking false). High is the model's own default (the template defaults to high), in the chat menu and in the saved
- *  config. The words medium and max are NEVER sent (the chat template raises on them): they are put on high and xhigh. */
-export const QWEN4_EFFORTS = Object.freeze([
-  Object.freeze({ id: 'off', label: 'Off' }),
-  Object.freeze({ id: 'low', label: 'Low' }),
-  Object.freeze({ id: 'high', label: 'High' }),
-  Object.freeze({ id: 'xhigh', label: 'X-High' }),
-]);
-export const QWEN4_EFFORT_KEY = 'effort';
-export const QWEN4_DEFAULT_EFFORT = 'high';
-/** The menu's words of the chat (session preference "thinking"): Off, Low, High, X-High. */
-export const QWEN4_EFFORT_MENU = Object.freeze(QWEN4_EFFORTS.map(e => e.label));
-/** Any word a person, an older chat or a client may carry, as one of the four level ids (case, "x-high", "extra high", on / off / none, true / false; the levels the other models have are
- *  put on the nearest one: minimal is low, medium is high, max is xhigh). Anything unknown is the default. */
-export const qwen4EffortWord = level => {
-  const key = String(level ?? '').toLowerCase().replace(/[^a-z]/g, '');
-  if (!key || key === 'undefined') return QWEN4_DEFAULT_EFFORT;
-  if (key === 'off' || key === 'none' || key === 'false') return 'off';
-  if (key === 'low' || key === 'minimal') return 'low';
-  if (key === 'high' || key === 'medium' || key === 'on' || key === 'true') return 'high';
-  if (key === 'xhigh' || key === 'extrahigh' || key === 'max') return 'xhigh';
-  return QWEN4_DEFAULT_EFFORT;
-};
+import { qwen4EffortWord, QWEN4_EFFORT_KEY } from './qwen4-effort.mjs';
+export { isQwen4Instance, qwen4EffortWord, QWEN4_EFFORT_KEY, QWEN4_DEFAULT_EFFORT,
+  QWEN4_EFFORT_MENU, QWEN4_EFFORTS } from './qwen4-effort.mjs';
 /** The effort a saved Qwen4 run config says (key "effort"): one of the four ids, the default (high) when absent or unknown. */
 export const qwen4EffortChoice = config => qwen4EffortWord(config?.[QWEN4_EFFORT_KEY]);
 /** Parallel requests on the .strata builds (strata-q4-lite --parallel N; mirrors qwen4_family.PARALLEL_*, the host test pins them).  0.2.27: the engine takes it (QWEN4_STRATA_READY.parallel).  The menu goes to 64, the DEFAULT is capped

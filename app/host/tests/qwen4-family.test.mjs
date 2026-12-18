@@ -18,7 +18,8 @@ import { isNativeStrata, isNativeStrataFamily, nativeStrataVisionShard, withoutN
 import { runtimeVision, markPictures } from '../server/native-vision.mjs';
 import { checkRunConfig } from '../server/run-config-check.mjs';
 import { looksLikeStrataModelId, sameModelName } from '../server/model-ids.mjs';
-import { QWEN4_LOCAL_EFFORTS, LOCAL_EFFORTS, LING32_LOCAL_EFFORTS, effortOf } from '../server/agent/profile.mjs';
+import { shapeBody } from '../server/agent/llm-shape.mjs';
+import { buildProfile, QWEN4_LOCAL_EFFORTS, LOCAL_EFFORTS, LING32_LOCAL_EFFORTS, effortOf } from '../server/agent/profile.mjs';
 
 const root = join(import.meta.dirname, '..');
 const bundle = async entry => {
@@ -155,9 +156,8 @@ test('the effort reaches the request: the chat sends the level word, the menu ha
   assert.match(src('server/agent/agent-bridge.mjs'), /isQwen4Route \? 'High' : isHy4Route/, 'the assistant: default level High');
   assert.equal(effortOf('High'), 'high');
   const composer = src('src/components/ComposerControls.tsx');
-  assert.match(composer, /isQwen4Active \? qwen4Efforts : efforts/);
-  assert.match(composer, /isQwen4Active \? QWEN4_DEFAULT_EFFORT_MENU : isHy4Active/);
-  assert.match(src('src/lib/store.ts'), /is\('qwen4exp_q4_lite',\/\^qwen4-35b-a3b\/i\)\?'High':is\('inkling2_loop'/);
+  assert.match(composer, /isQwen4Active \? qwen4EffortLabel\(savedEffort\)/);
+  assert.match(src('src/lib/store.ts'), /isQwen4Instance\(i\)\) return qwen4EffortLabel\(saved\)/);
   const screens = await bundle('./src/lib/qwen4');
   assert.equal(screens.QWEN4_DEFAULT_EFFORT_MENU, 'High');
   assert.ok(screens.QWEN4_EFFORT_MENU.includes(screens.QWEN4_DEFAULT_EFFORT_MENU));
@@ -174,11 +174,15 @@ test('the host installs and loads Qwen4 like the other native programs', () => {
   assert.match(control, /isQwen4\(cfg\)\?QWEN4_ARCH:\(cfg\.arch\?\?null\)/, 'the instance says arch qwen4exp_q4_lite');
   assert.match(control, /:isQwen4\(config\)\?'qwen4-35b-a3b':/, 'a missing picture reader is fetched for Qwen4');
   assert.match(control, /!isLing32\(cfg\)&&!isQwen4\(cfg\)\?chooseParallel/, 'one slot, no Flash-Next parallel rule');
-  assert.match(control, /isQwen4Family\(args\.family\)\|\|\(args\.family==='hy4-flash'/, 'no Qwen draft pack is planned for it');
+  assert.equal(isNativeStrataFamily('qwen4-35b-a3b'), true);
+  assert.match(control, /if\(isNativeStrataFamily\(args\.family\)\|\|POLY_FAMILIES\.has\(args\.family\)\)return args;/, 'no Qwen draft pack is planned for it');
   assert.match(control, /if\(cfg\.mtp===false\)delete cfg\[QWEN4_MTP_KEY\]/, 'Draft layer off leaves the sidecar out of the start');
   assert.match(src('server/native-resources.mjs'), /isNativeStrata\(config\)\)return \{args/, 'no resource profile rewrites its arguments');
   assert.match(src('server/native-settings.mjs'), /arch==='qwen4exp_q4_lite'\)return false/, 'the Qwen environment switches do not apply');
-  assert.match(src('server/agent/llm-shape.mjs'), /qwen4-35b-a3b\)\/i\.test\(String\(out\.model/);
+  const request = shapeBody({ model:'qwen4-35b-a3b', reasoning_effort:'xhigh', tools:[{type:'function'}],
+    messages:[{role:'system',content:'instructions'}, {role:'user',content:'hello'}]}, {nativeAgent:true});
+  assert.deepEqual(request.strata_prefix, {messages:1});
+  assert.equal(request.reasoning_effort, 'xhigh');
   assert.match(src('src/components/EngineWarning.tsx'), /'qwen4-35b-a3b': 'q4_lite'/, 'its shape engine counts as installed');
 });
 
@@ -663,8 +667,9 @@ test('the app\'s table offers 512K and 1M context and Loop (2 steps) for the .st
   for (const b of ['Compact', 'Balanced', 'Ultra']) assert.deepEqual(screen.qwen4Contexts(b), python.slice(0, -1), `${b}: up to 512K with the released engines`);
   for (const b of ['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS']) assert.deepEqual(screen.qwen4Contexts(b), python, `${b}: up to 1M`);
   const models = src('src/components/NativeModels.tsx');
-  assert.match(models, /const contextList = \(isQ4Selected \? \(q4\?\.contexts\?\.length \? q4\.contexts : qwen4Contexts\(selectedSize\?\.model\)\) : null\)/, 'a Qwen4 build shows its own menu (the catalog row\'s, whichever build it is)');
-  assert.match(models, /if \(top && context > top\) setContext\(top\)/, 'a build with a smaller maximum takes the largest context it has');
+  assert.match(models, /const listedContexts = \(isQ4Selected \? \(q4\?\.contexts\?\.length \? q4\.contexts : qwen4Contexts\(selectedSize\?\.model\)\) : null\)/, 'a Qwen4 build shows its own menu (the catalog row\'s, whichever build it is)');
+  assert.match(models, /const contextList = contextSizes\(listedContexts,installed\?\.modelLimit\)/);
+  assert.match(models, /if \(maxContext && context > maxContext\) setContext\(maxContext\)/, 'a build with a smaller maximum takes the largest context it has');
   assert.match(models, /n >= 1048576 && n % 1048576 === 0 \? `\$\{n \/ 1048576\}M`/, 'the 1M label');
   // the Loop row is shown for every build of the family that is not a person's own file (q4Own), and its ready state is the table's per build and backend
   assert.match(models, /q4Own = isQ4Selected && !selectedSize\?\.custom/);
@@ -744,4 +749,27 @@ test('parallel requests on the .strata builds (0.2.27): one table in the Python,
     assert.ok(typeof c.q437 === 'string' && c.q437.length > 10, `${l} q437`);
   }
   assert.equal(JSON.parse(readFileSync(join(dir, 'gtui-en.json'), 'utf8')).q437, note);
+});
+
+test('ThinkingCap and standard Qwen4 select the same efforts in the UI, chat and agent', async () => {
+  const ui = await bundle('./src/lib/qwen4');
+  const levels = ['Off','Low','High','X-High'];
+  assert.deepEqual(ui.QWEN4_EFFORT_MENU,levels);
+  assert.deepEqual(levels.map(ui.qwen4EffortLabel),levels);
+  assert.deepEqual(levels.map(qwen4EffortWord),['off','low','high','xhigh']);
+  assert.deepEqual([undefined,'Medium','Max'].map(ui.qwen4EffortLabel),['High','High','X-High']);
+  for (const instance of [{arch:'qwen4exp'}, {arch:'qwen4exp_q4_lite'},
+      {modelId:'thinkingcap-qwen4-35b-a3b-q4_k_m'}, {modelId:'qwen4-gsq-iq4'},
+      {modelId:'qwen4-35b-a3b-compact'}]) {
+    assert.ok(ui.isQwen4Instance(instance));
+    assert.ok(isQwen4Instance(instance));
+    const profile = buildProfile({local:[{id:'test',baseUrl:'http://localhost:1/v1',
+      modelId:'custom-name',context:65536,...instance}]});
+    const entries = JSON.parse(profile.patch.slice(profile.patch.indexOf('\n')+1));
+    const providers = entries.find(e=>e.id==='llm-pi-ai').config.providers;
+    const efforts = Object.values(providers)[0].models[0].reasoningEfforts;
+    assert.deepEqual(levels.map(label=>efforts[effortOf(label)]),[null,'low','high','xhigh']);
+  }
+  assert.equal(ui.isQwen4Instance({arch:'nemochonk',model:'NemoChonk'}),false);
+  assert.equal(ui.isQwen4Instance({arch:'qwen35moe'}),false);
 });

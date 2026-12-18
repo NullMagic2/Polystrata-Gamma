@@ -1,18 +1,8 @@
 /**
- * Keep the beginning of a local chat prompt stable for several turns instead
- * of shifting it by two messages on every send after message 40. Keep at least
- * the previous 40 entries, with up to eight extra entries between rollovers.
- * Do not expand large histories or resurrect older pictures outside the budget.
+ * Keep the text prefix stable across turns. Earlier pictures stay in the
+ * transcript, but only the recent window is eligible for pixel retrieval.
  */
 export function localHistoryWindow<T extends { role: string; content: string; photos?: unknown[] }>(rows: T[]): T[] {
   if (rows.length <= 40) return rows;
-  const limit = rows.length - 40;
-  let start = Math.floor((limit - 1) / 8) * 8;
-  while (start < limit && rows[start].role !== 'user') start++;
-  let chars = 0;
-  for (let i = start; i < rows.length; i++) {
-    chars += rows[i].content.length;
-    if (chars > 128_000 || (i < limit && rows[i].photos?.length)) return rows.slice(-40);
-  }
-  return rows.slice(start);
+  return rows.map((row, i) => i < rows.length - 40 && row.photos?.length ? { ...row, photos: undefined } : row);
 }

@@ -134,7 +134,8 @@ test('the host installs and loads Ling like the other native programs, with a 30
   assert.match(control, /const pictureFamily=isLing32\(config\)\?'ling-3\.2-air'/, 'a missing picture reader is fetched for Ling');
   assert.match(control, /!isNativeStrata\(cfg\)&&cfg\.vram_reserve_mib/, 'no Flash-Next memory flag reaches it');
   assert.match(control, /packaged&&!cfg\.polystrata_flash_loop_engine&&!isHy4\(cfg\)&&!isLing32\(cfg\)(&&!isQwen4\(cfg\))?\?chooseParallel/, 'one slot');
-  assert.match(control, /isLing32Family\(args\.family\)\|\|(isQwen4Family\(args\.family\)\|\|)?\(args\.family==='hy4-flash'/, 'no Qwen draft pack is planned for it');
+  assert.equal(isNativeStrataFamily('ling-3.2-air'), true);
+  assert.match(control, /if\(isNativeStrataFamily\(args\.family\)\|\|POLY_FAMILIES\.has\(args\.family\)\)return args;/, 'no Qwen draft pack is planned for it');
   assert.match(src('server/native-resources.mjs'), /isNativeStrata\(config\)\)return \{args/, 'no resource profile rewrites its arguments');
   assert.match(src('server/native-settings.mjs'), /arch==='ling32'(\|\|arch==='qwen4exp_q4_lite')?\)return false/, 'the Qwen environment switches do not apply');
   assert.match(src('server/agent/llm-shape.mjs'), /!isLing && out\.strata_prefix === undefined/);

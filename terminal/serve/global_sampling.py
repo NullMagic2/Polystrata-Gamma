@@ -46,7 +46,7 @@ def read_defaults():
     try:
         data = json.loads((config / "polystrata/sampling.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return dict(DEFAULTS)
+        data = dict(DEFAULTS, model_temperature=True, dry_multiplier=0)
     # Keep fractional edits on disk. Match the desktop when converting to token counts.
     if isinstance(data, dict):
         for key in ("dry_allowed_length", "dry_penalty_last_n"):
@@ -54,7 +54,11 @@ def read_defaults():
             minimum = -1 if key == "dry_penalty_last_n" else 0
             if isinstance(value, float) and minimum <= value <= 2147483647:
                 data[key] = math.floor(value + 0.5)
-    return validate(data)
+    values = validate(data)
+    if data.get("model_temperature") is True:
+        # The model card chooses the temperature using the actual thinking state.
+        del values["temperature"]
+    return values
 
 
 class DryHistory:
@@ -115,7 +119,11 @@ def generate(engine, tokenizer, prompt, count, settings, cancel, embeddings=None
     if isinstance(settings.get("_hy4_flash_raw"), tuple):
         yield from engine.generate(prompt, count, settings, cancel)
         return
+    # Do not invent a temperature when the engine deliberately kept greedy
+    # decoding for drafting, or owns the default for an unknown family.
     checked = validate(settings)
+    if settings.get("temperature") is None and not checked["dry_multiplier"]:
+        checked.pop("temperature")
     settings = {**settings, **checked}
     kwargs = {"embeddings": embeddings} if embeddings else {}
     if settings.get("dry_multiplier", 0) <= 0 or settings.get("dry_penalty_last_n", 0) == 0:

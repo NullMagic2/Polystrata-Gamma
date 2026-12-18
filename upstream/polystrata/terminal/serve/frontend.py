@@ -143,6 +143,9 @@ class ChatTemplate:
         messages = _filter_empty_turns(messages)
         if getattr(self, "compact_think", False):
             messages = _split_inline_think(messages)
+        if "[MODEL_SETTINGS]" in self.source and "[INST]" in self.source:
+            effort = kwargs.get("reasoning_effort") if kwargs.get("enable_thinking", True) else "low"
+            kwargs["reasoning_effort"] = _EFFORT_NEMO.get(effort, "high")
         if self._is_hy4 and kwargs:
             from serve import hy4_dialect
             kwargs = hy4_dialect.template_kwargs(kwargs)
@@ -239,6 +242,10 @@ _EFFORT_QWEN = dict(EFFORT)
 _EFFORT_QWEN4 = {"none": None, "off": None, "minimal": None, "disabled": None, "false": None,
                  "low": "low", "medium": "high", "high": "high",
                  "xhigh": "xhigh", "max": "xhigh", "maximum": "xhigh"}
+# NemoChonk has no Off or Medium. Keep older callers compatible without
+# running their High requests through Qwen's High -> X-High conversion.
+_EFFORT_NEMO = {"none": "low", "off": "low", "minimal": "low", "disabled": "low", "false": "low",
+                "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max", "maximum": "max"}
 _EFFORT_INKLING = {"none": None, "off": None, "disabled": None, "false": None,
                    "minimal": "minimal", "low": "low", "medium": 0.4, "high": "high",
                    "xhigh": "xhigh", "max": "max", "maximum": "max"}
@@ -262,7 +269,7 @@ def use_family(family: str | None) -> None:
     if family == "qwen4":
         EFFORT.update(_EFFORT_QWEN4)
         return
-    EFFORT.update(_EFFORT_QWEN)
+    EFFORT.update(_EFFORT_NEMO if family == "nemochonk" else _EFFORT_QWEN)
 
 
 def effort_kwargs(value) -> dict:
@@ -294,6 +301,8 @@ def effort_kwargs(value) -> dict:
         raise ValueError(f"unknown reasoning effort {value!r}: use none, minimal, low, medium, high, xhigh, max or 0..0.99")
     key = str(value).strip().lower()
     if key not in EFFORT:
+        if _FAMILY == "nemochonk":
+            raise ValueError(f"unknown reasoning effort {value!r}: use low, high or max")
         raise ValueError(f"unknown reasoning effort {value!r}: use none, low, medium or high")
     level = EFFORT[key]
     return {"enable_thinking": False} if level is None else {"reasoning_effort": level}
@@ -3114,7 +3123,7 @@ class OutputParser:
             self._track(text)
 
     def feed(self, delta: str) -> list[Event]:
-        if not self._held and not self.buf and delta and "<" not in delta:
+        if not self._held and not self.buf and delta and "<" not in delta and self.think_end[0] not in delta:
             st = self.state
             if st == "reasoning" and not self.pending:
                 self._think_lead = False
@@ -3953,10 +3962,35 @@ class Hy4OutputParser(OutputParser):
         return out + super().finish(reason)
 
 
+class NemoChonkOutputParser(OutputParser):
+    """The model can start either a direct answer or an explicit [THINK] block."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.think_open, self.think_end = "[THINK]", "[/THINK]"
+        self.start_reply()
+
+    @staticmethod
+    def live_user_tokens(tokenizer, text):
+        # Match the template, keeping control markers inside the user text literal.
+        eos = tokenizer.special_ids["tokenizer.ggml.eos_token_id"]
+        return ([eos] + tokenizer.encode("[INST]", parse_special=True)
+                + tokenizer.encode(text, parse_special=False, plain=[(0, len(text))])
+                + tokenizer.encode("[/INST]", parse_special=True))
+
+    def start_reply(self):
+        """At a clean [INST] boundary, accept a fresh answer or reasoning opener."""
+        self._reset_track()
+        self.after_think = False
+        self.state, self.opening, self.lead = "content", True, True
+        self.quotes_end = self._think_lead = False
+
+
 def parser_for_template(source: str | None):
     """The OutputParser class for a chat template's text, by the tool-call form the template documents (serve/toolformat.py):
     the JSON form gets JsonOutputParser; the XML form every PolyStrata model ships with, templates without tools, and forms nothing
     here reads keep OutputParser (the same class as before this existed)."""
     from serve import toolformat
+    if source and "[MODEL_SETTINGS]" in source and "[INST]" in source:
+        return NemoChonkOutputParser
     kind = toolformat.tool_format(source or "")
     return Hy4OutputParser if kind == "hy4" else JsonOutputParser if kind == "json" else OutputParser

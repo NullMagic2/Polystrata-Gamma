@@ -35,7 +35,7 @@ import { tuningDir } from './platform-paths.mjs';
 import { createAgentBridge, plainTurnFailure } from './agent/agent-bridge.mjs';
 import { contextOptimizerSettings, probeContextOptimizer, savedContextOptimizer } from './agent/context-optimizer.mjs';
 import { effectiveContext } from './announced-context.mjs';
-import { agentWindowVerdict, agentWindowNote } from './agent/agent-window.mjs';
+import { agentWindowVerdict, agentWindowNote, directNemoTurn } from './agent/agent-window.mjs';
 import { skipAutoTitle } from './title-policy.mjs';
 import { connectionReasoningEfforts, mcpSkippedNotices, setCompactionChoice, compactionNumber, thresholdRatio, headroomFraction, compactionPlan, compactionChoice, tokenMinimum, tokenChoice, localOutputBudget, DEFAULT_THRESHOLD_RATIO, DEFAULT_HEADROOM_FRACTION } from './agent/profile.mjs';
 import { createAgentTools } from './agent/tools-settings.mjs';
@@ -79,6 +79,7 @@ import { makePrivateDir } from './private-file.mjs';
 import * as supervisor from './supervisor.mjs';
 import { detectBackend, currentBackend, streamChat, inferenceLine } from './inference.mjs';
 import { CONTEXT_TOKENS, VARIANTS, localModels, variant } from './catalog.mjs';
+import { studioLibrary } from './studio-models.mjs';
 import { browseLocalModels, inspectLocalModel } from './local-models.mjs';
 import { keepStreamAlive } from './stream-beat.mjs';
 import { EventHub, InvalidJsonError, badRequest, error, json, readBody, readRaw, requestUrl, sameSecret, uid } from './util.mjs';
@@ -94,6 +95,7 @@ import { createChatFolders, chatRootOf, openFile, resolveChatFile, previewFile, 
 import { createUserRules, rulesFile } from './user-rules.mjs';
 import { createLlmProxy, samplingFromExpert } from './agent/llm-shape.mjs';
 import { isLing32Instance, ling32EffortWord } from './ling32.mjs';
+import { isNemoChonk, nemoEffortWord } from './nemochonk-effort.mjs';
 import { isQwen4Instance, qwen4EffortWord } from './qwen4.mjs';
 import { engineFirstRun } from './updates.mjs';
 import { plainNoModel } from './no-model-text.mjs';
@@ -111,7 +113,7 @@ import { createShellNotifier, DEFAULT_PORT, parsePortNotice, readShellPrefs, wri
 import { findControl, createControl, componentsDirectory } from './control-runtime.mjs';
 import { listEngines, changeEngine } from './engine-library.mjs';
 import { forbidden as acquisitionForbidden } from './acquisition.mjs';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { nativeGateway } from './native-gateway.mjs';
 import { nativeModelEntries } from './native-models.mjs';
 import { proxyCompletion } from './inference.mjs';
@@ -819,7 +821,15 @@ async function runAgentTurn({ res, controller, chatId, body, message, workspaceI
     const researchLine = /^\/research(?:\s+([\s\S]*))?$/i.exec(message.trim());
     // "/compact" summarises the older messages of this chat now (it used to go to the model as text, which answered it as a question).
     const compactLine = /^\/compact\s*$/i.test(message.trim());
-    const turnOptions = { chatId, message, workspacePath: cwd, choice, images, mode: typeof body.mode === 'string' ? body.mode : null, thinking: typeof body.thinking === 'string' ? body.thinking : null, thinkingBudget: Number.isFinite(body.thinkingBudget) ? body.thinkingBudget : 0, history: Array.isArray(body.history) ? body.history : [], onFrame: write, signal: controller.signal };
+    const history = Array.isArray(body.history) ? body.history : [];
+    const turnOptions = { chatId, message, workspacePath: cwd, choice, images, clientTimeZone: body.clientTimeZone, mode: typeof body.mode === 'string' ? body.mode : null, thinking: typeof body.thinking === 'string' ? body.thinking : null, thinkingBudget: Number.isFinite(body.thinkingBudget) ? body.thinkingBudget : 0, history: Array.isArray(body.earlierHistory) ? body.earlierHistory.concat(history) : history, onFrame: write, signal: controller.signal };
+    // Only host-created local chat requests opt in. The adapter sees this id
+    // on the user event, including after resume. It never parses user text as a mode.
+    if (instance && !body.planId && !body.goalAction && !/^(?:\/|SCRIPT:)/.test(rawUserMessage)) {
+      const light = body.mode === 'bypass' && !body.agent && !body.tools && !body.useTools &&
+        !images.length && !attached.length && cwd === WORKSPACE && !/(?:^|\s)@\S/.test(rawUserMessage);
+      turnOptions.requestId = 'req-' + (light ? 'light-' : 'tools-') + randomUUID();
+    }
     const result = typeof body.planId === 'string' && body.message === '/plan start' ? await agent.planGoal({ ...turnOptions, planId: body.planId })
       : compactLine ? await agent.compactCommand(turnOptions)
       : researchLine ? await agent.researchCommand({ ...turnOptions, line: researchLine[1] ?? '' })
@@ -834,12 +844,13 @@ async function runAgentTurn({ res, controller, chatId, body, message, workspaceI
   }
 }
 
-/** The agent is not started on a local model whose window leaves it no room (agent/agent-window.mjs): the sentence for the chat, or null. */
-function agentWindowNoteFor(body) {
+function localChatInstance(body) {
   if (body?.remoteModel || !(native.hasLive() || body?.nativeModelId)) return null;
-  let window = 0;
-  try { window = Number(native.resolveInstance(body.nativeModelId ?? native.state().defaultId)?.context) || 0; } catch { return null; }
-  const verdict = agentWindowVerdict(window);
+  try { return native.resolveInstance(body.nativeModelId ?? native.state().defaultId); } catch { return null; }
+}
+
+function agentWindowNoteFor(instance) {
+  const verdict = agentWindowVerdict(instance?.context);
   return verdict.ok ? null : agentWindowNote(verdict);
 }
 // The renderer never receives a server key or a live engine identifier.
@@ -850,10 +861,10 @@ async function runTurn({ message, history = [], onFrame, signal, client, workspa
     let instance;try{instance=native.resolveInstance(nativeModelId??native.state().defaultId);}catch(e){const message=plainNoModel(e.message);onFrame({type:'error',message});return {error:message};}const started=Date.now(),cancel=new AbortController();
     const entry=serving.open({client:client??'PolyStrata chat',endpoint:'/chat/completions',model:instance.apiModelId,instanceId:instance.id,gpuIds:instance.gpus.map(String),cancel:()=>cancel.abort()});
     const live = sessionId && !images.length && !useTools &&
-      (isQwen4Instance(instance) || instance.arch==='qwen4exp' || /(?:^|-)qwen4-35b-a3b/i.test(instance.model??''))
+      (instance.arch === 'nemochonk' || isQwen4Instance(instance))
       ? {id:randomBytes(24).toString('hex'),instance} : null;
     if (live) liveChats.set(sessionId,live);
-    try{serving.mark(entry.id,{state:'generating'});const applied=selectSkills(skillState,message,workspaceId);const hy4Local=instance.arch==='hy4flash'||/^hy4-flash/i.test(String(instance.model??instance.apiModelId??''));const inklingLocal=instance.arch==='inkling2_loop'||/^inkling-2-mini/i.test(String(instance.model??instance.apiModelId??''));const lingLocal=isLing32Instance(instance),q4Local=isQwen4Instance(instance);const thinkKey=String(thinking).toLowerCase();const effortWord=q4Local?qwen4EffortWord(thinkKey):lingLocal?ling32EffortWord(thinkKey):hy4Local?(thinkKey==='xhigh'?'max':({off:'none',minimal:'high',low:'high',medium:'high',high:'high',max:'max'}[String(thinking).toLowerCase()]??'high')):inklingLocal?({off:'none',xhigh:'max',minimal:'minimal'}[thinkKey]??thinkKey):({off:'none',max:'high'}[String(thinking).toLowerCase()]??(thinkKey==='xhigh'?'high':thinkKey));const result=await proxyCompletion({baseUrl:`http://127.0.0.1:${instance.port}/v1`,modelId:instance.apiModelId,authorization:instance.key,message:withSkills(skillState,message,workspaceId),history:historyWithSkills(skillState,history,workspaceId),images,extra:{...(live?{gamma_live_id:live.id}:{}),strata_mcp:useTools===true,...(thinkingBudget>0&&String(thinking).toLowerCase()!=='off'?{reasoning_budget_tokens:thinkingBudget}:{}),reasoning_effort:effortWord},systemPrompt:[SYSTEM_PROMPT,userRules.promptBlock()].filter(Boolean).join('\n\n'),signal:signal?AbortSignal.any([signal,cancel.signal]):cancel.signal,onFrame:frame=>onFrame({...frame,requestId:entry.id,model:instance.label,contextMax:instance.metrics?.engine?.max_context??instance.context,skills:applied.map(s=>s.name)})});serving.mark(entry.id,{...result,usageSource:result.usageSource});serving.finish(entry.id,{tokensOut:result.tokensOut,durationMs:Date.now()-started});return result;}catch(e){serving.finish(entry.id,{durationMs:Date.now()-started,error:e.message});onFrame({type:'error',message:e.message,requestId:entry.id});return {error:e.message};}
+    try{serving.mark(entry.id,{state:'generating'});const applied=selectSkills(skillState,message,workspaceId);const hy4Local=instance.arch==='hy4flash'||/^hy4-flash/i.test(String(instance.model??instance.apiModelId??''));const inklingLocal=instance.arch==='inkling2_loop'||/^inkling-2-mini/i.test(String(instance.model??instance.apiModelId??''));const lingLocal=isLing32Instance(instance),q4Local=isQwen4Instance(instance);const thinkKey=String(thinking).toLowerCase();const effortWord=q4Local?qwen4EffortWord(thinkKey):isNemoChonk(instance)?nemoEffortWord(thinkKey):lingLocal?ling32EffortWord(thinkKey):hy4Local?(thinkKey==='xhigh'?'max':({off:'none',minimal:'high',low:'high',medium:'high',high:'high',max:'max'}[String(thinking).toLowerCase()]??'high')):inklingLocal?({off:'none',xhigh:'max',minimal:'minimal'}[thinkKey]??thinkKey):({off:'none',max:'high'}[String(thinking).toLowerCase()]??(thinkKey==='xhigh'?'high':thinkKey));const result=await proxyCompletion({nativeModel:true,baseUrl:`http://127.0.0.1:${instance.port}/v1`,modelId:instance.apiModelId,authorization:instance.key,message:withSkills(skillState,message,workspaceId),history:historyWithSkills(skillState,history,workspaceId),images,extra:{...(live?{gamma_live_id:live.id}:{}),strata_mcp:useTools===true,...(thinkingBudget>0&&String(thinking).toLowerCase()!=='off'?{reasoning_budget_tokens:thinkingBudget}:{}),reasoning_effort:effortWord},systemPrompt:[SYSTEM_PROMPT,userRules.promptBlock()].filter(Boolean).join('\n\n'),signal:signal?AbortSignal.any([signal,cancel.signal]):cancel.signal,onFrame:frame=>onFrame({...frame,requestId:entry.id,model:instance.label,contextMax:instance.metrics?.engine?.max_context??instance.context,skills:applied.map(s=>s.name)})});serving.mark(entry.id,{...result,usageSource:result.usageSource});serving.finish(entry.id,{tokensOut:result.tokensOut,durationMs:Date.now()-started});return result;}catch(e){serving.finish(entry.id,{durationMs:Date.now()-started,error:e.message});onFrame({type:'error',message:e.message,requestId:entry.id});return {error:e.message};}
     finally { if (live && liveChats.get(sessionId)===live) liveChats.delete(sessionId); }
   }
   runtimeState();
@@ -1484,6 +1495,10 @@ async function api(req, res, path, method, url) {
    const folder=join(process.env.USERPROFILE??process.env.HOME??homedir(),'Downloads');mkdirSync(folder,{recursive:true});
    const file=join(folder,`strata-diagnostics-${new Date().toISOString().replace(/[:.]/g,'-').slice(0,19)}.txt`);writeFileSync(file,lines.join(NL),'utf8');
    return json(res,200,{path:file});}
+  if (path === '/api/native/studio' && method === 'GET') {
+    if (process.env.STRATA_PACKAGED !== '1') return json(res,200,{models:[]});
+    return json(res,200,{models:await studioLibrary(native.localPreview)});
+  }
   if(path==='/api/native/local/preview'&&method==='POST'){
    /* "Use a local GGUF": pick (or type) the folder or file (.gguf / .strata), and Control says what is in it. Nothing is copied or changed. */
    const typed=await typedFolder((await readBody(req)).path,{isAbsolute,fileType:/\.(gguf|strata)$/i});
@@ -2748,15 +2763,21 @@ async function api(req, res, path, method, url) {
     /* Agent turn, when the component is there and this request can use it. A client that disappears
        detaches from the turn (it keeps running in the Harness); Stop is its own request. */
     const chatId = typeof body.sessionId === 'string' && body.sessionId ? body.sessionId : null;
-    const chatOnlyMode = body.mode === 'chat';
+    const local = localChatInstance(body);
+    const turnCwd = chatFolders.get(chatId) ?? (workspaceId ? workspaces.find(w => w.id === workspaceId)?.path : null) ?? WORKSPACE;
+    // Leave project work and live agent sessions (including their tool history) with the agent.
+    const chatOnlyMode = body.mode === 'chat' || (
+      local?.nemoTextChat && chatId && turnCwd === WORKSPACE && !images.length &&
+      !agent.sessionOf(chatId) && !chatAttachments.list(chatId).length &&
+      await directNemoTurn(local, body, message, [SYSTEM_PROMPT, userRules.promptBlock()].filter(Boolean).join('\n\n'))
+    );
     const agentSkip = process.env.STRATA_AGENT === 'off' ? 'The agent is turned off (STRATA_AGENT=off).'
       : body.agent === false || body.tools === false || chatOnlyMode ? 'This chat runs without the agent.'
       : !chatId ? 'This request did not name a chat.'
       : !(body.remoteModel || native.hasLive()) ? 'The agent needs a loaded PolyStrata model or an API model.'
-      : agentWindowNoteFor(body);
+      : agentWindowNoteFor(local);
     if (chatId && !agentSkip) {
       const capability = agent.status();
-      const turnCwd = chatFolders.get(chatId) ?? (workspaceId ? workspaces.find(w => w.id === workspaceId)?.path : null) ?? WORKSPACE;
       if (capability.state !== 'unavailable') {
         const skipped = mcpSkippedNotices(capability.skippedServers);
         for (const notice of skipped) res.write(`${JSON.stringify({ type: 'notice', ...notice })}\n`);
@@ -2825,6 +2846,7 @@ async function api(req, res, path, method, url) {
             const thinkKey = String(body.thinking ?? (lingLocal ? 'off' : 'high')).toLowerCase();
             const effortWord = q4Local
               ? qwen4EffortWord(thinkKey)
+              : isNemoChonk(instance) ? nemoEffortWord(thinkKey)
               : lingLocal
               ? ling32EffortWord(thinkKey)
               : hy4Local

@@ -13,7 +13,7 @@ from sampling.integrate import integrate
 from sampling.steering import integrate_steering
 from sampling.lifecycle import integrate_lifecycle
 
-from distro_packages import TARGETS, VERSION, checksums, compile_guard, digest, package
+from distro_packages import TARGETS, VERSION, checksums, compile_guard, digest, normalize_payload, package
 
 POLY_COMMIT = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d"
 DESKTOP_SHA = "bcac6276f3f131f69cf163eb8ee229d5258c9926f98b6fdca1d380a474dbacf3"
@@ -82,7 +82,7 @@ def compact(lib, repo):
             shutil.copy2(source, lib / "docs" / name)
     shutil.copy2(repo / "docs/GAMMA_RENDERING.md", lib / "docs/GAMMA_RENDERING.md")
     integrations = lib / "integrations"
-    for name in ("gamma_model_resources.py", "model-resources.json", "polystrata_bridge.py", "polystrata-memory-guard.c"):
+    for name in ("nemochonk.py", "nemochonk.json", "nemo_mtp.py", "gamma_model_resources.py", "model-resources.json", "polystrata_bridge.py", "polystrata-memory-guard.c"):
         shutil.copy2(HERE / name, integrations / name)
     shutil.copy2(repo / "terminal/tools/qwen4_mtp_rt.py", lib / "control/tools/qwen4_mtp_rt.py")
     shutil.copy2(HERE / "polystrata-launcher.py", lib.parent.parent / "bin/polystrata")
@@ -123,6 +123,13 @@ def build(seed, output, ui_dist, *, unpacked=False):
         save_json(bundle_file, {**bundle, "source_commit": POLY_COMMIT})
         shutil.copy2(repo / "terminal/serve/frontend.py", lib / "control/serve/frontend.py")
         shutil.copy2(repo / "terminal/strata_control/doctor.py", lib / "control/strata_control/doctor.py")
+        shutil.copy2(repo / "README.md", lib / "README.md")
+        for name in ("serve/server.py", "strata_control/retired.py"):
+            target = lib / "control" / name
+            old = '.name == "strata-poly":'
+            if old not in target.read_text():
+                raise ValueError(f"Unexpected Poly dispatch in {name}")
+            target.write_text(target.read_text().replace(old, '.name in ("strata-poly", "maya-nemochonk"):'))
         desktop = lib / "polystrata-desktop"
         shell = desktop.with_suffix(".new")
         subprocess.run(["zstd", "-qd", f"--patch-from={desktop}", HERE / "desktop.zst", "-o", shell], check=True)
@@ -189,6 +196,26 @@ def build(seed, output, ui_dist, *, unpacked=False):
         save_json(stamp_file, {**stamp, "src": source_hash, "archs": ["gfx1100", "gfx1101", "gfx1102", "gfx1151"], "commit": POLY_COMMIT})
 
         provenance = json.loads((app / LIB / "PROVENANCE.json").read_text())
+        maya = HERE / "nemochonk"
+        nemo = poly_home / "maya-nemochonk"
+        subprocess.run(["zstd", "-qd", maya / "engine.zst", "-o", nemo], check=True)
+        if digest(nemo) != (maya / "engine.sha256").read_text().strip():
+            raise ValueError("NemoChonk engine checksum mismatch")
+        nemo.chmod(0o755)
+        for name in ("LICENSE", "LICENSE.qwen4moe", "README.md"):
+            shutil.copy2(maya / name, app / DOC / ("maya-" + name))
+        provenance["maya_nemochonk"] = dict(commit="1b8ae087f146187806072715f0a8a6f9b164c385",
+                                             sha256=digest(nemo), arch="gfx1100")
+        release = maya / "maya-l"
+        binary = poly_home / "maya-l/maya-nemochonk"
+        binary.parent.mkdir()
+        subprocess.run(["zstd", "-qd", release / "engine.zst", "-o", binary], check=True)
+        if digest(binary) != (release / "engine.sha256").read_text().strip():
+            raise ValueError("Maya-L engine checksum mismatch")
+        binary.chmod(0o755)
+        shutil.copy2(release / "LICENSE", app / DOC / "maya-l-LICENSE")
+        provenance["maya_l"] = dict(commit="d69da3495862fa4f7daeac091fc22ed33e37518b",
+                                    version="1.2.23", patch_sha256=digest(release / "gamma.patch"), sha256=digest(binary), arch="gfx1100")
         provenance.update(package="polystrata-gamma", draft_model_bundled=False, model_resources_bundled=False, gpu_runtime_bundled=False, version=VERSION, desktop_sha256=DESKTOP_SHA, tag=POLY_TAG, commit=POLY_COMMIT, engine_sha256=digest(poly), dflash2=info, seed_package_sha256=SEED)
         for path in (app / LIB / "PROVENANCE.json", app / DOC / "provenance.json"):
             save_json(path, provenance)
@@ -222,6 +249,7 @@ def build(seed, output, ui_dist, *, unpacked=False):
                         "import numpy, ssl, jinja2, PIL; print('Shared Python runtime OK')"], check=True)
         if unpacked:
             compile_guard(lib)
+            normalize_payload(app)
             app.rename(output / "app")
             return
         for target in TARGETS:

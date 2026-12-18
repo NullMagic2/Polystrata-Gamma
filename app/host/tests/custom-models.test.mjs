@@ -216,3 +216,14 @@ test('every instance of a custom build is listed under its display name with a C
   const chat = await src('src/components/ChatModelPicker.tsx');
   assert.match(chat, /version-tag--custom/);
 });
+
+test('downloaded NemoChonk conversions appear in the installed picker under their own names', async () => {
+ const {nativeCatalogModels,installedCatalog}=await bundle('./src/lib/native-catalog');
+ const row={model:'nemochonk-hf-0123456789abcdef',custom:true,base_family:'nemochonk',
+  base_model:'hf-0123456789abcdef',display_name:'AtomicChat IQ2_M',custom_bytes:34709497440,ready:true};
+ const groups=nativeCatalogModels([{family:'nemochonk',feed:true,title:'NemoChonk',sizes:[]}],[row]);
+ const [installed]=installedCatalog(groups,new Set([row.model]));
+ assert.equal(installed.family,'nemochonk');
+ assert.equal(installed.sizes[0].displayName,row.display_name);
+ assert.equal(installed.sizes[0].id,row.model);
+});

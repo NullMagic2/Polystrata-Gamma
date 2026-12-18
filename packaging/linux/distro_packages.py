@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 
-VERSION = "0.2.28+poly.14-46"
+VERSION = "0.2.28+poly.14-61"
 TARGETS = {
     "ubuntu": "Ubuntu 24.04 and 26.04 LTS",
     "linuxmint22.3": "Linux Mint 22.3",
@@ -31,6 +31,24 @@ def compile_guard(lib):
     subprocess.run(["cc", "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
                     integrations / "polystrata-memory-guard.c", "-o", integrations / "libpolystrata-memory-guard.so",
                     "-ldl", "-pthread"], check=True)
+
+
+def normalize_payload(root):
+    # dpkg installs the staged package as root. Ignore the builder's umask
+    # and source modes, preserving execute access only for programs and directories.
+    subprocess.run(["chmod", "-R", "u=rwX,go=rX", root], check=True)
+
+
+def check_payload(file):
+    # Inspect archive modes directly. The build user owns any local extraction.
+    listing = subprocess.check_output(["dpkg-deb", "--contents", file], text=True)
+    for line in listing.splitlines():
+        mode = line.split(maxsplit=1)[0]
+        if mode.startswith("l"):
+            continue
+        expected = "rwxr-xr-x" if mode[0] == "d" or "x" in mode else "rw-r--r--"
+        if mode[1:] != expected:
+            raise ValueError(f"Unexpected permissions in {file.name}: {line}")
 
 
 def package(app, output, target):
@@ -58,6 +76,7 @@ def package(app, output, target):
         fields = re.sub(r"(?m)^Description: .*", f"Description: Polystrata-γ for {title} with AMD RDNA3 engine", fields)
         size = subprocess.check_output(["du", "-sk", "--apparent-size", root / "usr"], text=True).split()[0]
         control.write_text(re.sub(r"(?m)^Installed-Size: .*", f"Installed-Size: {size}", fields))
+        normalize_payload(root)
         subprocess.run(["dpkg-deb", "--root-owner-group", "-Zzstd", "-z6", "--threads-max=2",
                         "--build", root, file], check=True)
     if file.stat().st_size >= 2**31:
@@ -74,6 +93,7 @@ def checksums(output):
         for key, value in (("Package", "polystrata-gamma"), ("Version", f"{VERSION}+{target}"), ("Architecture", "amd64")):
             if subprocess.check_output(["dpkg-deb", "-f", file, key], text=True).strip() != value:
                 raise ValueError(f"Incorrect {key} in {file.name}")
+        check_payload(file)
         lines.append(f"{digest(file)}  {file.name}\n")
     return "".join(lines)
 

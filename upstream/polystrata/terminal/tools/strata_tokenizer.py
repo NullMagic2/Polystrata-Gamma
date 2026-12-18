@@ -194,14 +194,28 @@ GPT4O_PATTERN = (
     r"|\s+"
 )
 
-PRE_PATTERNS = {"glm4": GLM4_PATTERN, "glm5": GLM4_PATTERN,   # every other name: QWEN35_PATTERN, as before
+# The `tekken-num3` pre-tokenizer (Mistral's newer tekken.json - Mistral 5 Nano / NemoChonk; llama.cpp
+# LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3, ggml-org/llama.cpp PR #35028, which sets ignore_merges and add_bos): the original
+# tekken Split, with numbers in right-aligned groups of three digits instead of one digit a piece.  The Python
+# `regex` module reads the tokenizer.json's own pattern (\p{Lu} etc.), so it is taken as written there.
+TEKKEN_NUM3_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+"
+)
+
+PRE_PATTERNS = {"tekken-num3": TEKKEN_NUM3_PATTERN, "glm4": GLM4_PATTERN, "glm5": GLM4_PATTERN,   # every other name: QWEN35_PATTERN, as before
                 "gemma4": GEMMA4_PATTERN, "lfm2": GLM4_PATTERN, "kolibri1": QWEN2_PATTERN,
                 "qwen2": QWEN2_PATTERN, "qwen4": QWEN35_PATTERN, "inkling2": GPT4O_PATTERN}
 PRE_SEQUENCES = {"joyai-llm": DEEPSEEK3_SEQUENCE, "deepseek-v3": DEEPSEEK3_SEQUENCE, "flint": FLINT_SEQUENCE,
                  "laguna": LAGUNA_SEQUENCE}
 # Qwen4 (Qwen4-35B-A3B, llama.cpp PR #33626): QWEN35_PATTERN with ignore_merges=True (tiktoken-encoded vocabulary
 # where ~201 entries cannot be reached via BPE merge chains alone).
-IGNORE_MERGES = ("glm4", "glm5", "lfm2", "inkling2", "qwen4")
+IGNORE_MERGES = ("tekken-num3", "glm4", "glm5", "lfm2", "inkling2", "qwen4")
 RAW = ("gemma4",)                      # vocabularies of UTF-8 pieces
 MODELS = {"gpt2": None, "gemma4": "gemma4"}   # tokenizer.ggml.model -> the pre-tokenizer it implies, if any
 
@@ -400,9 +414,13 @@ class Tokenizer:
             raise ValueError("expected a BPE tokenizer (model 'gpt2' or 'gemma4'), got %r" % model)
         special = {k: int(md[k]) for k in md
                    if k.startswith("tokenizer.ggml.") and k.endswith("_token_id")}
+        # Maya-L uses "tekken" for the same three-digit Mistral 5 pre-tokenizer.
+        pre = MODELS[model] or md.get("tokenizer.ggml.pre", "qwen35")
+        if md.get("general.architecture") == "nemochonk" and pre == "tekken":
+            pre = "tekken-num3"
         return cls(list(md["tokenizer.ggml.tokens"]), list(md["tokenizer.ggml.merges"]),
                    list(md.get("tokenizer.ggml.token_type") or []) or None,
-                   MODELS[model] or md.get("tokenizer.ggml.pre", "qwen35"), special)
+                   pre, special)
 
     @classmethod
     def from_dir(cls, path) -> "Tokenizer":
@@ -845,7 +863,8 @@ def extract(gguf_path, out_dir) -> dict:
         # declared `pre` type, and a C++ port that re-derived it would be free to get `\p{M}` wrong again.
         "pre_pattern": tk.pre_pattern,
         "pre_sequence": list(tk.pre_sequence) if tk.pre_sequence else None,
-        "pre_pattern_source": "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_GEMMA4)" if tk.raw
+        "pre_pattern_source": "Mistral tekken-num3" if tk.pre == "tekken-num3" else
+                              "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_GEMMA4)" if tk.raw
                               else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_DEEPSEEK3_LLM)"
                               if tk.pre_sequence
                               else "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_GPT4O), with tokenizer.json's "

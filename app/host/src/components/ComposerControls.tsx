@@ -13,7 +13,8 @@ import type { ChatMode, Session } from '../lib/types';
 import { attachChatPhoto } from '../lib/chat-photos';
 import { uploadChatFile, FILE_ACCEPT } from '../lib/chat-attach-file';
 import { useNative } from '../lib/native';
-import { QWEN4_EFFORT_MENU, QWEN4_DEFAULT_EFFORT_MENU, isQwen4Model } from '../lib/qwen4';
+import { isNemoChonk, NEMO_EFFORT_MENU, nemoEffortLabel } from '../../server/nemochonk-effort.mjs';
+import { QWEN4_EFFORT_MENU, qwen4EffortLabel, isQwen4Instance } from '../lib/qwen4';
 import { pictureStatus } from '../lib/pictures';
 import { busyDropKind } from '../lib/busy-drop';
 const modes: {
@@ -51,7 +52,7 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
     const remoteModel = useStore(s => s.remoteModel);
     const defaultMode = useStore(s => s.chatDefaults.mode);
     const native = useNative();
-    const nativeModel = native?.instances.find(i => i.id === native.defaultId);
+    const nativeModel = native?.instances.find(i => i.id === native.defaultId) ?? native?.instances[0];
     const [toolsOpen, setToolsOpen] = useState(false);
     const library = useStore(s => s.library);
     const loaded = library?.variants.find(v => v.id === library.loaded);
@@ -90,14 +91,19 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
     const isHy4Active = (!remoteModel && !!nativeModel && (nativeModel.arch === 'hy4flash' || /^hy4-flash/i.test(nativeModel.model) || /^hy4-flash/i.test(nativeModel.apiModelId ?? ''))) || (!!apiModel && /^hy4-flash/i.test(apiModel.id));
     const isInklingActive = (!remoteModel && !!nativeModel && (nativeModel.arch === 'inkling2_loop' || /^inkling-2-mini/i.test(nativeModel.model) || /^inkling-2-mini/i.test(nativeModel.apiModelId ?? ''))) || (!!apiModel && /^inkling-2-mini/i.test(apiModel.id));   // Inkling's default level is Low (0.2.21)
     const isLingActive = (!remoteModel && !!nativeModel && (nativeModel.arch === 'ling32' || /^ling-3\.2-air/i.test(nativeModel.model) || /^ling-3\.2-air/i.test(nativeModel.apiModelId ?? ''))) || (!!apiModel && /^ling-3\.2-air/i.test(apiModel.id));
-    const isQwen4Active = (!remoteModel && !!nativeModel && (isQwen4Model(nativeModel.arch, nativeModel.model) || isQwen4Model(null, nativeModel.apiModelId))) || (!!apiModel && /^qwen4-35b-a3b/i.test(apiModel.id));
-    const activeEfforts = isHy4Active ? hy4Efforts : isLingActive ? lingEfforts : isQwen4Active ? qwen4Efforts : efforts;
+    const isQwen4Active = remoteModel ? isQwen4Instance({modelId: apiModel?.id}) : isQwen4Instance(nativeModel);
+    const isNemoActive = !remoteModel && isNemoChonk(nativeModel);
+    const activeEfforts = isNemoActive ? NEMO_EFFORT_MENU : isHy4Active ? hy4Efforts : isLingActive ? lingEfforts : isQwen4Active ? qwen4Efforts : efforts;
     const search = usePickerSearch(!!preferences);
     const matchingModes = modes.filter(o => search.matches(tr(o.label), tr(o.hint)));
     const matchingEfforts = activeEfforts.filter(o => search.matches(tr(o)));
     const matchingBudgets = THINKING_BUDGETS.filter(([, label]) => search.matches(tr(label)));
     const mode = modes.find(m => m.value === (session?.preferences?.mode ?? defaultMode)) ?? modes.find(m => m.value === 'manual') ?? modes[0];
-    const effort = activeEfforts.includes(session?.preferences?.thinking ?? '') ? session!.preferences!.thinking! : (isQwen4Active ? QWEN4_DEFAULT_EFFORT_MENU : isHy4Active ? 'High' : isInklingActive ? 'Low' : isLingActive ? 'Off' : 'Medium');
+    const savedEffort = session?.preferences?.thinking;
+    const effort = isQwen4Active ? qwen4EffortLabel(savedEffort)
+        : isNemoActive ? nemoEffortLabel(savedEffort)
+        : savedEffort && activeEfforts.includes(savedEffort) ? savedEffort
+        : isHy4Active ? 'High' : isInklingActive ? 'Low' : isLingActive ? 'Off' : 'Medium';
     const budget = session?.preferences?.thinkingBudget ?? 0;
     const shortcut = MOD === '⌘' ? '⌘⇧A' : 'Ctrl+Shift+A';
     async function openFile(selected: File | undefined) {

@@ -85,7 +85,23 @@ test('a split GGUF offers exact maximum plus whole GiB values below it, on compa
       assert.equal(automatic.env.GAMMA_OFFLOAD_KEEP_MIB,'24576');
       assert.equal(automatic.env.GAMMA_OFFLOAD_BUDGET_MIB,'0');
       assert.equal(automatic.env.GAMMA_ENGRAM_SSD_BYTES,'auto');
-      assert.equal(automatic.args[automatic.args.indexOf('--kv-resident')+1],'32768');
+      if (model === cfg) {
+        assert.deepEqual(automatic.args.slice(-4),['--kv-block-cache','4096','--kv-block-stage-above','32768']);
+        assert.ok(!automatic.args.includes('--kv-resident'));
+        const manual = offloadLaunch(base,{context_io:'ram32'},hw,base,24);
+        assert.ok(!manual.args.includes('--kv-block-cache'));
+        assert.equal(manual.args[manual.args.indexOf('--kv-resident')+1],'32768');
+        const direct = offloadLaunch(base,{engram_io:'direct'},hw,base,24,8192);
+        assert.ok(direct.args.includes('--kv-block-cache'));
+        assert.equal(direct.env.GAMMA_OFFLOAD_BUDGET_MIB,'8192');
+        for (const user_args of [['--kv-whole'],['--kv-resident','65536'],['--kv','bf16'],['--layer-split','0,1']]) {
+          const launched = offloadLaunch({...base,user_args},{},hw,base,24);
+          assert.ok(!launched.args.includes('--kv-block-cache'));
+          assert.deepEqual(launched.user_args,user_args);
+        }
+      } else {
+        assert.equal(automatic.args[automatic.args.indexOf('--kv-resident')+1],'32768');
+      }
       assert.equal(automatic.args[automatic.args.indexOf('--max-context')+1],'393216');
       assert.ok(!automatic.args.includes('--kv-whole'));
       const explicit = offloadLaunch(base,{context_io:'gpu',engram_io:'ssd0'},hw,base,null,8192);

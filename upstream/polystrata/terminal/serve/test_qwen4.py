@@ -635,7 +635,7 @@ class Qwen4ThreeAPIsE2E(unittest.TestCase):
         st, raw = self.get("/v1/models")
         self.assertEqual(st, 200, raw)
         data = json.loads(raw)["data"]
-        self.assertEqual(data[0]["supported_reasoning_efforts"], ["none", "low", "medium", "high", "xhigh"])
+        self.assertEqual(data[0]["supported_reasoning_efforts"], ["none", "low", "high", "xhigh"])
 
         # Aliases inherit the advertised efforts cleanly
         prev_aliases = list(self.svc.aliases)
@@ -645,12 +645,12 @@ class Qwen4ThreeAPIsE2E(unittest.TestCase):
             self.assertEqual(st_a, 200, raw_a)
             entries = json.loads(raw_a)["data"]
             self.assertEqual([e["supported_reasoning_efforts"] for e in entries],
-                             [["none", "low", "medium", "high", "xhigh"],
-                              ["none", "low", "medium", "high", "xhigh"]])
+                             [["none", "low", "high", "xhigh"],
+                              ["none", "low", "high", "xhigh"]])
         finally:
             self.svc.set_aliases(prev_aliases)
 
-        # Advertised "medium" effort works end-to-end across effort_end=False and effort_end=True on all 3 APIs
+        # The legacy "medium" alias still works end-to-end across effort_end=False and effort_end=True on all 3 APIs
         prev_end = self.svc.effort_end
         try:
             for effort_end in (False, True):

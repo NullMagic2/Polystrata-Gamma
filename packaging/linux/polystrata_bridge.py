@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 from urllib.parse import urlsplit
 
+import nemochonk
+
 root, install = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(root))
 os.environ['STRATA_CONTROL_INSTALL'] = '1'
@@ -44,6 +46,7 @@ def hub_shards(spec, model):
 
 s = Strata(root=install, src=root)
 tools = Tools(s)
+nemo_result = None
 try:
     for line in sys.stdin:
         try:
@@ -53,8 +56,8 @@ try:
                 args = {key: value for key, value in (request.get('args') or {}).items() if key in allowed}
                 if os.environ.get('POLYSTRATA_LOCAL_PACKAGE') and request['name'] == 'strata_install' and args.get('confirm') is True:
                     setup = s.setup_module()
-                    hip = args.get('backend') == 'hip' or (args.get('backend') is None and s.hardware().get('engine_vendor') == 'amd')
-                    if setup and hip:
+                    hip = args.get("family") in nemochonk.FAMILIES or args.get('backend') == 'hip' or (args.get('backend') is None and s.hardware().get('engine_vendor') == 'amd')
+                    if hip and (setup or args.get('family') in nemochonk.FAMILIES):
                         integrations = str(root.parent / 'integrations')
                         if integrations not in sys.path:
                             sys.path.insert(0, integrations)
@@ -62,7 +65,19 @@ try:
                         cache = resources.resource_home(root.parent)
                         with resources.prepare_lock(cache):
                             resources.ensure(root.parent, cache, 'gpu')
-                result = tools.call(request['name'], args)
+                if request['name'] == 'strata_install' and args.get("family") in nemochonk.FAMILIES:
+                    runtime = os.getenv("POLYSTRATA_GPU_RUNTIME_DIR", "")
+                    result = nemochonk.prepare(root, install, s.hardware(), args, runtime)
+                    if args.get("confirm"):
+                        nemo_result = result
+                elif request['name'] == 'strata_install' and not args and nemo_result:
+                    result = nemo_result
+                else:
+                    if request['name'] == 'strata_install' and args.get("confirm"):
+                        nemo_result = None
+                    result = tools.call(request['name'], args)
+                if request['name'] == 'strata_status' and nemo_result:
+                    result['install'] = nemo_result['install']
                 if request['name'] == 'strata_models':
                     families = s.tables()[1]
                     for family in result['families']:
@@ -87,6 +102,7 @@ try:
                                 size['polyDraftExternal'] = True
                             if build.get('draft_model') or build.get('draft') == 'own' or spec.get('draft'):
                                 size['polyDraft'] = 'dflash2' if str(build.get('draft_model', '')).endswith('.safetensors') else 'mtp'
+                    result['families'].extend(nemochonk.catalog(root, install, s.hardware()))
             answer = {'id': request['id'], 'result': result}
         except Exception as error:
             answer = {'id': request.get('id'), 'error': str(error)}

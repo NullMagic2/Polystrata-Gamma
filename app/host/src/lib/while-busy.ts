@@ -27,3 +27,30 @@ export function parkedReady(viewed: string | null | undefined, active: string | 
 export function isLiveFollowUp(message: Pick<ChatMessage, 'id' | 'role'>): boolean {
   return message.role === 'user' && message.id.startsWith('steer-');
 }
+
+/** A correction can arrive midway through one NemoChonk thinking block.
+ * Keep the user's messages and every visible answer, joining only unfinished
+ * thinking fragments for display. Never rewrite the transcript sent to the engine. */
+export function groupLiveThinking(messages: readonly ChatMessage[]): ChatMessage[] {
+  const rows: ChatMessage[] = [];
+  for (const m of messages) {
+    const prior = rows.at(-2), follow = rows.at(-1);
+    if (m.role === 'assistant' && follow && isLiveFollowUp(follow) &&
+        prior?.role === 'assistant' && /nemochonk/i.test(prior.model ?? '') &&
+        (!m.model || m.model === prior.model) && !prior.remoteModel &&
+        prior.reasoning && prior.reasoningMs == null && !prior.content && !prior.error &&
+        !prior.tools?.length && !prior.blocks?.length && !prior.deliverables?.length &&
+        !prior.artifacts?.length && !prior.media?.length && !prior.planId &&
+        (m.reasoning || m.content || m.streaming)) {
+      const start = prior.reasoningStartedAt;
+      const end = m.reasoningStartedAt != null && m.reasoningMs != null
+        ? m.reasoningStartedAt + m.reasoningMs : m.content ? Date.parse(m.at) : undefined;
+      rows.splice(-2, 1);
+      rows.push({ ...m, model: prior.model, reasoning: prior.reasoning + (m.reasoning ?? ''),
+        activity: [...(prior.activity ?? []), ...(m.activity ?? [])],
+        reasoningStartedAt: start, reasoningMs: start != null && end != null && Number.isFinite(end)
+          ? Math.max(0, end - start) : m.reasoningMs });
+    } else rows.push(m);
+  }
+  return rows;
+}

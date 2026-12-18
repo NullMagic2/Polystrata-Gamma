@@ -552,6 +552,8 @@ button.manager-row:hover { background: var(--studio-soft); border-radius: 10px; 
   display: grid; place-items: center; width: 34px; height: 34px; flex: none;
   border-radius: 10px; color: var(--tone); background: color-mix(in srgb, var(--tone) 10%, var(--studio-paper));
 }
+.generation-model-default { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; margin-block: 0 6px; }
+.generation-model-default input { margin: 0; accent-color: var(--tone); }
 .generation-top label { font-weight: 600; overflow-wrap: anywhere; }
 .generation-panel .generation-number, :root .app .generation-grid .select__trigger {
   width: 100%; min-width: 0; height: 40px; box-sizing: border-box; padding: 7px 12px;

@@ -74,7 +74,7 @@ export function orderQwen4Sizes<T extends { model: string; custom?: boolean }>(s
   return sizes.map((s, i) => ({ s, i })).sort((a, b) => rank(a.s) - rank(b.s) || a.i - b.i).map(x => x.s);
 }
 /** The chat's Effort menu for this model (the session preference "thinking"): four levels, never collapsed (qwen4_family.EFFORTS / EFFORT_WORDS). High is the default. */
-export const QWEN4_EFFORT_MENU = ['Off', 'Low', 'High', 'X-High'];
+export { isQwen4Instance, QWEN4_EFFORT_MENU, qwen4EffortLabel } from '../../server/qwen4-effort.mjs';
 export const QWEN4_DEFAULT_EFFORT_MENU = 'High';   // the model's own default (qwen4_family.DEFAULT_EFFORT)
 /** The saved-setting words of the same four levels, as the settings screen shows them (run config key "effort"). */
 export const QWEN4_EFFORT_CHOICES: { value: string; label: string }[] = [{ value: 'off', label: 'Off' }, { value: 'low', label: 'Low' }, { value: 'high', label: 'High' }, { value: 'xhigh', label: 'X-High' }];
@@ -86,8 +86,6 @@ export function nativeFieldShown(id: string, who: { isLing: boolean; isQwen4: bo
   if (id === 'q4_loop') return who.isQwen4 && who.ownQuant4;
   return true;
 }
-/** Is this model (arch or id) Qwen4-35B-A3B. */
-export const isQwen4Model = (arch?: string | null, model?: string | null) => arch === 'qwen4exp_q4_lite' || /^qwen4-35b-a3b/i.test(String(model ?? ''));
 /** Parallel requests on the .strata builds (strata-q4-lite --parallel N; mirrors qwen4_family.PARALLEL_* and server/qwen4.mjs; the engine takes it since 0.2.27; the default is the catalog row's parallel_default, Q4-CORE's measured rule). Loop on = one request at a time. */
 export const QWEN4_PARALLEL_CHOICES: readonly number[] = Object.freeze([1, 2, 4, 8, 16, 32, 64]);
 export const QWEN4_PARALLEL_MAX = 64;

@@ -512,3 +512,21 @@ test('#4244/#7265 an unattended plan step or loop still declines questions while
   assert.match(bridge, /if \(!turn \|\| turn\.finished \|\| turn\.stopping \|\| turn\.plan \|\| !turn\.announceQuestion \|\| !items\.length\) \{\s*void runtime\.gw\.answerEvent\(\{ clientId: runtime\.clientId, eventId: value\.eventId, outcome: 'next' \}\)/);
   assert.match(src('lib/store.ts'), /if \(ask && loopScheduler\.isRunning\(sessionId\)\) \{ void answerAgentAsk\(sessionId, ask\.callId, null\)\.catch\(\(\) => \{\}\); return; \}/);
 });
+
+test('NemoChonk steering keeps one unfinished thinking block and preserves every answer', async () => {
+  const {groupLiveThinking} = await load('lib/while-busy.ts');
+  const a = {role:'assistant',model:'NemoChonk',content:'',reasoning:'hel',reasoningStartedAt:10};
+  const b = {role:'user',id:'steer-1',content:'correct'};
+  const c = {role:'assistant',content:'',reasoning:'l',reasoningStartedAt:20};
+  const d = {...b,id:'steer-2'};
+  const e = {...c,reasoning:'o',reasoningMs:5,reasoningStartedAt:30,content:'final'};
+  const messages = [a,b,c,d,e], original = structuredClone(messages);
+  const rows = groupLiveThinking(messages);
+  assert.deepEqual(rows.slice(0,-1), [b,d]);
+  assert.equal(rows.at(-1).reasoning,'hello');
+  assert.equal(rows.at(-1).reasoningMs,25);
+  assert.equal(rows.at(-1).content,'final');
+  assert.deepEqual(messages,original);
+  for(const change of [{content:'visible'}, {reasoningMs:1}, {tools:[{}]}, {model:'qwen4'}])
+    assert.equal(groupLiveThinking([{...a,...change},b,c]).length,3);
+});

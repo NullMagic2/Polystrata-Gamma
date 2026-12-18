@@ -3,7 +3,7 @@
  * big has to be downloaded. Returns the program's path and the name the screen shows.
  */
 import { existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 /** @returns {Array<{name: string, path: string}>} candidate programs for a platform, best first */
@@ -47,7 +47,10 @@ export function findBrowser({ platform = process.platform, env = process.env, ex
     const cached = browserCache.get(cacheKey);
     if (cached && now() - cached.at < BROWSER_CACHE_TTL_MS) return { ...cached.value };
   }
-  const hit = browserCandidates(platform, env).find(c => exists(c.path));
+  const override = env.STRATA_BROWSER_PATH;
+  const hit = override && isAbsolute(override) && exists(override)
+    ? { name: 'Chromium', path: override }
+    : browserCandidates(platform, env).find(c => exists(c.path));
   let result = hit ? { found: true, name: hit.name, path: hit.path } : null;
   if (!result && platform === 'linux') {
     for (const [name, bin] of [['Google Chrome', 'google-chrome'], ['Microsoft Edge', 'microsoft-edge'], ['Chromium', 'chromium']]) {

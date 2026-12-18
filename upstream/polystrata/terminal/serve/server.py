@@ -390,7 +390,7 @@ from serve import expert_heat  # noqa: E402
 from serve import commit_limit  # noqa: E402
 from serve import oomd_pacer  # noqa: E402
 from serve import lastrun  # noqa: E402
-from serve import hy4_kind  # noqa: E402
+from serve import hy4_kind, nemochonk_vision  # noqa: E402
 from serve import hy4_dialect  # noqa: E402
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
@@ -5572,6 +5572,31 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
     mine = user_args.capture(cfg)
     if mine:
         args = user_args.merge(args, mine)
+    if Path(exe or cfg.get("exe", "")).name == "maya-nemochonk":
+        # Maya uses GiB and a single resident slot. Keep its default headroom
+        # when the desktop driver manages reservations itself.
+        def value(flag, default):
+            return args[args.index(flag) + 1] if flag in args else default
+        context = int(value("--max-context", 32768))
+        if not 1024 <= context <= 1048576:
+            raise ValueError("Invalid NemoChonk context length.")
+        launch = ["--model", value("--model", ""), "--max-context", str(context)]
+        if Path(exe or cfg.get("exe", "")).parent.name == "maya-l":
+            mode = cfg.get("drafting", "auto")
+            if mode not in ("auto", "mtp", "off"):
+                raise ValueError("Maya-L supports Auto, MTP or Off.")
+            # The server already masks HIP devices to the selected card.
+            launch.extend(["--backend", "hip", "--gpus", "0", "--drafting", mode])
+            if mode != "off" and cfg.get("nemo_mtp"):
+                launch.extend(["--mtp", cfg["nemo_mtp"]])
+            if cfg.get("vision"):
+                launch.extend(["--mmproj", cfg["vision"]["mmproj"]])
+                if not cfg["vision"].get("gpu", True):
+                    launch.append("--vision-cpu")
+        reserve = int(value("--vram-reserve-mib", 0))
+        if reserve > 0:
+            launch.extend(["--reserve-gb", str(reserve / 1024)])
+        return launch
     # "drafting": auto | mtp | dflash2 | off (strata_control/drafting.py; the Models screen and `strata launch --drafting` write it): which drafter
     # guesses ahead. ONE drafter per run: DFlash2 alone (no --mtp, --draft-fallback none) or the MTP alone (no DFlash2 option). Auto is DFlash2 where the engine
     # has it, on one card and on a layer split over several cards. A choice that cannot be applied (no drafter file yet, several requests at once) starts the other one if it is on this computer,
@@ -6800,7 +6825,9 @@ class Service:
         openers = TURN_OPENERS_OF_PRE.get(pre) or TURN_OPENERS[self.call_format]
         # templates that read a tool as OpenAI sends it, {"type": "function", "function": {...}}: Gemma's and DeepSeek's
         # look inside it, and Laguna's prints it whole (vLLM and llama.cpp give it the request's tools as they are)
-        self.openai_tools = self.call_format in ("gemma", "dsml") or pre == "laguna"
+        self.openai_tools = self.call_format in ("gemma", "dsml") or pre in ("laguna", "tekken-num3")
+        if pre == "tekken-num3":
+            openers = ("[INST]",)
         self.turn_ids = frozenset(t[0] for t in (tokenizer.encode(s, parse_special=True)
                                                  for s in openers) if len(t) == 1)
         self.engine.turn_ids = self.turn_ids            # the GEN line's turn_at (StrataEngine.turn_key)
@@ -6874,8 +6901,10 @@ class Service:
 
     def set_family(self, family: str | None) -> None:
         """The model family (None: the Qwen form this server was written for)."""
-        self.family = family
         import serve.frontend as _frontend
+        if family is None and getattr(self, "parser_cls", None) is _frontend.NemoChonkOutputParser:
+            family = "nemochonk"
+        self.family = family
         _frontend.use_family(family)
 
     _force_text = None
@@ -7418,8 +7447,10 @@ class Service:
             return ["none", "high", "max"]
         if self.call_format == "inkling":
             return ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        if self.family == "nemochonk":
+            return ["low", "high", "max"]
         if self.qwen4:
-            return ["none", "low", "medium", "high", "xhigh"]   # (medium is written as high: _render)
+            return ["none", "low", "high", "xhigh"]   # Accept legacy medium as high without advertising a duplicate.
         return None
 
     def v1_models(self) -> list[dict]:
@@ -8847,7 +8878,7 @@ class Service:
             and (not getattr(self.template, "_has_add_vision_id", False) or not kwargs.get("add_vision_id"))
         )
         default_efforts = (None, "", "high", "medium") if self.qwen4 else (None, "", "xhigh", "high")
-        if not self.effort_end or self.call_format != "function" or (not off and effort in default_efforts):
+        if self.family == "nemochonk" or not self.effort_end or self.call_format != "function" or (not off and effort in default_efforts):
             if qwen_inc_ok:
                 return self._render_qwen_cached(messages, tools, kwargs, bool(kwargs.get("add_generation_prompt", True)))
             prompt = self.template.render(messages, tools=tools, **kwargs)
@@ -9079,7 +9110,11 @@ class Service:
                 return fetched[src] if src in fetched else Vision.download(src) \
                     if src.startswith(("http://", "https://")) else src
             images = [fetch(src) for src in images]
-        if images:                                      # (pad and start are the model's own marks, from image_marks above)
+        native_pictures = images and isinstance(self.vision, nemochonk_vision.Vision)
+        if native_pictures:
+            pictures = [self.vision.picture(src) for src in images]
+            ids, picture_starts = self.vision.expand(ids, pictures)
+        elif images:                                    # (pad and start are the model's own marks, from image_marks above)
             # Encode only while the engine is idle: the engine and the image encoder (a separate process) must not
             # run on the GPU at the same time - an encode during a running request left that request stuck at
             # "reading the prompt" with CPU and GPU busy, for good (reproduced).  So encoding takes its turn in the
@@ -9175,7 +9210,13 @@ class Service:
             print(f"[strata] max_tokens {max_new} shortened to {max(1, room)}: the prompt ({len(ids)} tokens) leaves that much "
                   f"of the context ({ctx}); \"fit_max_tokens\": false answers 400 instead", flush=True)
             max_new = max(1, room)          # a shorter completion beats a 400 (the default)
-        if images:
+        if native_pictures:
+            # The normal request cleanup removes the file, including on cancellation.
+            with tempfile.NamedTemporaryFile(suffix=".mmi1", delete=False) as tmp:
+                self.embeddings.path = Path(tmp.name)
+            self.embeddings.pad = self.vision.g.image_token
+            self.vision.write(self.embeddings.path, pictures, picture_starts)
+        elif images:
             engine_shm = bool((getattr(self.engine, "info", None) or {}).get("vision_shm")) and shm_enabled()
             all_shm = all(isinstance(p, VisionShmEntry) for p, _ in encoded)
             if engine_shm and all_shm:
@@ -9212,7 +9253,8 @@ class Service:
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False or str(effort or "").strip().lower() in ("off", "none")
         default_efforts = (None, "", "high", "medium") if self.qwen4 else (None, "", "xhigh", "high")
-        effort_at_end = self.effort_end and self.call_format == "function" and (off or effort not in default_efforts)
+        effort_at_end = (self.effort_end and self.family != "nemochonk" and self.call_format == "function"
+                         and (off or effort not in default_efforts))
         kw = ({k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
               if effort_at_end else dict(kwargs))
         if self.call_format == "inkling":
@@ -9590,11 +9632,11 @@ class Service:
         # the model card's sampling for this thinking state, then the config's block, then the settings shared with
         # apps; the request's own fields win over all of them
         # #3354: when MTP drafting is active (has_mtp) and the request does not explicitly ask for sampling,
-        # omitted sampling parameters remain greedy so MTP drafts are not silently disabled by model card defaults.
+        # retain the greedy fallback on engines that require it. NemoChonk and Qwen4 support sampled drafting.
         explicit_thinking = self._explicitly_asked_thinking(sampling)
         if isinstance(sampling, dict) and "_strata_effort_defaulted" in sampling:
             sampling = {k: v for k, v in sampling.items() if k != "_strata_effort_defaulted"}
-        mtp_greedy = self.has_mtp and not request_asks_sampling(sampling, self.shared, self.sampling_defaults)
+        mtp_greedy = self.has_mtp and self.model_arch not in ("nemochonk", "qwen4exp") and not request_asks_sampling(sampling, self.shared, self.sampling_defaults)
         card = {} if mtp_greedy else model_card_sampling(
             self.model_arch, thinking,
             greedy=asks_greedy(sampling, self.shared, self.sampling_defaults),
@@ -12109,7 +12151,7 @@ def make_handler(svc: Service):
             if not svc.loaded() and not getattr(svc.engine, "unloaded", False):
                 self._json(503, {"error": {"message": "the engine is not running"}})
                 return
-            card_defaults = {} if (svc.has_mtp and not request_asks_sampling(svc.shared, svc.sampling_defaults)) else \
+            card_defaults = {} if (svc.has_mtp and svc.model_arch not in ("nemochonk", "qwen4exp") and not request_asks_sampling(svc.shared, svc.sampling_defaults)) else \
                 model_card_sampling(svc.model_arch, True, greedy=asks_greedy(svc.shared, svc.sampling_defaults))
             defaults = {**card_defaults,
                         **svc.sampling_defaults, **svc.shared}
@@ -13313,7 +13355,7 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         # 0.1.45: the model card's sampling (MODEL_CARD_SAMPLING) for the Strata project's families and Qwen4 on
         # strata-poly (which declares "arch": "qwen4exp"); other models on strata-poly have no "arch" and keep
         # their own defaults
-        "model_arch": "qwen4exp" if cfg.get("arch") == "qwen4exp" else (
+        "model_arch": cfg["arch"] if cfg.get("arch") in MODEL_CARD_SAMPLING else (
             None if poly_engine(cfg) else cfg.get("arch") or "qwen4exp"),
         "answer_room": cfg.get("answer_room") is not False,                 # 0.1.45: see ANSWER_ROOM_MIN_CAP
     }
@@ -13354,7 +13396,8 @@ def start_model(cfg: dict, tok, lazy: bool = False):
         print(f"[strata] sampling defaults from the config: {pretty}", flush=True)
     for line in card_roles_lines(cfg):             # the card roles: said first; every card Off stops here, before anything touches a card
         print(line, flush=True)
-    if cfg.get("vision"):
+    native_pictures = cfg.get("arch") == "nemochonk" and (cfg.get("vision") or {}).get("embedded")
+    if cfg.get("vision") and not native_pictures:
         elastic = cfg["vision"].get("elastic") is True
         print("the vision encoder starts with the first picture (elastic) ..." if elastic else
               "loading the vision encoder ..." if not lazy else
@@ -13434,6 +13477,9 @@ def start_model(cfg: dict, tok, lazy: bool = False):
         engine = start_split(cfg, split, exe, effort_cli or [], lazy, offline=offline)
     else:
         engine = start_engine_or_fallback(cfg, exe, effort_cli, env, lazy, tok, offline=offline, batch_telemetry=batch_telemetry)
+    if native_pictures:
+        vision = nemochonk_vision.Vision(nemochonk_vision.Geometry.from_info(engine.info or {}),
+                                         Path(tempfile.gettempdir()), Vision.load)
     effort_end = effort_cli if effort_cli is not None else (True if effort_end_on else None)
     engine.silence_s = silence                      # an attribute of its own: restart() keeps it
     for target in (getattr(engine, "engines", None) or ([engine.decode] if hasattr(engine, "decode") else [engine])):
@@ -14026,7 +14072,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     # some of the same attributes from the config as the Strata project's server does
     svc.overrides, svc.cfg_overrides = overrides, cfg_overrides
     svc.apply_settings(settings)                        # (the lines below say some of them; applied again before serve())
-    if a.engine != "strata" or (poly_engine(cfg) and cfg.get("arch") != "qwen4exp"):
+    if a.engine != "strata" or (poly_engine(cfg) and cfg.get("arch") not in MODEL_CARD_SAMPLING):
         svc.model_arch = None
     svc.answer_room = cfg.get("answer_room") is not False
     svc.reasoning_close_retry = cfg.get("reasoning_close_retry") is True    # #1053: opt-in, off by default

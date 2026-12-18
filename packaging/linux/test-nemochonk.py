@@ -1,0 +1,121 @@
+"""Offline tests. No weights, HIP device or Hub credentials required."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import nemochonk
+import nemo_mtp
+from io import BytesIO
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "upstream/polystrata/terminal"))
+from serve.frontend import ChatTemplate, parser_for_template
+from tools.strata_tokenizer import TEKKEN_NUM3_PATTERN
+import regex
+
+
+class NemoChonkTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.hw = dict(gpus=[dict(index=1, arch="gfx1100:sramecc-")])
+
+    def test_catalog(self):
+        def catalog():
+            return list(nemochonk.catalog(self.root, self.root, self.hw))
+        self.assertEqual(catalog(), [])
+        (self.root / "engine-poly").mkdir()
+        (self.root / "engine-poly/maya-nemochonk").touch()
+        rows = catalog()
+        self.assertEqual([[len(v["polyHub"]["siblings"]) for v in f["sizes"]] for f in rows],
+                         [[1, 1, 5, 6, 9], [1, 2]])
+        self.assertTrue(all(not v["images"] for f in rows for v in f["sizes"]))
+        release = self.root / "engine-poly/maya-l/maya-nemochonk"
+        release.parent.mkdir()
+        release.touch()
+        maya = next(row for row in catalog() if row["family"] == "nemochonk-maya")
+        size, = maya["sizes"]
+        self.assertEqual(size["polyDraft"], "mtp")
+        self.assertTrue(size["images"] and size["polyHub"]["projector"])
+        self.assertEqual(len(size["polyHub"]["siblings"]), 2)
+        self.hw["gpus"][0]["usable"] = False
+        self.assertEqual(catalog(), [])
+        self.hw = dict(gpus=[dict(index=0, arch="gfx1151")])
+        self.assertEqual(catalog(), [])
+
+    def test_mtp_range_and_cache(self):
+        data = b"head" * 32
+        class Response(BytesIO):
+            status = 206
+            headers = {"Content-Range": f"bytes {nemo_mtp.START}-{nemo_mtp.START+127}/{nemo_mtp.START+128}"}
+        spec = json.loads((Path(nemochonk.__file__).with_suffix(".json")).read_text())
+        spec["nemochonk-maya"]["builds"]["MXFP4"][1][1] = nemo_mtp.START+128
+        with patch.object(nemo_mtp, "LENGTH", len(data)), patch.object(Path, "read_text", return_value=json.dumps(spec)), \
+             patch("urllib.request.urlopen") as get, patch("hashlib.sha256") as digest:
+            digest.return_value.hexdigest.return_value = "05ba40a211d010bef922d9127323dc6e432e04cb3a23f47e546e82a077c68874"
+            out = self.root / nemo_mtp.NAME
+            for status, payload in [(200, data), (206, data[:64])]:
+                get.return_value = Response(payload)
+                get.return_value.status = status
+                with self.assertRaises(ValueError):
+                    nemo_mtp.ensure(self.root)
+                self.assertFalse(out.exists())
+            get.reset_mock()
+            get.return_value = Response(data)
+            nemo_mtp.ensure(self.root)
+            nemo_mtp.ensure(self.root)
+            get.assert_called_once()
+            self.assertEqual(get.call_args.args[0].get_header("Range"), f"bytes={nemo_mtp.START}-{nemo_mtp.START+127}")
+            self.assertEqual(out.read_bytes(), nemo_mtp.header()+data)
+            self.assertEqual(len(nemo_mtp.header()) % 32, 0)
+
+    def test_missing_part_and_context(self):
+        args = dict(family="nemochonk", model="Q4_K_M", confirm=True, gguf_dir=str(self.root))
+        with patch("nemochonk.subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                nemochonk.prepare(self.root, self.root, self.hw, args, "")
+            with self.assertRaisesRegex(ValueError, "context"):
+                nemochonk.prepare(self.root, self.root, self.hw, dict(args, context=1048577), "")
+            run.assert_not_called()
+
+    def test_maya_l_handoff(self):
+        spec = dict(title="Maya-L", builds={"MXFP4": [["part.gguf", 4, ""]]},
+                    projector=["vision/mmproj.gguf", 4, ""])
+        args = dict(family="nemochonk-maya", model="MXFP4", confirm=True, gguf_dir=str(self.root))
+        for name in ("part.gguf", "mmproj.gguf"):
+            (self.root / name).write_bytes(b"GGUF")
+        pack = self.root / "packs/nemochonk-maya-mxfp4/tokenizer"
+        pack.mkdir(parents=True)
+        for name in ("tokenizer.json", "chat_template.jinja", "merges.txt", "token_type.json", "vocab.json"):
+            (pack / name).touch()
+        with patch.dict(nemochonk.FAMILIES, {"nemochonk-maya": spec}), patch("nemochonk.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "mtp usable: MTP block built into model"
+            nemochonk.prepare(self.root, self.root, self.hw, args, "")
+            cfg = json.loads((self.root / "strata-nemochonk-maya-mxfp4.json").read_text())
+            self.assertEqual(Path(cfg["exe"]), self.root / "engine-poly/maya-l/maya-nemochonk")
+            self.assertEqual(cfg["drafting"], "auto")
+            self.assertTrue(cfg["vision"]["embedded"])
+            self.assertIn("--info", run.call_args.args[0])
+            run.return_value.stdout = "mtp missing"
+            with self.assertRaisesRegex(ValueError, "MTP"):
+                nemochonk.prepare(self.root, self.root, self.hw, args, "")
+
+    def test_tekken(self):
+        self.assertEqual(regex.findall(TEKKEN_NUM3_PATTERN, "1234567"), ["1", "234", "567"])
+        path = self.root / "chat_template.jinja"
+        path.write_text("[MODEL_SETTINGS]{{ reasoning_effort }}[/MODEL_SETTINGS][INST]{{ messages[0].content }}[/INST]")
+        template = ChatTemplate(path)
+        self.assertIn("]high[", template.render([dict(role="user", content="Hello")], reasoning_effort="medium"))
+        for chunks, expected in [(["[TH","INK]x[/TH","INK]y"], [("reasoning","x"),("content","y")]),
+                                 (["hello"], [("content","hello")])]:
+            parser = parser_for_template(template.source)()
+            events = [event for chunk in chunks for event in parser.feed(chunk)] + parser.finish()
+            self.assertEqual([(e.kind,e.text) for e in events], expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

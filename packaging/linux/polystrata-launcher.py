@@ -17,9 +17,11 @@ os.environ.setdefault('POLYSTRATA_GPU_RUNTIME_DIR', str(Path(os.environ.get('XDG
 args = sys.argv[1:]
 if args == ['--version']:
     print('PolyStrata ' + VERSION)
+    print('Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya')
     raise SystemExit(0)
 if args and args[0] in ('--help', '-h'):
     print('''PolyStrata — local AI models
+Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya
 
   polystrata                     Open the graphical desktop
   polystrata gui [options]       Open the restored upstream desktop

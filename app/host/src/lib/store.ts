@@ -28,6 +28,8 @@ import { photoData, uploadChatPhotos, photoHistorySlots, pendingChatPhotos, take
 import { localHistoryWindow } from './local-history';
 import { readHistoryPictures, lostPicturesNote } from './history-pictures';
 import { applyNativeEvent, nativeState } from './native';
+import { isNemoChonk, nemoEffortLabel } from '../../server/nemochonk-effort.mjs';
+import { isQwen4Instance, qwen4EffortLabel } from '../../server/qwen4-effort.mjs';
 import { pictureStatus } from './pictures';
 import { noModelNotice } from './no-model';
 import { taskHandoverMessage, taskHandoverTitle, chatHandoverMessage, chatHandoverTitle } from './task-handover';
@@ -2357,7 +2359,8 @@ export async function sendMessage(text: string, options: { parked?: boolean; fro
 
      The context meter was reading the same empty array, which is why it sat at
      ~350 tokens however long the conversation grew. */
-  const historyRows = (state.sessions.find((s) => s.id === sessionId)?.messages ?? [])
+  const currentChat = state.sessions.find(s => s.id === sessionId);
+  const historyRows = (currentChat?.messages ?? [])
     .filter(m => !m.timeSkipId && !m.local)
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .filter((m) => m.content.trim())
@@ -2417,8 +2420,13 @@ export async function sendMessage(text: string, options: { parked?: boolean; fro
       reattach ? '/api/chat/attach' : planStart ? '/api/plan/start-goal' : '/api/chat/stream',
       reattach ? { sessionId, ...(options.requestId ? { requestId: options.requestId } : {}) } : {
         sessionId,
+        clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         ...(planStart ? { planId: planStart } : {}),
         ...(resume ? { goalAction: 'resume' } : planStart ? {} : { message: options.shown ? body : body }),
+        // Remote direct chat has its own window. A new agent session needs the older text too.
+        ...(prior.length < historyRows.length && currentChat?.preferences?.agent !== false && currentChat?.preferences?.mode !== 'chat'
+          ? { earlierHistory: historyRows.slice(0, historyRows.length - prior.length).map(({ role, content }) => ({ role, content })) }
+          : {}),
         history:await (async()=>{
           /* A picture the browser no longer has (storage cleared, another browser) is left out and named; it used to stop every later message of the chat (GUI-TUI 0.2.17). */
           let missing=false;
@@ -2433,7 +2441,17 @@ export async function sendMessage(text: string, options: { parked?: boolean; fro
         useTools:state.sessions.find(s=>s.id===sessionId)?.preferences?.useTools===true,
         // A chat set to plain talk (preferences.agent === false) never runs a tool: the host answers it directly.
         ...(state.sessions.find(s=>s.id===sessionId)?.preferences?.agent===false?{agent:false}:{}),
-        thinking:state.sessions.find(s=>s.id===sessionId)?.preferences?.thinking??((()=>{/* Inkling-2-Mini's default level is Low (0.2.21), Ling-3.2-Air's is Off (it thinks only when asked), the menu shows the same */const n=nativeState();const i:any=n?.instances.find((x:any)=>x.id===n.defaultId)??n?.instances[0];const is=(arch:string,name:RegExp)=>!state.remoteModel&&!!i&&(i.arch===arch||name.test(String(i.model??i.apiModelId??'')));return is('qwen4exp_q4_lite',/^qwen4-35b-a3b/i)?'High':is('inkling2_loop',/^inkling-2-mini/i)?'Low':is('ling32',/^ling-3\.2-air/i)?'Off':'Medium';})()),
+        thinking: (() => {
+          const saved = state.sessions.find(s => s.id === sessionId)?.preferences?.thinking;
+          const n = nativeState();
+          const i = n?.instances.find(x => x.id === n.defaultId) ?? n?.instances[0];
+          if (!state.remoteModel && isNemoChonk(i)) return nemoEffortLabel(saved);
+          if (!state.remoteModel && isQwen4Instance(i)) return qwen4EffortLabel(saved);
+          if (saved) return saved;
+          const is = (arch: string, name: RegExp) => !state.remoteModel && i &&
+            (i.arch === arch || name.test(i.model ?? i.apiModelId ?? ''));
+          return is('inkling2_loop',/^inkling-2-mini/i)?'Low':is('ling32',/^ling-3\.2-air/i)?'Off':'Medium';
+        })(),
         thinkingBudget:state.sessions.find(s=>s.id===sessionId)?.preferences?.thinkingBudget??0,
         // The Mode menu's choice for this chat, read when the turn starts; the host applies it to the agent.
         mode:state.sessions.find(s=>s.id===sessionId)?.preferences?.mode??'manual',

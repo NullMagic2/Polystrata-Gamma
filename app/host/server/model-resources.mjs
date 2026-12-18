@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto';
-import {constants,createReadStream} from 'node:fs';
+import {constants,createReadStream,existsSync,readFileSync} from 'node:fs';
 import {access, lstat, readFile} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
-import {dirname, join} from 'node:path';
+import {basename, dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const packageRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -30,6 +30,7 @@ export async function prepareModelResources(config, values, {signal, progress = 
   const name = config.model_name ?? '';
   const draft = values?.drafting ?? config.drafting ?? 'auto';
   const kinds = ['gpu'];
+  if (nemoK(config) && !config.studio_mtp && (draft === 'mtp' || (draft === 'auto' && nemoHeadReady()))) kinds.push('nemoMtp');
   if (/^qwen4-35b-a3b-/i.test(name) && /(?:UD-|ud-|sc117)/i.test(name)) {
     const loop = values?.q4_loop ?? (config.qwen4_loop ? 'on' : 'off');
     if (loop !== 'off') kinds.push('q4loop');
@@ -101,4 +102,46 @@ export async function preparePolyReader(config,kind,engineDir,{signal,progress=(
     }
   }
   return {exe,model,mmproj,gpu:false,threads:4,max_tokens:config.vision?.max_tokens ?? 300,elastic:true};
+}
+
+// Detect the installed text-only template once at load time. Unknown or
+// tool-aware templates keep the normal agent route.
+export function nemoTextChat(config) {
+  if (config.arch !== 'nemochonk' || !config.tokenizer) return false;
+  try {
+    const template = readFileSync(join(config.tokenizer, 'chat_template.jinja'), 'utf8');
+    return template.includes('[MODEL_SETTINGS]') && template.includes('[INST]') &&
+      !/\btools?\b|tool_call|tool_response/i.test(template);
+  } catch { return false; }
+}
+
+// Includes pre-upgrade Hub installs, whose model_name is an opaque hf- id.
+export function nemoK(config) {
+  if (config.arch !== 'nemochonk' || config.backend !== 'hip') return false;
+  if (config.nemo_k === true) return true;
+  const i = config.args?.indexOf('--model') ?? -1;
+  return i >= 0 && /(?:^|[-_.])Q(?:4_K(?:_[MS])?|6_K)(?:[.-]|$)/i.test(basename(config.args[i+1] ?? ''));
+}
+
+function nemoHead(config) {
+  if (config?.studio_mtp) return config.studio_mtp;
+  const root = process.env.POLYSTRATA_QWEN4_DFLASH2_DIR;
+  return root && join(root, 'mtp-nemochonk-preview-07bc6cda.gguf');
+}
+
+export function nemoHeadReady(config) {
+  const path = nemoHead(config);
+  return !!path && existsSync(path);
+}
+
+export function configureNemoK(cfg) {
+  if (!nemoK(cfg)) return;
+  cfg.nemo_k = true;
+  const dir = dirname(cfg.exe);
+  cfg.exe = join(basename(dir) === 'maya-l' ? dir : join(dir,'maya-l'), 'maya-nemochonk');
+  delete cfg.nemo_mtp;
+  if (cfg.drafting === 'mtp' || (cfg.drafting === 'auto' && nemoHeadReady(cfg))) {
+    if (!nemoHeadReady(cfg)) throw new Error('NemoChonk MTP download is incomplete.');
+    cfg.nemo_mtp = nemoHead(cfg);
+  }
 }

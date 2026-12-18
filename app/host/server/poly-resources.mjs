@@ -4,6 +4,7 @@ import {capture, flagValue, setFlag} from './native-user-args.mjs';
 import {reserveChoice} from './native-resources.mjs';
 import {hipMemoryGuard, hipStagedEnv, selectMainGpu} from './hip-memory-guard.mjs';
 import {isPolyConfig} from './polystrata-bridge.mjs';
+import {freemem} from 'node:os';
 import {basename, resolve} from 'node:path';
 import {statSync,readFileSync,realpathSync} from 'node:fs';
 import {readGGUF} from './gguf.mjs';
@@ -160,6 +161,23 @@ export function polyResources(cfg, request, hardware, sharedRam) {
   // On Slate, allocate the full GPU VRAM (the driver handles GPU/desktop
   // memory protection) while keeping the host system RAM reserve intact.
   out.args = setFlag(cfg.args,flag,slate ? 0 : target);
+  if (cfg.arch === 'nemochonk') {
+    if (!card || !/^gfx1100(?:$|:)/.test(card.arch) || (Array.isArray(cfg.gpu) && cfg.gpu.length !== 1))
+      throw new Error('NemoChonk requires one AMD gfx1100 GPU.');
+    if (cfg.user_args) out.user_args = setFlag(cfg.user_args,flag,null);
+    // HIP registering an entire MoE file can pin tens of GiB. Use staged copies
+    // on Slate and when pinning would violate the host's free-memory floor.
+    const model = flagValue(cfg.args,'--model');
+    const split = /-00001-of-\d{5}\.gguf$/i.test(model ?? '');
+    const staged = hipStagedEnv(out,hardware);
+    if (slate || split || !model || statSync(resolve(cfg.cwd || '.',model)).size + floor*2**20 > freemem() ||
+        staged.env?.STRATA_ARENA_LOCK === '0') {
+      staged.env = {...staged.env,NC_REGISTER:'0'};
+      // Keep cold experts in the OS page cache on the release engine.
+      if (cfg.nemo_k) staged.env.MAYA_NC_DIRECT_IO = '0';
+    }
+    return slate ? staged : hipMemoryGuard(staged,hardware);
+  }
   out.args = setFlag(out.args,ramFlag,floor);
   // Park conversations automatically above the free-RAM floor, keep enough checkpoints
   // across long hybrid-GDN chats, and cache the static system+tools prefix across sessions.
@@ -245,15 +263,25 @@ export function offloadLaunch(launch, values, hardware, original, keepGiB, budge
   const mode = values?.engram_io ?? engramMode(launch,hardware);
   const adaptive = bundled && mode === 'auto' && engramChoices(launch,hardware)?.includes('ssd0');
   const io = withEngram(launch,adaptive ? 'direct' : mode,hardware);
-  let context = values?.context_io ?? contextMode(io);
+  const context = values?.context_io ?? contextMode(io);
   const length = Number(flagValue(io.user_args,'--max-context') ?? flagValue(io.args,'--max-context'));
   const flags = [...(io.args??[]),...(io.user_args??[])];
-  if (bundled && context === 'auto' && length > 32768 && contextWindow(io)
-      && !io.user_args?.includes('--kv-whole') && !flags.includes('--kv-resident')) context = 'ram32';
-  const cfg = withContext(io,context);
+  const automatic = bundled && context === 'auto' && length > 32768 && contextWindow(io)
+    && !io.user_args?.includes('--kv-whole') && !flags.includes('--kv-resident');
+  // A fixed resident ring reads cold rows from RAM for each new prompt token
+  // beyond 32K. Poly's block cache stages long reads on the GPU and retains
+  // the full context in RAM for decode. Keep explicit placements unchanged.
+  const format = flagValue(io.user_args,'--kv') ?? flagValue(io.args,'--kv') ?? 'fp16';
+  const blockCache = automatic && isPolyConfig(io) && io.arch === 'qwen4exp'
+    && Number(io.parallel ?? 1) === 1 && !flags.includes('--layer-split')
+    && (!Array.isArray(io.gpu) || io.gpu.length === 1)
+    && ['fp16','q8_0','q4_0','nvfp4'].includes(format);
+  const cfg = blockCache
+    ? {...io,args:[...io.args.filter(a=>a!=='--kv-whole'),'--kv-block-cache','4096','--kv-block-stage-above','32768']}
+    : withContext(io,automatic ? 'ram32' : context);
   const resident = Number(flagValue(cfg.user_args,'--kv-resident') ?? flagValue(cfg.args,'--kv-resident'));
   const split = cfg.env?.GAMMA_ENGRAM_SSD_BYTES != null;
-  if (!adaptive && !split && !(resident > 0)) return cfg;
+  if (!adaptive && !split && !blockCache && !(resident > 0)) return cfg;
   const reserves = [Number(keepGiB)*1024];
   for (const key of ['STRATA_RAM_KEEP_GIB','STRATA_RESIDENT_HEADROOM_GIB'])
     reserves.push(Number(original.env?.[key])*1024);

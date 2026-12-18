@@ -1,0 +1,256 @@
+--- a/src/nemochonk/nc_main.cpp
++++ b/src/nemochonk/nc_main.cpp
+@@ -21,7 +21,14 @@
+ #include <string>
+ #include <vector>
+ 
++// Use the x86-64 baseline libm ABI even on build hosts with glibc 2.43.
++extern "C" float gamma_sqrtf(float);
++asm(".symver gamma_sqrtf,sqrtf@GLIBC_2.2.5");
++extern "C" float __wrap_sqrtf(float x) { return gamma_sqrtf(x); }
++
+ static const char * k_usage =
++    "Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya\n"
++    "  --check-model               validate the GGUF layout without creating a backend\n"
+     "maya-nemochonk - the NemoChonk (Mistral 5 Nano) engine of Project Maya\n"
+     "usage: maya-nemochonk --serve --model <file.gguf> [options]   the server's stdio protocol\n"
+     "       maya-nemochonk --model <file.gguf> --ids 1,2,3 [--gpu] [--gen N]   checks and speed runs\n"
+@@ -40,7 +47,7 @@
+     int spec = 4;
+     float spec_min_p = 0.0f;
+     int threads = 0;
+-    bool gpu = false, serve = false, cpu = false;
++    bool check = false, gpu = false, serve = false, cpu = false;
+     int64_t ctx = 0, slots = 0, gen = 0;
+     double reserve_gb = -1.0;
+     for (int i = 1; i < argc; ++i) {
+@@ -51,6 +58,7 @@
+         else if (a == "--threads") threads = std::atoi(next().c_str());
+         else if (a == "--gpu") gpu = true;
+         else if (a == "--cpu") cpu = true;
++        else if (a == "--check-model") check = serve = true;
+         else if (a == "--serve") serve = true;
+         else if (a == "--ctx" || a == "--max-context") ctx = std::atoll(next().c_str());
+         else if (a == "--slots") slots = std::atoll(next().c_str());
+@@ -69,7 +77,7 @@
+             const std::string v = next();
+             std::fprintf(stderr, "maya-nemochonk: %s %s: not this engine's flag, ignored\n", a.c_str(), v.c_str());
+         } else if (a == "--version") {
+-            std::printf("maya-nemochonk %s\n", q4::engine_version());
++            std::printf("maya-nemochonk %s\nQwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya\n", q4::engine_version());
+             return 0;
+         } else if (a == "--help" || a == "-h") {
+             std::printf("%s", k_usage);
+@@ -104,6 +112,7 @@
+             std::fprintf(stderr, "maya-nemochonk: %s - %u layers%s, %u experts (%u used), vocab %u\n", hp.name.c_str(),
+                          hp.n_layer, m->has_mtp() ? " and the MTP head" : "", hp.n_expert, hp.n_expert_used,
+                          hp.n_vocab);
++            if (check) return 0;
+             std::unique_ptr<q4::backend> be;
+             std::string kv = "f32";
+             if (gpu) {
+--- a/src/nemochonk/gpu/nc_kernels.cu
++++ b/src/nemochonk/gpu/nc_kernels.cu
+@@ -956,11 +956,15 @@
+     }
+ }
+ 
+-typedef uint4 __attribute__((aligned(2))) u4a2;
++__device__ __forceinline__ uint4 load_q3(const uint8_t *p) {
++    uint4 value;
++    __builtin_memcpy(&value, p, sizeof(value));
++    return value;
++}
+ __device__ __forceinline__ void q3k_16g(const uint8_t * b, int i0, float (&v)[16]) {
+     const int h = i0 >> 7, k = (i0 >> 5) & 3, l0 = i0 & 31;
+-    const uint4 q = *(const u4a2 *) (b + 32 + 32 * h + l0);
+-    const uint4 m = *(const u4a2 *) (b + l0);
++    const uint4 q = load_q3(b + 32 + 32 * h + l0);
++    const uint4 m = load_q3(b + l0);
+     const uint8_t * s = b + 96;
+     const int si = i0 >> 4;
+     const int lo = si < 8 ? (s[si] & 15) : (s[si - 8] >> 4);
+@@ -1060,8 +1064,8 @@
+ // 64 values of a Q3_K block (h = 0/1, the 16 positions l0 .. l0 + 15, every k): dot with x (the block's 256 values)
+ __device__ __forceinline__ float q3k_item(const uint8_t * b, int item, const float * xb) {
+     const int h = item >> 1, l0 = (item & 1) * 16;
+-    const uint4 q = *(const u4a2 *) (b + 32 + 32 * h + l0);
+-    const uint4 m = *(const u4a2 *) (b + l0);
++    const uint4 q = load_q3(b + 32 + 32 * h + l0);
++    const uint4 m = load_q3(b + l0);
+     const uint8_t * s = b + 96;
+     const float d = h2f(*(const uint16_t *) (b + 108));
+     const uint32_t qw[4] = {q.x, q.y, q.z, q.w}, mw[4] = {m.x, m.y, m.z, m.w};
+@@ -1126,8 +1130,8 @@
+ // Q3_K, 64 values: (h, l0) - qs bytes 32h + l0 .. +15, hmask bytes l0 .. +15, the 4 k's
+ __device__ __forceinline__ float q3k_item_i8(const uint8_t * b, int item, const int8_t * xq, const float * xd, const int * xs) {
+     const int h = item >> 1, l0 = (item & 1) * 16;
+-    const uint4 q = *(const u4a2 *) (b + 32 + 32 * h + l0);
+-    const uint4 m = *(const u4a2 *) (b + l0);
++    const uint4 q = load_q3(b + 32 + 32 * h + l0);
++    const uint4 m = load_q3(b + l0);
+     const uint8_t * s = b + 96;
+     const uint32_t qw[4] = {q.x, q.y, q.z, q.w}, mw[4] = {m.x, m.y, m.z, m.w};
+     float tot = 0.0f;
+@@ -1359,7 +1363,8 @@
+     }
+ }
+ 
+-#define NC_MOE_TYPES(X) X(Q2_K) X(Q3_K) X(Q4_K) X(Q5_K) X(Q6_K) X(Q8_0) X(IQ4_XS) X(Q4_0) X(MXFP4)
++#define NC_MOE_TYPES(X) X(Q2_K) X(Q3_K) X(Q4_K) X(Q5_K) X(Q6_K) X(Q8_0) X(IQ4_XS) X(Q4_0) X(MXFP4) \
++                        X(IQ1_S) X(IQ2_XXS) X(IQ2_XS) X(IQ2_S) X(IQ3_XXS) X(IQ3_S)
+ 
+ unsigned blocks(int64_t n, int b) { return (unsigned) ((n + b - 1) / b); }
+ 
+--- a/src/nemochonk/nc_gpu.cpp
++++ b/src/nemochonk/nc_gpu.cpp
+@@ -1030,7 +1030,8 @@
+ 
+     // The prompt arena: the stream ring, then the prompt steps' buffers - while no prompt step runs, expert slots
+     void alloc_arena() {
+-        const uint64_t ring = (uint64_t) stream_n_ * slot_bytes_;
++        // Staged uploads write directly into expert slots. Only the direct DMA path reads stream_.
++        const uint64_t ring = direct_ ? (uint64_t) stream_n_ * slot_bytes_ : 0;
+         const uint64_t act = act_bytes(k_chunk);
+         arena_bytes_ = ((ring + act + slot_bytes_ - 1) / slot_bytes_) * slot_bytes_;
+         arena_ = (uint8_t *) dalloc(arena_bytes_);
+@@ -1109,7 +1110,7 @@
+         uint8_t * stg = staging_ + (uint64_t) ring_used * slot_bytes_;
+         std::memcpy(stg, d.up_exps->data + (uint64_t) e * ub, ub);
+         std::memcpy(stg + max_up_bytes_, d.down_exps->data + (uint64_t) e * db, db);
+-        ops_->copy(L_, slots_ + (uint64_t) s * slot_bytes_, stg, max_up_bytes_ + db);
++        kg::copy_h2d(st_, slots_ + (uint64_t) s * slot_bytes_, stg, max_up_bytes_ + db);
+         ++ring_used;
+         return s;
+     }
+@@ -1755,14 +1756,32 @@
+         mm(d.gate_inp, b_.shortcut, E, T, b_.rlog, NE);
+         mm(d.latent_down, b_.shortcut, E, T, b_.lat, LD);
+         x8_shared(nullptr);
+-        if (direct_ && T <= dev_route_max_ && kg::moe_type_ok(d.up_exps->type) && kg::moe_type_ok(d.down_exps->type)) {
+-            // decode: the routing, the experts and their weighted sum on the device, the experts' rows from the table
+-            // (VRAM or the bus); the choice goes back to the host after the step (manage)
++        // Keep the sparse decode kernels on staged cards too. Only the selected IDs
++        // need to cross back to the host, and only cache misses need an upload.
++        if ((direct_ || (T == 1 && !host_route_ && fast_)) && T <= dev_route_max_ &&
++            kg::moe_type_ok(d.up_exps->type) && kg::moe_type_ok(d.down_exps->type)) {
+             kg::route_topk(st_, b_.rlog, (int) T, (int) NE, (int) NU, sm.probs_b_dev, hp_.bias_on_logits,
+                            hp_.expert_norm, hp_.expert_scale, b_.dsel, b_.dwts);
+             mark(ph_route);
+             const uint8_t * const * tab = b_.etab + (size_t) il * 2 * NE;
+-            if (stage_n_ > 0) {
++            if (!direct_) {
++                const size_t base = (size_t) il * 2 * NE;
++                int32_t * ids = h_.selring + (size_t) il * 8 * NU;
++                ops_->copy(L_, ids, b_.dsel, 4ull * NU);
++                ops_->sync(L_);  // also drains the previous layer's staging copies
++                const uint64_t tick = ++tick_;
++                int used = 0;
++                for (int64_t i = 0; i < NU; ++i) {
++                    const int32_t e = ids[i];
++                    if ((uint32_t) e >= (uint32_t) NE) throw error("invalid routed expert");
++                    const int32_t sl = expert_slot(il, e, tick, used);
++                    h_.etab[base + e] = slots_ + (uint64_t) sl * slot_bytes_;
++                    h_.etab[base + NE + e] = h_.etab[base + e] + max_up_bytes_;
++                }
++                ops_->copy(L_, b_.ptab + base, h_.etab + base, 2ull * NE * sizeof(uint8_t *));
++                tab = b_.ptab + base;
++                mark(ph_upload);
++            } else if (stage_n_ > 0) {
+                 // the step's missed experts into VRAM first (wide reads of the bus), the kernels then read them there
+                 const auto & hr = hrange_[il];
+                 kg::stage_misses(st_, tab, stage_tab_, b_.dsel, (int) (T * NU), (int) NE, hr.first, hr.second, stage_,
+@@ -1780,9 +1799,11 @@
+                 kg::moe_down(st_, d.down_exps->type, tab + NE, drb, (int) F, (int) LD, b_.eu, b_.dsel, b_.dwts,
+                              (int) T, (int) NU, b_.routed);
+             }
+-            ops_->copy(L_, h_.selring + (size_t) il * 8 * NU, b_.dsel, 4ull * T * NU);
+-            sel_n_[il] = (int32_t) T;
+-            dev_steps_ = T;
++            if (direct_) {
++                ops_->copy(L_, h_.selring + (size_t) il * 8 * NU, b_.dsel, 4ull * T * NU);
++                sel_n_[il] = (int32_t) T;
++                dev_steps_ = T;
++            }
+             mark(ph_experts);
+         } else {
+             moe_host(il, T);
+@@ -1873,6 +1894,13 @@
+         mark(ph_route);
+         // the cache: this layer's experts get this tick; the uploads queue on the compute stream before the products
+         const uint64_t tick = ++tick_;
++        // Protect resident hits before allocating misses, irrespective of expert ID order.
++        if (!direct_) {
++            for (const auto & run : runs) {
++                const int32_t slot = slot_of_[(size_t) il * NE + run.first];
++                if (slot >= 0) slot_tick_[(size_t) slot] = tick;
++            }
++        }
+         int ring_used = 0;
+         const size_t tab0 = (size_t) il * 2 * NE;
+         std::vector<const uint8_t *> upp(runs.size()), dnp(runs.size());
+@@ -1995,10 +2023,8 @@
+         }
+         mark(ph_experts);
+         (void) sm;
+-        // the staging ring is reused by the next layer: its copies must be done before the host refills it
+-        if (ring_used > 0) {
+-            ops_->sync(L_);
+-        }
++        // The next layer waits for its router output on this stream before
++        // refilling the staging ring. A second wait here serializes the shared FFN.
+     }
+ 
+     void forward(dev_seq & s, const int32_t * tok, int64_t T, int logits, vecf & lg) {
+--- a/src/qwen4moe/q4_serve.cpp
++++ b/src/qwen4moe/q4_serve.cpp
+@@ -1847,6 +1847,14 @@
+                 const bool pictures_differ = plan.has_pictures() && plan.signature != last_picture_sig;
+                 reused            = cv.prepare(r.ids, r.marks, ao.snap_at,
+                                                opt.no_reuse || r.cold || pictures_differ);
++                // On a cold, single-chunk NemoChonk prompt, each interior checkpoint
++                // forces another traversal of the out-of-core MoE. Keep the end checkpoint
++                // for follow-ups and respect explicit client checkpoint requests.
++                if (opt.arch == "mistral5" && opt.path == "vram+map" && reused == 0 &&
++                    n <= opt.prefill_chunk && r.marks.marks.empty() && r.marks.shared <= 0 && r.marks.tail <= 0 &&
++                    !ao.snap_at.empty() && ao.snap_at.back() == n - 1) {
++                    ao.snap_at.assign(1, n - 1);
++                }
+                 const std::vector<int64_t> snaps = ao.snap_at;  // the prompt's points, in id indices
+                 const int32_t seq = cv.seq();
+ 
+--- a/tests/qwen4moe/test_serve.cpp
++++ b/tests/qwen4moe/test_serve.cpp
+@@ -732,6 +732,32 @@
+ // the conversation cache (D8)
+ 
+ void test_cache() {
++    // A single cold prompt on the mapped NemoChonk GPU backend should visit
++    // the experts once before the final token. Keep retry and explicit marks.
++    {
++        fake_backend::options bo;
++        bo.n_ctx = 32768;
++        auto setup = [](q4::serve_options & o) {
++            o.arch = "mistral5";
++            o.path = "vram+map";
++            o.prefill_chunk = 4096;
++            o.turn_id = 6;
++        };
++        ids_t prompt(1494, 8);
++        prompt[10] = prompt[472] = prompt[1423] = 6;
++        engine cold(bo, setup);
++        const auto first = cold.ask(gen_line(8, prompt, NO_END));
++        CHECK(first.pp.size() == 2);
++        const auto retry = cold.ask(gen_line(8, prompt, NO_END));
++        CHECK(retry.reused() == 1493 && retry.T == first.T);
++        engine marked(bo, setup);
++        const auto custom = marked.ask(gen_line(8, prompt, std::string(NO_END) + " marks=123"));
++        CHECK(custom.pp.size() == 5 && custom.T == first.T);
++        prompt.insert(prompt.end(), first.T.begin(), first.T.end());
++        prompt.insert(prompt.end(), {6, 18});
++        CHECK(cold.ask(gen_line(8, prompt, NO_END)).reused() >= 1493);
++    }
++
+     engine      e;
+     const ids_t p   = prompt_of(6, 14);
+     const ids_t ref = q4test::fake_greedy(p, V, 32, no_end());

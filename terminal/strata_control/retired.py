@@ -136,7 +136,7 @@ def config_reason(cfg: Any) -> str | None:
     names no arch, the first megabyte of its tokenizer.json."""
     if not isinstance(cfg, Mapping):
         return None
-    if os.environ.get("POLYSTRATA_ROOT") and Path(str(cfg.get("exe", ""))).name == "strata-poly":
+    if os.environ.get("POLYSTRATA_ROOT") and Path(str(cfg.get("exe", ""))).name in ("strata-poly", "maya-nemochonk"):
         return None
     arch = cfg.get("arch")
     if isinstance(arch, str) and arch.strip().lower().startswith("deepseek"):

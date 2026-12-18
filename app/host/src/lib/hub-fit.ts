@@ -22,7 +22,7 @@ export function hubChoices(files:FileSet[], checks:Record<string,Check>, catalog
         const installed=!!existing?.ready;
         const reserve=budget.driverReserve ? {ramGiB:0,gpuMiB:0} :
             qwen4WorkReserve(budget.profile,budget.ramGb,budget.vramGb,budget.ramReserve??existing?.ramReserveGiB,existing?.vramReserveMiB??budget.gpuReserve,budget.vramGb===0);
-        const context=info?.family==='inkling-2-mini'?32768:131072;
+        const context=info?.family==='inkling-2-mini' || info?.family?.startsWith('nemochonk') ? 32768 : 131072;
         const cache={context,kv:'int8',drafter:'off'};
         const approx={memory_gb:file.bytes/2**30+1};
         const fit=reserveFit(fitOn(v??approx,hardware,false,cache),available,reserve);

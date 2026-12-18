@@ -78,6 +78,20 @@ class ModelCardSampling(unittest.TestCase):
         self.assertEqual(model_card_sampling(None, True), {})
         self.assertEqual(model_card_sampling("unknown", False), {})
 
+    def test_nemochonk_and_qwen4_keep_card_with_mtp(self):
+        self.svc.has_mtp = True
+        self.svc.model_arch = "nemochonk"
+        self.assertIn("min_p=0.005", self.keys())
+        self.assertEqual(self.engine.sampling["temperature"], 1.0)
+        self.assertEqual(self.engine.sampling["top_p"], 1.0)
+        self.assertNotIn("top_k", self.engine.sampling)
+        self.keys(temperature=0.7, top_p=0.95, min_p=0.01)
+        self.assertEqual(self.engine.sampling["temperature"], 0.7)
+        self.assertEqual(self.engine.sampling["top_p"], 0.95)
+        self.assertEqual(self.engine.sampling["min_p"], 0.01)
+        self.svc.model_arch = "qwen4exp"
+        self.assertIn("top_k=20", self.keys())
+
     def test_thinking_default(self):
         k = self.keys()
         self.assertIn("temperature=1.0", k)

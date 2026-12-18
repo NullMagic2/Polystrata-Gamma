@@ -2,8 +2,8 @@
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-export const POLY_FAMILIES = new Set(['glm','deepseek','lfm25','flint','clover','gemma4','tiel','minicpmv','kolibri','groot','ornith122','qwen4-gsq','thinkingcap-qwen4']);
-export const isPolyConfig = config => /(?:^|[\\/])strata-poly(?:\.exe)?$/i.test(String(config?.exe ?? ''));
+export const POLY_FAMILIES = new Set(['glm','deepseek','lfm25','flint','clover','gemma4','tiel','minicpmv','kolibri','groot','ornith122','qwen4-gsq','thinkingcap-qwen4','nemochonk','nemochonk-uncensored','nemochonk-maya']);
+export const isPolyConfig = config => /(?:^|[\\/])(?:strata-poly|maya-nemochonk)(?:\.exe)?$/i.test(String(config?.exe ?? ''));
 
 export function createPolyBridge(installDir, { env = process.env, log = () => {} } = {}) {
   const root = env.POLYSTRATA_ROOT;

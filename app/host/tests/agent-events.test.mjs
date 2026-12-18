@@ -176,12 +176,20 @@ test('tool scopes and previews', () => {
   assert.equal(friendlyFailure({ message: 'No API key' }), 'The model rejected the credentials. Check the connection in Settings.');
 });
 
-test('a chat that existed before the agent carries a bounded summary into its first agent turn', () => {
-  const history = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `m${i}`.padEnd(2000, 'x') }));
+test('first agent prompt keeps complete visible turns and leaves out prior thinking', () => {
+  const history = Array.from({ length: 54 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user', content: `  m${i}\n${'x'.repeat(5071)} end${i}`, reasoning: 'private',
+  }));
   const prompt = withEarlierConversation(history, 'NOW');
-  assert.match(prompt, /Current message:\nNOW$/);
-  assert.ok(prompt.length < 12 * 1600 + 200, 'bounded');
+  assert.equal(prompt, 'Earlier in this conversation:\n' +
+    history.map(m => `${m.role}: ${m.content}`).join('\n') + '\n\nCurrent message:\nNOW');
   assert.equal(withEarlierConversation([], 'NOW'), 'NOW');
+  const caption = withEarlierConversation([
+    { role: 'user', content: [{ type: 'text', text: 'caption' }, { type: 'image_url', image_url: { url: 'private' } }] },
+    { role: 'assistant', content: [{ type: 'reasoning', text: 'private' }, { type: 'text', text: 'visible' }] },
+  ], 'NOW');
+  assert.match(caption, /user: caption\nassistant: visible/);
+  assert.doesNotMatch(caption, /private/);
 });
 
 test('the browser and the person\'s own tools have plain sentences, translated in every language', async () => {

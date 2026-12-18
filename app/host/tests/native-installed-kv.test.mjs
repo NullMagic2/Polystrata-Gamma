@@ -9,14 +9,15 @@ import {tmpdir} from 'node:os';
 import {createNativeControl} from '../server/native-control.mjs';
 import {nativeFixture} from './helpers/native-fixture.mjs';
 
-async function installedKv(config,{family='swift',listed=true}={}){
+async function installedKv(config,{family='swift',listed=true,row={}}={}){
  const root=mkdtempSync(join(tmpdir(),'strata-installed-kv-')),install=join(root,'install'),data=join(root,'host'),calls=[];
  for(const dir of [install,data])mkdirSync(dir,{recursive:true});
- const path=join(install,'strata-swift-iq2_xs.json'),original=JSON.stringify(config);
+ const filename=`strata-${row.id??'swift-iq2_xs'}.json`;
+ const path=join(install,filename),original=JSON.stringify(config);
  writeFileSync(path,original);
  writeFileSync(join(data,'native-host.json'),JSON.stringify({installDir:install}));
  const control={control:{dir:join(root,'control'),python:join(root,'control','python')},version:'fixture',
-  async installedModels({installDir}){assert.equal(installDir,install);return {install_dir:install,models:[{id:'swift-iq2_xs',name:'Swift IQ2_XS',source_config:path,context_tokens:65536,backend:'cuda',component_status:'present'}]};},
+  async installedModels({installDir}){assert.equal(installDir,install);return {install_dir:install,models:[{id:'swift-iq2_xs',name:'Swift IQ2_XS',source_config:path,context_tokens:65536,backend:'cuda',component_status:'present',...row}]};},
   async engine(){return {usable:true,backend:'cuda',engine:{version:'0.1.57',platform:'windows-x86_64',backend:'cuda',root:join(root,'engine')}};}};
  const spawnProcess=()=>{
   const child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();child.exitCode=null;
@@ -35,7 +36,7 @@ async function installedKv(config,{family='swift',listed=true}={}){
   assert.deepEqual(state.instances,[]);assert.deepEqual(state.jobs,[]);
   assert.deepEqual(calls.filter(c=>c.method==='tools/call').map(c=>c.params.name),['strata_status','strata_models']);
   assert.equal(readFileSync(path,'utf8'),original,'metadata reads preserve the saved config');
-  assert.deepEqual(readdirSync(install),['strata-swift-iq2_xs.json'],'no config backup or rewrite');
+  assert.deepEqual(readdirSync(install),[filename],'no config backup or rewrite');
   return JSON.parse(JSON.stringify(state.installed.models[0]));
  }finally{await native.close();rmSync(root,{recursive:true,force:true});}
 }
@@ -86,4 +87,13 @@ test('source-checkout metadata keeps the installer-provided KV value',async()=>{
   assert.equal((await f.control.refresh(true)).installed.models[0].kv,'int8');
   assert.equal(readFileSync(path,'utf8'),original);
  }finally{await f.cleanup();}
+});
+
+test('packaged Control keeps downloaded versions selectable without an official catalog entry',async()=>{
+ const row={id:'nemochonk-hf-0123456789abcdef',name:'NemoChonk',backend:'hip',custom:true,
+  base_family:'nemochonk',base_model:'hf-0123456789abcdef',display_name:'NemoChonk-Nano-95B-A7B-Preview-Q4_K_M',custom_bytes:59052890624};
+ const model=await installedKv({args:[]},{listed:false,row});
+ assert.equal(model.ready,true);
+ assert.equal(model.model,row.id);
+ for(const key of ['custom','base_family','base_model','display_name','custom_bytes'])assert.equal(model[key],row[key],key);
 });

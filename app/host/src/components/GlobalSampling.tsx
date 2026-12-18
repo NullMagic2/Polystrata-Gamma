@@ -11,7 +11,7 @@ const fields = {
     dry_penalty_last_n: 'DRY history (−1 uses the full context)',
 } as const;
 type Key = keyof typeof fields;
-type Values = Record<Key, number>;
+type Values = Record<Key, number> & { model_temperature: boolean };
 const keys = Object.keys(fields) as Key[];
 const historyPresets = [-1, 0, 512, 2048, 8192];
 const endpoint = '/api/native/global-sampling';
@@ -30,6 +30,7 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
     const [open, setOpen] = useState(!inline);
     const [draft, setDraft] = useState<Partial<Record<Key, string>>>({});
     const [saved, setSaved] = useState<Values>();
+    const [modelTemp, setModelTemp] = useState(true);
     const [customHistory, setCustomHistory] = useState(false);
     const [pending, setPending] = useState(false);
     const [message, setMessage] = useState('');
@@ -37,6 +38,7 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
 
     function populate(values: Values) {
         setDraft(Object.fromEntries(keys.map(key => [key, localized(values[key])])));
+        setModelTemp(values.model_temperature);
         setCustomHistory(!historyPresets.includes(values.dry_penalty_last_n));
         setError('');
         setMessage('');
@@ -71,7 +73,7 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
     }
     const value = (key: Key) => parse(draft[key] ?? '');
     const valid = (key: Key) => value(key) >= minimum(key) && value(key) <= maximum(key);
-    const dirty = saved && keys.every(valid) && keys.some(key => value(key) !== saved[key]);
+    const dirty = saved && keys.every(valid) && (modelTemp !== saved.model_temperature || keys.some(key => value(key) !== saved[key]));
 
     function numeric(key: Key) {
         const n = value(key);
@@ -103,15 +105,24 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
             <div className="generation-top">
                 <span><Icon name={temp ? 'thermometer' : 'repeat'} size={18}/></span>
                 <label htmlFor={id + key + '-range'}>{tr(fields[key])}</label>
-                {numeric(key)}
+                {temp && modelTemp ? null : numeric(key)}
             </div>
-            <input id={id + key + '-range'} type="range" min={0} max={max} step={0.1} value={n}
+            {temp && <label className="generation-model-default">
+                <input type="checkbox" id={modelTemp ? id + key + '-range' : undefined} checked={modelTemp} disabled={pending}
+                    onChange={event => {
+                        if (!valid('temperature')) edit('temperature', localized(saved?.temperature ?? 0.6));
+                        setModelTemp(event.target.checked);
+                        setMessage('');
+                    }}/>
+                {tr('Model default')}
+            </label>}
+            {!(temp && modelTemp) && <><input id={id + key + '-range'} type="range" min={0} max={max} step={0.1} value={n}
                 style={{ '--fill': Math.min(100, n * 100 / max) + '%' } as CSSProperties}
                 disabled={pending} onChange={e => edit(key, localized(e.target.valueAsNumber))}/>
             <div className="generation-scale">
                 <span>{temp ? tr('More precise') : tr('Off')}</span>
                 <span>{temp ? tr('More creative') : tr('Stronger')}</span>
-            </div>
+            </div></>}
         </div>;
     }
     const title = <><Icon name="sliders" size={17}/>{tr('Generation settings')}</>;
@@ -119,7 +130,7 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
         <header className="generation-head">
             {inline ? <button className="generation-toggle" type="button" aria-expanded={open} aria-controls={id + 'body'} onClick={() => setOpen(!open)}>
                 {title}
-                {!open && saved && <span>{tr('Temp {0} · DRY {1}', [saved.temperature.toLocaleString(localeTag()), saved.dry_multiplier.toLocaleString(localeTag())])}</span>}
+                {!open && saved && <span>{tr('Temp {0} · DRY {1}', [saved.model_temperature ? tr('Model default') : saved.temperature.toLocaleString(localeTag()), saved.dry_multiplier.toLocaleString(localeTag())])}</span>}
                 <Icon name="chevron" size={14}/>
             </button> : <h3>{title}</h3>}
             {open && saved && <button type="button" className="generation-reset" disabled={pending} onClick={restore}>
@@ -134,7 +145,7 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
                 setError('');
                 try {
                     const values = Object.fromEntries(keys.map(key => [key, value(key)]));
-                    const updated = await api.post<Values>(endpoint, values);
+                    const updated = await api.post<Values>(endpoint, { ...values, model_temperature: modelTemp });
                     for (const sync of listeners) sync(updated);
                     setMessage('Saved');
                 } catch (err) { setError(err instanceof Error ? err.message : String(err)); }

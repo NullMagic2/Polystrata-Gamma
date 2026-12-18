@@ -1,0 +1,179 @@
+{
+  "nemochonk": {
+    "title": "NemoChonk Nano 95B A7B Preview",
+    "repo": "DevQuasar/mistralai.NemoChonk-Nano-95B-A7B-Preview-GGUF",
+    "revision": "21302295e1bb49bb05077b905d95b808941ce03a",
+    "builds": {
+      "Q2_K": [
+        [
+          "Q2_K/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q2_K.gguf",
+          36525453312,
+          "3ae5257bf3abbbf5a08da5311d1876e1bc252d3ff9180b92c27d101f829fabad"
+        ]
+      ],
+      "Q3_K_M": [
+        [
+          "Q3_K_M/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q3_K_M.gguf",
+          47567116032,
+          "68a0ef92d1017244c6a4a84edabe899e0dc827172d100129b63fcf85c4cdc515"
+        ]
+      ],
+      "Q4_K_M": [
+        [
+          "Q4_K_M/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q4_K_M.gguf-00001-of-00005.gguf",
+          13868323040,
+          "90cbff928cf1221f58679de92c162bdc6c0381cb43e04776eba9ed0406c534da"
+        ],
+        [
+          "Q4_K_M/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q4_K_M.gguf-00002-of-00005.gguf",
+          13970522624,
+          "fd38cfebf6adbd98e9a9b509bfc892d6e52956216eff52de111e98c9aba7ecc2"
+        ],
+        [
+          "Q4_K_M/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q4_K_M.gguf-00003-of-00005.gguf",
+          13433199328,
+          "12a488b60d5feb00d20d5bdb1d6759d1de7f28e377541b3169ae61c5184b842e"
+        ],
+        [
+          "Q4_K_M/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q4_K_M.gguf-00004-of-00005.gguf",
+          13052353376,
+          "bb6da0363669d68d109a2c1ef2ce611f495ebbad9bdb3a2e3ad1763e12fcdac1"
+        ],
+        [
+          "Q4_K_M/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q4_K_M.gguf-00005-of-00005.gguf",
+          4728496896,
+          "aa524e3dbb889d763dc543466ea3e68c87c0876defb2a1e39d7b0d1e35a3dba3"
+        ]
+      ],
+      "Q6_K": [
+        [
+          "Q6_K/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q6_K.gguf-00001-of-00006.gguf",
+          13901637728,
+          "58b3fb83e80982b585f896a17f3e784d6daa455cd90c1b661116c4b490454e95"
+        ],
+        [
+          "Q6_K/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q6_K.gguf-00002-of-00006.gguf",
+          13644096768,
+          "6f26b17524834e9d7e3598e38e752a5318713ed9393088db0a8f0c0cee5458ca"
+        ],
+        [
+          "Q6_K/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q6_K.gguf-00003-of-00006.gguf",
+          13644096800,
+          "eba5fcdef420892e9f5cf009651826088aee31fa59865b5bcbd8bd709fefb5df"
+        ],
+        [
+          "Q6_K/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q6_K.gguf-00004-of-00006.gguf",
+          13666562976,
+          "0e6bac66a88f498fdd6401ba1b7ab594345315b8dda540eea22c7fdd4af5e62a"
+        ],
+        [
+          "Q6_K/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q6_K.gguf-00005-of-00006.gguf",
+          13645226816,
+          "d302511c683abed02cf5d32ed2fc3fde1e4e43a6a9f0cd10f2e262563fb35454"
+        ],
+        [
+          "Q6_K/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q6_K.gguf-00006-of-00006.gguf",
+          9753536064,
+          "939357b332733aa907dfe652bd2d9c05bbc526ec0f90255d5b803e7f6e726fb8"
+        ]
+      ],
+      "Q8_0": [
+        [
+          "Q8_0/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q8_0.gguf-00001-of-00009.gguf",
+          12726459744,
+          "1d9440d508ce1e9bfc555c4b917be0a466d7536dcc9081b1c70338b77cac1476"
+        ],
+        [
+          "Q8_0/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q8_0.gguf-00002-of-00009.gguf",
+          12316734112,
+          "7fbb44add2c81768c4a2f7b7c6d54fa5bbdf18aec757eeae34a4a665f4f8d440"
+        ],
+        [
+          "Q8_0/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q8_0.gguf-00003-of-00009.gguf",
+          12400196128,
+          "295b7be08e15753ea3b2b23f622051c88ff192adae2cf73c0a2296fa45c51731"
+        ],
+        [
+          "Q8_0/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q8_0.gguf-00004-of-00009.gguf",
+          12345747552,
+          "152abecbfdebae1a6dfb5367c08067014f2e709b88a1db158f4d7798927d0590"
+        ],
+        [
+          "Q8_0/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q8_0.gguf-00005-of-00009.gguf",
+          12400196128,
+          "0b8625f49e0c93640e800db1d6ed52b9bd1b4b5b418523e0cb1c97b23163f4fe"
+        ],
+        [
+          "Q8_0/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q8_0.gguf-00006-of-00009.gguf",
+          12345747552,
+          "83331be2f3cb5ed67cd44c141591a64c01a912783dbde501c996e9bdbcf47921"
+        ],
+        [
+          "Q8_0/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q8_0.gguf-00007-of-00009.gguf",
+          12400196128,
+          "bcb55946d8731b2b45cd2864cf1abe95c4039de00484196b77a9a87e73b6b83c"
+        ],
+        [
+          "Q8_0/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q8_0.gguf-00008-of-00009.gguf",
+          12345747552,
+          "7ca1a58622dcfa018385b35dfcc8c4785f680a20a15bf0d08c48abc045e11ed0"
+        ],
+        [
+          "Q8_0/mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q8_0.gguf-00009-of-00009.gguf",
+          2017253024,
+          "d13df14b39a5421b4bc85ef72914c3ca058934666bd8ef99ca201b8f669849ee"
+        ]
+      ]
+    }
+  },
+  "nemochonk-uncensored": {
+    "title": "NemoChonk Nano 95B A7B Uncensored",
+    "repo": "aimlapi/NemoChonk-Nano-95B-A7B-Uncensored-GGUF",
+    "revision": "3586e682bf4a1fc9d1f0c5cd4dbeb14efed72815",
+    "builds": {
+      "Q3_K_M": [
+        [
+          "NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q3_K_M.gguf",
+          47567111936,
+          "944f7dd8e0616d08b72fa7cca6713c8e7872d635db50ed809fb0e8bc8147df49"
+        ]
+      ],
+      "Q4_K_M": [
+        [
+          "NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q4_K_M-00001-of-00002.gguf",
+          32013086016,
+          "8e4129ab2eb0d87583cdae291724da3ed44ed100a2796a61ac5d10df0d7d943e"
+        ],
+        [
+          "NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q4_K_M-00002-of-00002.gguf",
+          27039804640,
+          "3770077687c52850dbcb764efdb085e9973c826d29ce781f3a9c51280e9d08b1"
+        ]
+      ]
+    }
+  },
+  "nemochonk-maya": {
+    "title": "NemoChonk Nano 95B A7B Preview · Maya-L",
+    "repo": "peasantsmith/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF",
+    "revision": "07bc6cda6a4b8149bf088eb9fd6693f765dfaf98",
+    "builds": {
+      "MXFP4": [
+        [
+          "Maya-L/NemoChonk-Nano-95B-A7B-Preview-Maya-L-MXFP4-00001-of-00002.gguf",
+          44087605248,
+          "5fe92c8eb2f4e664bfa79fd3c8befbe892fda778731b909708d7621f3c04080d"
+        ],
+        [
+          "Maya-L/NemoChonk-Nano-95B-A7B-Preview-Maya-L-MXFP4-00002-of-00002.gguf",
+          15873604288,
+          "6680ddce9491ef6bae06fd090137b524b89076b00cef831866d6c0553e2439d1"
+        ]
+      ]
+    },
+    "projector": [
+      "vision/mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf",
+      3339266208,
+      "6086fe4e1ac8693e1dcd1f702e3d61e35cddf2646f240ca47c24044270642f98"
+    ]
+  }
+}
