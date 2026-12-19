@@ -28,13 +28,11 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
-- **Lighter Auto chats.** Local models with tool support start ordinary chats with a small set of tools. They can open a web page, check the current time, run installed Python, compilers and profilers, and request additional tools when needed. The browser uses a separate profile.
-- **Cleaner conversation history.** Gamma keeps approval and clock notices out of user messages, filters unrelated memories and carries complete visible messages into a new agent session. Earlier thinking stays in the saved chat.
-- **Model settings.** Use model-specific sampling defaults or keep your saved overrides. Reasoning choices follow the supported Qwen4 and NemoChonk effort levels.
-- **Local models.** Gamma discovers compatible GGUFs in Unsloth Studio and the Hugging Face cache and reuses the existing files.
-- **Experimental NemoChonk on AMD gfx1100.** Maya-L supports hybrid CPU and GPU inference for compatible Q4_K_M and Q6_K downloads. Select **Drafting → MTP** to fetch the separate 1.88 GB head. The Maya-L catalog model also supports optional vision. [Model details](https://github.com/NullMagic2/Polystrata-Gamma/blob/{tag}/packaging/linux/nemochonk/README.md)
-- **Live corrections.** Press **Ctrl+Enter** to clarify a request while a supported local Qwen4 or NemoChonk text reply is streaming.
-- **Installer fixes.** Required interface files remain readable after installation, including when the package was built with restrictive permissions.
+- **Flash Next memory use.** On supported AMD engines, Auto now reads Engram rows from SSD on demand and keeps a small, bounded cache in RAM. This avoids loading a large portion of the table into RAM alongside the expert weights. Manual SSD and context settings remain available.
+- **RAM reserves.** Flash Next accounts for free RAM when loading experts and caching conversations, including on Slate. Temporary launch limits stay out of saved model settings.
+- **LoRA on AMD.** The gfx1100 build supports routed expert weights. Gamma selects the compatible **Abliteration adapter** for Qwen3.8 Flash Next when available. Choose **Off** in the LoRA menu to disable it.
+- **Model management.** Gamma handles model IDs up to 255 characters and improves detection of split GGUF downloads and models from Unsloth Studio.
+- **NemoChonk tools.** Auto mode can call tools with compatible NemoChonk GGUFs, including those with text-only chat templates.
 
 Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya
 

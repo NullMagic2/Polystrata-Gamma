@@ -58,7 +58,7 @@ describe('KV prefix stability & Chat-only fast path (Step 5)', () => {
 
   it('server routes mode === "chat" past the Harness without a warning notice', () => {
     const src = readFileSync(new URL('../server/index.mjs', import.meta.url), 'utf8');
-    assert.match(src, /const chatOnlyMode = body\.mode === 'chat' \|\|/);
+    assert.match(src, /const chatOnlyMode = body\.mode === 'chat';/);
     assert.match(src, /body\.tools === false \|\| chatOnlyMode \?/);
     assert.match(src, /agentSkip && chatId && body\.agent !== false && body\.tools !== false && !chatOnlyMode/);
   });

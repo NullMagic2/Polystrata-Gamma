@@ -56,6 +56,65 @@ test('a successful Poly load remembers both choices without rewriting the defaul
   }
 });
 
+test('Flash Next streams Auto Engram without preloading a RAM prefix, including on a saved Slate launch', async t => {
+  const f = nativeFixture();
+  const key = 'POLYSTRATA_QWEN4_DFLASH2_DIR';
+  const old = process.env[key];
+  t.after(() => {
+    if (old === undefined) delete process.env[key];
+    else process.env[key] = old;
+    return f.cleanup();
+  });
+  process.env[key] = f.repo;
+  const exe = join(f.repo,'strata-flash-next');
+  writeFileSync(exe,'fixture');
+  writeFileSync(join(f.repo,'BUILD.json'), JSON.stringify({engram_ssd_bytes:true}));
+  const shard = join(f.repo,'engram.gguf');
+  table(shard);
+  const hw = {ram_gb:121,engine_vendor:'amd',gpus:[{index:0,vendor:'amd',arch:'gfx1100',vram_gb:24,reservation_driver:'slate_xtx_7900'}]};
+  const cfg = {
+    model_name:'swift-qwen3.8-flash-next-custom-thinkingcap', backend:'hip', exe,
+    ui_resource_profile:'work', engram_io:'auto', context_io:'auto',
+    args:['--max-context','131072','--kv-resident','32768','--ple-gguf',shard,'--ple-io','mmap'],
+    env:{GAMMA_ENGRAM_SSD_BYTES:'auto',STRATA_RAM_KEEP_GIB:'1'}
+  };
+  const before = structuredClone(cfg);
+  const out = offloadLaunch(cfg,{},hw,cfg,null);
+  assert.equal(out.env.GAMMA_ENGRAM_SSD_BYTES,undefined);
+  assert.equal(out.args[out.args.indexOf('--ple-io')+1],'direct');
+  assert.ok(!out.args.includes('mmap'));
+  assert.equal(out.args[out.args.indexOf('--max-context')+1],'131072');
+  assert.equal(out.args[out.args.indexOf('--kv-resident')+1],'32768');
+  const keep = Math.ceil(121*1024*.2);
+  assert.equal(Number(out.env.STRATA_RAM_KEEP_GIB)*1024,keep);
+  assert.equal(Number(out.env.STRATA_RESIDENT_HEADROOM_GIB)*1024,keep);
+  assert.equal(out.args[out.args.indexOf('--conversation-cache-min-free-mib')+1],String(keep));
+  assert.equal(out.env.GAMMA_OFFLOAD_KEEP_MIB,String(keep));
+  const performance = offloadLaunch({...cfg,ui_resource_profile:'performance'}, {},hw,cfg,1);
+  assert.equal(performance.env.GAMMA_OFFLOAD_KEEP_MIB,String(Math.ceil(121*1024*.1)));
+  const manual = offloadLaunch(cfg,{engram_io:'ssd0'},hw,cfg,32);
+  assert.equal(manual.env.GAMMA_ENGRAM_SSD_BYTES,'0');
+  assert.equal(manual.env.STRATA_RAM_KEEP_GIB,'32');
+  assert.deepEqual(cfg,before);
+
+  // Replay through the launcher, including the work-mode expert budget.
+  const path = join(f.repo,'strata-iq3_s.json');
+  const args = [...cfg.args,'--resident-budget-gib','47'];
+  const saved = {...JSON.parse(readFileSync(path)),...cfg,args,args_written:args,ui_budget_work_gib:40,env:{}};
+  writeFileSync(path,JSON.stringify(saved));
+  f.setHardware(hw);
+  await f.control.refresh(true);
+  const job = await finishJob(f.control, f.control.operation('load',{model:'iq3_s',resourceProfile:'work'}).id);
+  assert.equal(job.state,'done',job.error);
+  const run = JSON.parse(readFileSync(f.control.resolveInstance(job.result.instanceId).configPath));
+  assert.equal(run.args[run.args.indexOf('--resident-budget-gib')+1],'40');
+  assert.equal(run.args[run.args.indexOf('--ple-io')+1],'direct');
+  assert.equal(run.env.GAMMA_ENGRAM_SSD_BYTES,undefined);
+  assert.equal(run.env.GAMMA_OFFLOAD_KEEP_MIB,String(keep));
+  const disk = JSON.parse(readFileSync(path));
+  assert.equal(disk.args[disk.args.indexOf('--resident-budget-gib')+1],'47');
+});
+
 test('a split GGUF offers exact maximum plus whole GiB values below it, on compatible engines only',async () => {
   const f = nativeFixture();
   const old = process.env.POLYSTRATA_QWEN4_DFLASH2_DIR;
@@ -84,7 +143,9 @@ test('a split GGUF offers exact maximum plus whole GiB values below it, on compa
       const automatic = offloadLaunch(base,{},hw,base,24);
       assert.equal(automatic.env.GAMMA_OFFLOAD_KEEP_MIB,'24576');
       assert.equal(automatic.env.GAMMA_OFFLOAD_BUDGET_MIB,'0');
-      assert.equal(automatic.env.GAMMA_ENGRAM_SSD_BYTES,'auto');
+      assert.equal(automatic.env.GAMMA_ENGRAM_SSD_BYTES,undefined);
+      if (model === cfg) assert.ok(automatic.args.includes('--ple-direct'));
+      else assert.equal(automatic.args[automatic.args.indexOf('--ple-io')+1],'direct');
       if (model === cfg) {
         assert.deepEqual(automatic.args.slice(-4),['--kv-block-cache','4096','--kv-block-stage-above','32768']);
         assert.ok(!automatic.args.includes('--kv-resident'));

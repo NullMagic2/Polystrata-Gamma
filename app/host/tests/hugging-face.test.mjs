@@ -89,6 +89,43 @@ test('cancellation, invalid redirects, changed metadata and bad hashes never lea
  }
 });
 
+test('split fine-tunes use the checked catalog selection, even with an older repository-based scan',async()=>{
+ const paths=['/hf/a.gguf','/hf/b.gguf','/hf/mmproj.gguf'];
+ const file={count:2,parts:[{bytes:100},{bytes:200}],projector:{name:'mmproj.gguf'}};
+ const download={dir:'/hf',repo:'huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF',paths,file,name:'Qwen.gguf'};
+ const files=paths.slice(0,2).map(path=>({role:'model',path,verified:'size'}));
+ const signal=AbortSignal.timeout(2000);
+ for(const [family,model] of [['unsloth','UD-Q4_K_XL'],['swift','IQ3_S']]){
+  const catalog={families:[{family,sizes:[{model}]}]};
+  const plan={file_set_status:'plausible',issues:[],candidate_selection:{family,model,custom:false,basis:'known_shard_names_only'}};
+  for(const scan of [{family:family+'/repository',model:'Qwen'}, {family,model}, {family,model:'bad'}]){
+   const control={scan:async()=>({builds:[{...scan,can_start:true,files}]}),
+    importPlan:async path=>{assert.equal(path,paths[0]);return plan;}};
+   const choice=await hubSelection(control,download,signal,catalog);
+   assert.equal(choice.family,family);
+   assert.equal(choice.model,model);
+   assert.equal(choice.gguf_dir,paths[0]);
+   assert.equal(choice.custom_label,'Huihui-Qwen3.8-Flash-Next-abliterated-v2-'+model);
+   assert.equal(choice.vision,'yes');
+   assert.equal(choice.loadAfter,false);
+   control.importPlan=async()=>({...plan,issues:['missing_shard'],plain_issues:['Missing shard 2']});
+   await assert.rejects(hubSelection(control,download,signal,catalog),/Missing shard 2/);
+  }
+ }
+});
+
+test('skip partial and non-catalog scan matches before selecting a complete verified build',async()=>{
+ const paths=['/hf/a.gguf','/hf/b.gguf'];
+ const files=paths.map(path=>({role:'model',path,verified:'yes'}));
+ const good={family:'swift',model:'IQ3_S',can_start:true,files};
+ const builds=[{...good,family:'bad/repo'},{...good,model:'file-stem'},{...good,model:'other',files:files.slice(1)},good];
+ const catalog={families:[{family:'swift',sizes:[{model:'IQ3_S'},{model:'other'}]}]};
+ const result=await hubSelection({scan:async()=>({builds})},{dir:'/hf',paths},AbortSignal.timeout(2000),catalog);
+ assert.equal(result.family,'swift');
+ assert.equal(result.model,'IQ3_S');
+ assert.equal(result.custom_label,undefined);
+});
+
 test('use verified Qwen4 shards, support custom layouts, reject unsupported plans and never auto-load',async()=>{
  const download={dir:'/fixture',paths:['/fixture/a.gguf','/fixture/b.gguf'],name:'Q4.gguf'};
  const files=download.paths.map((path,i)=>({role:'shard'+(i+1),path,verified:'size'}));
@@ -209,6 +246,13 @@ test('recommendations respect reserves, space, compatibility and unknown hardwar
  const checks={Q2:{status:'likely'},Q4:{status:'verified'},Q6:{status:'unsupported'}};
  const budget={ramGb:64,vramGb:24,profile:'work',driverReserve:false};
  const recommend=overrides=>hubChoices(files,checks,[],{...budget,...overrides}).find(r=>r.recommended)?.file.name;
+ const version={id:'swift-iq3',model:'IQ3_S',sourceFamily:'swift',memory_gb:12};
+ const installed=[{model:version.id,ready:true}];
+ for(const status of ['likely','verified']){
+  const check={Q2:{status,family:'swift',model:version.model}};
+  const [row]=hubChoices(files,check,[{sizes:[version]}],{...budget,installed});
+  assert.equal(row.blocked,status==='verified');
+ }
  assert.equal(recommend({}),'Q4');
  assert.equal(recommend({disk:10*2**30}),'Q2');
  assert.equal(recommend({ramGb:null}),undefined);

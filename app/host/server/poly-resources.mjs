@@ -261,8 +261,11 @@ export function withContext(cfg, choice, size = cfg.context_k) {
 export function offloadLaunch(launch, values, hardware, original, keepGiB, budgetMiB = null) {
   const bundled = splitEngine(launch,hardware);
   const mode = values?.engram_io ?? engramMode(launch,hardware);
-  const adaptive = bundled && mode === 'auto' && engramChoices(launch,hardware)?.includes('ssd0');
-  const io = withEngram(launch,adaptive ? 'direct' : mode,hardware);
+  // Auto streams on demand. The engine's "auto" SSD byte setting would
+  // eagerly copy up to the entire offload budget before loading the experts.
+  const stream = mode === 'auto' && launch.backend === 'hip' && !isHy4(launch)
+    && engramChoices(launch,hardware)?.includes('direct');
+  const io = withEngram(launch,stream ? 'direct' : mode,hardware);
   const context = values?.context_io ?? contextMode(io);
   const length = Number(flagValue(io.user_args,'--max-context') ?? flagValue(io.args,'--max-context'));
   const flags = [...(io.args??[]),...(io.user_args??[])];
@@ -280,8 +283,10 @@ export function offloadLaunch(launch, values, hardware, original, keepGiB, budge
     ? {...io,args:[...io.args.filter(a=>a!=='--kv-whole'),'--kv-block-cache','4096','--kv-block-stage-above','32768']}
     : withContext(io,automatic ? 'ram32' : context);
   const resident = Number(flagValue(cfg.user_args,'--kv-resident') ?? flagValue(cfg.args,'--kv-resident'));
-  const split = cfg.env?.GAMMA_ENGRAM_SSD_BYTES != null;
-  if (!adaptive && !split && !blockCache && !(resident > 0)) return cfg;
+  const split = mode?.startsWith('ssd');
+  const exe = bundled && (stream || (resident > 0 && cfg.exe?.startsWith('component:') && contextWindow(cfg))) ? bundled : cfg.exe;
+  const flash = basename(exe ?? '') === 'strata-flash-next';
+  if (!stream && !split && !blockCache && !(resident > 0) && !flash) return cfg;
   const reserves = [Number(keepGiB)*1024];
   for (const key of ['STRATA_RAM_KEEP_GIB','STRATA_RESIDENT_HEADROOM_GIB'])
     reserves.push(Number(original.env?.[key])*1024);
@@ -289,16 +294,24 @@ export function offloadLaunch(launch, values, hardware, original, keepGiB, budge
     reserves.push(Number(flagValue(args,'--ram-keep-gib'))*1024,
       Number(flagValue(args,'--ram-reserve-mib')), Number(flagValue(args,'--conversation-cache-min-free-mib')));
   }
-  const keep = Math.ceil(Math.max(0,...reserves.filter(Number.isFinite)));
-  const next = {...cfg,env:{...cfg.env,GAMMA_OFFLOAD_KEEP_MIB:String(keep)}};
-  next.env.GAMMA_OFFLOAD_BUDGET_MIB = String(budgetMiB ?? 0);
-  if (adaptive) {
-    next.exe = bundled;
-    next.env.GAMMA_ENGRAM_SSD_BYTES = 'auto';
+  // Flash loads its expert arena after Engram and KV. Give the arena,
+  // resident fallback and parked conversations the same physical RAM floor.
+  if (flash) {
+    const fraction = cfg.ui_resource_profile === 'work' && !keepGiB ? 0.2 : 0.1;
+    reserves.push(2560, Number(hardware?.ram_gb) * 1024 * fraction);
   }
-  // A component can otherwise resolve to a stock engine without the RAM guard.
-  if (resident > 0 && cfg.exe?.startsWith('component:') && contextWindow(cfg)) {
-    if (bundled) next.exe = bundled;
+  const keep = Math.ceil(Math.max(0,...reserves.filter(Number.isFinite)));
+  const next = {...cfg,exe,env:{...cfg.env,GAMMA_OFFLOAD_KEEP_MIB:String(keep)}};
+  next.env.GAMMA_OFFLOAD_BUDGET_MIB = String(budgetMiB ?? 0);
+  if (!split) {
+    delete next.env.GAMMA_ENGRAM_SSD_BYTES;
+    if (process.env.GAMMA_ENGRAM_SSD_BYTES) next.env.GAMMA_ENGRAM_SSD_BYTES = '';
+  }
+  if (flash) {
+    next.env.STRATA_RAM_KEEP_GIB = String(keep / 1024);
+    next.env.STRATA_RESIDENT_HEADROOM_GIB = String(keep / 1024);
+    next.args = setFlag(setFlag(next.args,'--ram-keep-gib',null),'--conversation-cache-min-free-mib',keep);
+    if (next.user_args) next.user_args = setFlag(setFlag(next.user_args,'--ram-keep-gib',null),'--conversation-cache-min-free-mib',null);
   }
   return next;
 }

@@ -34,6 +34,20 @@ def save_json(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n")
 
 
+def add_routed_lora(engines, info):
+    target = engines / "strata-flash-next"
+    new = target.with_suffix(".new")
+    subprocess.run(["zstd", "-qd", f"--patch-from={target}", HERE / "strata-flash-next-lora.zst",
+                    "-o", new], check=True)
+    expected = "a5ec7336f6d950db21c31410fa1ea0d5f65743a4e8593ac8d9faa87accd9ec2c"
+    if digest(new) != expected:
+        raise ValueError("Flash Next routed LoRA engine checksum mismatch")
+    new.chmod(0o755)
+    new.replace(target)
+    info["strata-flash-next_sha256"] = expected
+    info["flash_next_routed_lora"] = True
+
+
 def compact(lib, repo):
     engines = lib / "engines/qwen4-dflash2"
     keep = {"strata", "strata-flash-next", "strata-poly", "BUILD.json", "loop-supported.json"}
@@ -121,6 +135,20 @@ def build(seed, output, ui_dist, *, unpacked=False):
         bundle_file = terminal / "BUNDLE.json"
         bundle = json.loads(bundle_file.read_text())
         save_json(bundle_file, {**bundle, "source_commit": POLY_COMMIT})
+        # Control comes from the pinned seed and has its own version of the installer.
+        for name in ("strata_control/custom_models.py", "strata_control/model_scan.py", "strata_cli/launch/custom.py"):
+            shutil.copy2(repo / "terminal" / name, lib / "control" / name)
+        mcp = lib / "control/tools/strata_mcp.py"
+        source = mcp.read_text()
+        for old, new in (
+            ("[A-Za-z0-9][A-Za-z0-9_.-]{0,48}", r"[A-Za-z0-9](?:[A-Za-z0-9_-]|\.(?!\.)){0,254}"),
+            ('MODEL_ID_PATTERN, "maxLength": 49', 'MODEL_ID_PATTERN, "maxLength": 255'),
+            ('"custom_label": {"type": "string", "maxLength": 80', '"custom_label": {"type": "string", "maxLength": 255'),
+        ):
+            if source.count(old) != 1:
+                raise ValueError("Unexpected installed model ID schema in Control")
+            source = source.replace(old, new)
+        mcp.write_text(source)
         shutil.copy2(repo / "terminal/serve/frontend.py", lib / "control/serve/frontend.py")
         shutil.copy2(repo / "terminal/strata_control/doctor.py", lib / "control/strata_control/doctor.py")
         shutil.copy2(repo / "README.md", lib / "README.md")
@@ -184,6 +212,7 @@ def build(seed, output, ui_dist, *, unpacked=False):
             new.chmod(0o755)
             new.replace(target)
             info[target.name + "_sha256"] = expected
+        add_routed_lora(info_path.parent, info)
         info["engram_ssd_bytes"] = True
         info["strata-poly_source_commit"] = POLY_COMMIT
         save_json(info_path, info)

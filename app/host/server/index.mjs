@@ -35,7 +35,7 @@ import { tuningDir } from './platform-paths.mjs';
 import { createAgentBridge, plainTurnFailure } from './agent/agent-bridge.mjs';
 import { contextOptimizerSettings, probeContextOptimizer, savedContextOptimizer } from './agent/context-optimizer.mjs';
 import { effectiveContext } from './announced-context.mjs';
-import { agentWindowVerdict, agentWindowNote, directNemoTurn } from './agent/agent-window.mjs';
+import { agentWindowVerdict, agentWindowNote } from './agent/agent-window.mjs';
 import { skipAutoTitle } from './title-policy.mjs';
 import { connectionReasoningEfforts, mcpSkippedNotices, setCompactionChoice, compactionNumber, thresholdRatio, headroomFraction, compactionPlan, compactionChoice, tokenMinimum, tokenChoice, localOutputBudget, DEFAULT_THRESHOLD_RATIO, DEFAULT_HEADROOM_FRACTION } from './agent/profile.mjs';
 import { createAgentTools } from './agent/tools-settings.mjs';
@@ -2765,12 +2765,7 @@ async function api(req, res, path, method, url) {
     const chatId = typeof body.sessionId === 'string' && body.sessionId ? body.sessionId : null;
     const local = localChatInstance(body);
     const turnCwd = chatFolders.get(chatId) ?? (workspaceId ? workspaces.find(w => w.id === workspaceId)?.path : null) ?? WORKSPACE;
-    // Leave project work and live agent sessions (including their tool history) with the agent.
-    const chatOnlyMode = body.mode === 'chat' || (
-      local?.nemoTextChat && chatId && turnCwd === WORKSPACE && !images.length &&
-      !agent.sessionOf(chatId) && !chatAttachments.list(chatId).length &&
-      await directNemoTurn(local, body, message, [SYSTEM_PROMPT, userRules.promptBlock()].filter(Boolean).join('\n\n'))
-    );
+    const chatOnlyMode = body.mode === 'chat';
     const agentSkip = process.env.STRATA_AGENT === 'off' ? 'The agent is turned off (STRATA_AGENT=off).'
       : body.agent === false || body.tools === false || chatOnlyMode ? 'This chat runs without the agent.'
       : !chatId ? 'This request did not name a chat.'

@@ -15,6 +15,7 @@ function formatBytes(bytes: number): string {
 }
 
 function adapterLabel(entry: LoraAdapterEntry): string {
+  if (entry.name === 'Abliteration adapter') return entry.name;
   const size = formatBytes(entry.sizeBytes);
   return size ? `${entry.name} (${size})` : entry.name;
 }

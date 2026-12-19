@@ -2264,13 +2264,14 @@ def rocm_smi_gpus() -> list:
 
 # ------------------------------------------------------------------------------------------------ the tools
 GPUS_PATTERN = r"all|\d{1,2}(,\d{1,2}){1,7}"
-MODEL_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,48}"
+# Lookup accepts a full alias as well as the shorter on-disk ID (family, slug and collision suffix).
+MODEL_ID_PATTERN = r"[A-Za-z0-9](?:[A-Za-z0-9_-]|\.(?!\.)){0,254}"
 
 
 def tool_defs(models: dict, families: dict, contexts: list) -> list:
     port = {"type": "integer", "minimum": 1024, "maximum": 65535,
             "description": "the server's port (default: the installed model's port, usually 8080)"}
-    installed_model = {"type": "string", "pattern": MODEL_ID_PATTERN, "maxLength": 49,
+    installed_model = {"type": "string", "pattern": MODEL_ID_PATTERN, "maxLength": 255,
                        "description": "an installed model's id as strata_status lists it (e.g. 'q2_0', "
                                       "'coder-iq1_m', 'swift-iq3_xxs'); default: the most recently used one"}
     ro = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}

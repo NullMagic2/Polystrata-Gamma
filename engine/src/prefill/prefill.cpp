@@ -780,6 +780,8 @@ int64_t g_ring_small_max = 0;
 // 8192 to 6144, but more experts stay resident).  A native pack likewise when the native kernels (moe_fused_iq.hpp)
 // take any of its layers: IQ2_XS, 4K / 32K, their first version at 384 slots -3% / -6% against MMQ, at 512 +8% / 0%.
 inline bool fused_ring() {
+    // Routed LoRA needs the full hidden buffer on adapted layers, even for long prompts.
+    if (!strata::kernels::gguf_lora().routed_cpu.empty()) return false;
     if (const int ov = strata::prefill::pf_fused_override().load(std::memory_order_relaxed); ov == 0 || ov == strata::prefill::kPfFusedKernelsOnly)
         return false;   // the small-card prompt path decided on MMQ's layout
     if (core::peer_portable()) return false;   // multi-GPU: --peer-device keeps the MMQ path and its buffer sizes
@@ -2089,6 +2091,11 @@ const MmqPlan& mmq_plan() {
             if (mf) ++mf_layers[std::string(path) + "|" + why + "|gate_up " + strata::gguf_type_name((uint32_t) gt) + ", down " + strata::gguf_type_name((uint32_t) dt)];
         };
         for (int64_t l = 0; on && l < layers; ++l) {
+            // Use the existing FP16 expert walk only where we need the input to down.
+            if (strata::kernels::gguf_lora().has_lora(l, strata::kernels::GgufLoraTarget::kRoutedDown)) {
+                p.fallback = true;
+                continue;
+            }
             const int gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42, dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
             // #420: a tile on every GPU for these shapes (gate+up: 1280 rows, down: N rows), else the FP16 path
             if (!mmq::fits(gt, kFF2) || !mmq::fits(dt, N)) {
@@ -5979,6 +5986,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // kernels do not rotate (and have no trellis types), so a folded layer takes MMQ instead
                     const bool had_gu = lay.native && lay.fmt[(size_t) l].had_gu;
                     const bool had_d = lay.native && lay.fmt[(size_t) l].had_d;
+                    const bool routed_down = strata::kernels::gguf_lora().has_lora(l, strata::kernels::GgufLoraTarget::kRoutedDown);
                     const bool use_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
                     // STRATA_EXPERT_NIBBLE=1: a layer whose gate/up experts are 4-bit codes in their slots is gathered
                     // for MMQ as the GGUF blocks rebuilt from them (core::nibble::gather_gguf); every other expert path
@@ -6619,6 +6627,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                     for (int r0j = 0; r0j < m.cnt[(size_t) e]; r0j += strata::kernels::cpu::MAXT) {
                                         strata::kernels::cpu::ExpertJobMulti j;
                                         j.blob = cpu_blob[(size_t) e];
+                                        j.down_lora = strata::kernels::gguf_lora().routed(l).expert(e);
                                         j.nt = std::min<int>(strata::kernels::cpu::MAXT, m.cnt[(size_t) e] - r0j);
                                         for (int r = 0; r < j.nt; ++r) {
                                             const int64_t p = (int64_t) m.off[(size_t) e] + r0j + r;
@@ -6682,7 +6691,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         const bool i8_peer_ok = on_peer.empty()
                                                     ? (!m.pp || (m.pp->compact && m.pp->fr_xq != nullptr && m.pp->i8_rec != nullptr))
                                                     : (m.pp && m.pp->compact && m.pp->fr_xq != nullptr && m.pp->i8_rec != nullptr);
-                        if (lay.native && strata::kernels::i8_order_allows(fused_l, fz_staged) && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) && i8_peer_ok &&
+                        if (!routed_down && lay.native && strata::kernels::i8_order_allows(fused_l, fz_staged) && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) && i8_peer_ok &&
                             m.group_cap == 0 && (!m.fused_bufs || !stream_all) && !lay.fmt[(size_t) l].tail_off && ws::mode() == 0 &&
                             !(m.cache && mmq_plan().direct[(size_t) l]) && i8_group_env && (!order.empty() || !order_peer.empty()) &&
                             (!strata::kernels::native_expert_i8_floor_gated() || strata::kernels::i8_chunk_default_allows(-1, true, true, (int64_t) T, stream_all_min())) &&   // the P100 class rule: from the stream floor up the unset default is the FP16 path (i8_expert_rule.hpp)
@@ -7743,7 +7752,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 return true;
                             }
                             // few rows: the quantized grouped kernels on the GGUF blob, no dequantize (fewrows.hpp)
-                            if (fr_env) {
+                            if (fr_env && !routed_down) {
                                 const int64_t fo0 = m.off[(size_t) e], fne = m.cnt[(size_t) e];
                                 if (fewrows_takes(fr_env, !use_mmq, lay.native, had_gu || had_d, fne)) {
                                     const auto& f = lay.fmt[(size_t) l];
@@ -7805,6 +7814,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             if (had_d) strata::kernels::hadamard_rows_f16(m.Hh + o0 * kFF, ne, kFF, had_block, had_sh, m.cs);
                             pt.mark(kPfGemmD, cs);
                             m.gemm.f16(m.Hh + o0 * kFF, m.dq_d[q], m.Dm + o0 * N, ne, N, kFF);
+                            if (routed_down)
+                                strata::kernels::gguf_lora_add_f16(m.Hh + o0 * kFF, kFF, m.Dm + o0 * N, N, l,
+                                    strata::kernels::GgufLoraTarget::kRoutedDown, (int) ne, m.cs, e);
                             return true;
                         };
                         if (ws_layer) {
@@ -9334,6 +9346,9 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                 swiglu_interleaved(m.GU + o * kFF2, m.Hh + o * kFF, nr, cs);
                 pt.mark(kPfGemmD, cs);
                 m.gemm.f16(m.Hh + o * kFF, m.dq_d[dq], m.Dm + o * N, nr, N, kFF);
+                if (strata::kernels::gguf_lora().has_lora(l, strata::kernels::GgufLoraTarget::kRoutedDown))
+                    strata::kernels::gguf_lora_add_f16(m.Hh + o * kFF, kFF, m.Dm + o * N, N, l,
+                        strata::kernels::GgufLoraTarget::kRoutedDown, (int) nr, cs, e);
                 if (j + 1 < gp.j1) continue;
                 pt.mark(kPfCombine, cs);
                 moe_scatter_add(m.Dm, d_u_tok + gp.u_at, d_u_off + gp.uo_at, d_u_rows + gp.r0,

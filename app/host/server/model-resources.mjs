@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {constants,createReadStream,existsSync,readFileSync} from 'node:fs';
+import {constants,createReadStream,existsSync} from 'node:fs';
 import {access, lstat, readFile, realpath} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {basename, dirname, join} from 'node:path';
@@ -112,17 +112,6 @@ export async function preparePolyReader(config,kind,engineDir,{signal,progress=(
   }
   if (embedded) return {exe,model,mmproj,gpu:true,embedded:true};
   return {exe,model,mmproj,gpu:false,threads:4,max_tokens:config.vision?.max_tokens ?? 300,elastic:true};
-}
-
-// Detect the installed text-only template once at load time. Unknown or
-// tool-aware templates keep the normal agent route.
-export function nemoTextChat(config) {
-  if (config.arch !== 'nemochonk' || !config.tokenizer) return false;
-  try {
-    const template = readFileSync(join(config.tokenizer, 'chat_template.jinja'), 'utf8');
-    return template.includes('[MODEL_SETTINGS]') && template.includes('[INST]') &&
-      !/\btools?\b|tool_call|tool_response/i.test(template);
-  } catch { return false; }
 }
 
 // Includes pre-upgrade Hub installs, whose model_name is an opaque hf- id.

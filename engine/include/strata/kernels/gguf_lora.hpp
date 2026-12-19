@@ -2,7 +2,7 @@
 //
 // Loads standard llama.cpp GGUF v2/v3 LoRA adapters (`general.type = "adapter"`, `adapter.type = "lora"`)
 // with F32, F16, or BF16 tensors and applies `y += (scale * alpha / rank) * (x @ A^T) @ B^T` at the
-// engine's GDN, QSA, MoE router, and shared-expert projections.
+// engine's GDN, QSA, MoE router, shared-expert and routed down projections.
 //
 // Orthogonal to Loop (`loop_adapter.hpp`), DFlash2, and MTP: works on single-pass and looped runs alike,
 // uses separate per-stream scratch slots so verify's concurrent QSA query and shared-expert side streams
@@ -32,7 +32,8 @@ enum class GgufLoraTarget : int {
     kShGate = 10,
     kShUp = 11,
     kShDown = 12,
-    kCount = 13,
+    kRoutedDown = 13,
+    kCount = 14,
 };
 
 struct GgufLoraPair {
@@ -41,6 +42,14 @@ struct GgufLoraPair {
     int in_dim = 0;
     int out_dim = 0;
     int rank = 0;
+    int experts = 1;
+
+    // A routed GGUF stores contiguous A and B matrices per expert.
+    GgufLoraPair expert(int id) const {
+        if (!present() || id < 0 || id >= experts) return {};
+        return {a + (size_t) id * rank * in_dim, b_eff + (size_t) id * rank * out_dim, in_dim, out_dim, rank};
+    }
+
     bool present() const { return a != nullptr && b_eff != nullptr && rank > 0; }
 };
 
@@ -60,6 +69,11 @@ struct GgufLoraAdapter {
     std::vector<uint8_t> gdn_ab_layer_mask;
     std::vector<uint8_t> qsa_layer_mask;
     std::vector<uint8_t> sh_layer_mask;
+
+    std::vector<GgufLoraPair> routed_cpu;  // views into the host weights, indexed by layer
+    GgufLoraPair routed(int64_t layer) const {
+        return active && (size_t) layer < routed_cpu.size() ? routed_cpu[(size_t) layer] : GgufLoraPair{};
+    }
 
     bool loaded() const { return active; }
 
@@ -105,10 +119,14 @@ void gguf_lora_free();
 void gguf_lora_add(const float* x, int x_ld, float* y, int y_ld, int64_t layer, GgufLoraTarget target,
                    int n_tok, void* stream);
 
+// The grouped GPU walk stores hidden rows in group order, outputs and ids in token/top-k order.
+void gguf_lora_add_grouped(int64_t layer, const float* hidden, float* out, const int32_t* ids,
+                           const int32_t* dst, const int32_t* starts, const int32_t* groups, int cap, void* stream);
+
 /// Apply LoRA to FP16 input `x_f16` [n_tok, in_dim] (stride `x_ld`) and accumulate into FP32 `y` [n_tok, out_dim]
 /// (stride `y_ld`) on `stream`. Used by prefill projections whose input activation is FP16.
 void gguf_lora_add_f16(const uint16_t* x_f16, int x_ld, float* y, int y_ld, int64_t layer, GgufLoraTarget target,
-                       int n_tok, void* stream);
+                       int n_tok, void* stream, int expert = -1);
 
 /// Compute GDN gate & beta epilogue from separate FP32 alpha/beta buffers (for GDN layers with ssm_alpha/ssm_beta LoRA).
 void gguf_lora_gdn_ab_epilogue(const float* alpha, const float* beta_in, const float* dt_bias, const float* ssm_a,

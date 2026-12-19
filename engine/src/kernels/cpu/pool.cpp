@@ -1655,6 +1655,7 @@ void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs
             }
             const auto a = std::chrono::steady_clock::now();
             run_phase(7, nb * (dep_k_gu_ + dep_k_dn_));
+            for (int e = 0; e < nb; ++e) mjobs_[e].add_down_lora(split_multi_[(size_t) e].ff);
             const auto b = std::chrono::steady_clock::now();
             ms_multi_gu += std::chrono::duration<double, std::milli>(b - a).count();
             if (diag_pool_on()) ++dg_batches_;
@@ -1673,6 +1674,7 @@ void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs
         mrows_ = (int64_t) nb * f.n_embd;
         mtasks_ = static_slices_ ? n_ : numa_n_ > 0 ? numa_plan_phase((int) f.n_embd, nb) : phase_tasks(mrows_);
         run_phase(6, mtasks_, static_slices_);
+        for (int e = 0; e < nb; ++e) mjobs_[e].add_down_lora(split_multi_[(size_t) e].ff);
         const auto d = std::chrono::steady_clock::now();
         ms_multi_gu += std::chrono::duration<double, std::milli>(b - a).count();
         ms_multi_q += std::chrono::duration<double, std::milli>(c - b).count();

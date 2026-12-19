@@ -406,6 +406,8 @@ class StrataServe(unittest.TestCase):
         self.assertIn("--max-context", args)
 
     def test_the_gen_keys(self):
+        self.assertEqual(server.StrataEngine.sampling_keys({"min_p": 0}, q4s=True), " min_p=0.0")
+        self.assertEqual(server.StrataEngine.sampling_keys({"min_p": False}, q4s=True), "")
         keys = server.StrataEngine.sampling_keys({"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.1, "presence_penalty": 1.5, "seed": 3}, q4s=True)
         self.assertEqual(keys, " temperature=0.7 top_p=0.8 top_k=20 min_p=0.1 penalty_present=1.5 penalty_last_n=64 seed=3")
         self.assertEqual(server.StrataEngine.sampling_keys({"top_k": 500}, q4s=True), " top_k=64")

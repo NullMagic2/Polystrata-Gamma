@@ -570,5 +570,167 @@ class ParallelServiceYield(tp.FakeEngineCase):
 
 
 
+class YieldPolicy(unittest.TestCase):
+    """Unit tests for BYIELD remaining-unread accounting and SRPT guardrails."""
+
+    def _engine(self):
+        e = tp.StrataEngine("missing-executable", [], lazy=True)
+        e.slot_cv = threading.Condition()
+        e.wait_lens = []
+        return e
+
+    def test_srpt_remaining_unread_inversion_rejected(self):
+        e = self._engine()
+        e.reused = 4172
+        e.progress = (8524, 12379)
+        self.assertEqual(e._remaining_unread(12379), (3855, 8207))
+        e.wait_lens = [[4518, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(12379))
+
+    def test_high_kv_reuse_hot_prefill_below_min_remaining_rejected(self):
+        e = self._engine()
+        e.reused = 17600
+        e.wait_lens = [[50, 0.0, True]]
+        self.assertEqual(e._remaining_unread(18000), (400, 400))
+        self.assertFalse(e._shorter_waiting(18000))
+
+        e_live = self._engine()
+        e_live.wait_lens = [[50, 0.0, True]]
+        live = {"initial_reused": 17600, "prompt_read": 17600, "prompt_total": 18000}
+        self.assertEqual(e_live._remaining_unread(18000, live=live), (400, 400))
+        self.assertFalse(e_live._shorter_waiting(18000, live=live))
+
+    def test_min_remaining_boundary(self):
+        e = self._engine()
+        e.reused = 0
+        e.wait_lens = [[50, 0.0, True]]
+        e.progress = (489, 1000)  # remaining == 511 < 512
+        self.assertEqual(e._remaining_unread(1000), (511, 1000))
+        self.assertFalse(e._shorter_waiting(1000))
+        e.progress = (488, 1000)  # remaining == 512 == YIELD_MIN_REMAINING_TOKENS
+        self.assertEqual(e._remaining_unread(1000), (512, 1000))
+        self.assertTrue(e._shorter_waiting(1000))
+
+        # Exact 512 remaining while past half: 4x ratio allows <= 128, rejects 129.
+        e.progress = (512, 1024)
+        e.wait_lens = [[128, 0.0, True]]
+        self.assertTrue(e._shorter_waiting(1024))
+        e.wait_lens = [[129, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(1024))
+        e.progress = (513, 1024)  # remaining == 511
+        e.wait_lens = [[50, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(1024))
+
+    def test_heavy_waiter_cap(self):
+        e = self._engine()
+        e.reused = 0
+        e.progress = (2000, 16000)
+        self.assertEqual(e._remaining_unread(16000), (14000, 16000))
+        e.wait_lens = [[2500, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(16000))
+        e.wait_lens = [[2048, 0.0, True]]
+        self.assertTrue(e._shorter_waiting(16000))
+
+    def test_past_half_protection(self):
+        e = self._engine()
+        e.reused = 0
+        e.progress = (10000, 18000)
+        self.assertEqual(e._remaining_unread(18000), (8000, 18000))
+        e.wait_lens = [[1200, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(18000))
+        e.wait_lens = [[200, 0.0, True]]
+        self.assertTrue(e._shorter_waiting(18000))
+        e.wait_lens = [[2100, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(18000))
+
+        # Past-half also enforces the 4x remaining ratio even when the waiter is <= 1024 tokens.
+        e.progress = (2200, 4000)
+        e.wait_lens = [[500, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(4000))
+        e.wait_lens = [[450, 0.0, True]]
+        self.assertTrue(e._shorter_waiting(4000))
+
+    def test_exact_half_boundary(self):
+        e = self._engine()
+        e.reused = 0
+        # 1500 is accepted before half (<= 2048 and 1500*2 <= 5000) and rejected at/past half (> 1024).
+        e.wait_lens = [[1500, 0.0, True]]
+        e.progress = (4999, 10000)  # unread_done*2 == 9998 < 10000
+        self.assertTrue(e._shorter_waiting(10000))
+        e.progress = (5000, 10000)  # unread_done*2 == 10000 == unread_total
+        self.assertFalse(e._shorter_waiting(10000))
+
+        # Odd unread_total: unread_done*2 == unread_total - 1 is still before half.
+        e.progress = (5000, 10001)  # 10000 == 10001 - 1
+        self.assertTrue(e._shorter_waiting(10001))
+        e.progress = (5001, 10001)  # 10002 >= 10001
+        self.assertFalse(e._shorter_waiting(10001))
+
+    def test_fresh_only_pp_engine(self):
+        e = self._engine()
+        e.reused = 4172
+        e.progress = (4352, 8207)
+        self.assertEqual(e._remaining_unread(12379), (3855, 8207))
+        e.wait_lens = [[4518, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(12379))
+        e.wait_lens = [[1200, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(12379))
+        e.wait_lens = [[200, 0.0, True]]
+        self.assertTrue(e._shorter_waiting(12379))
+
+    def test_across_leg_live_continuity(self):
+        e = self._engine()
+        e.progress = None
+        e.reused = 0
+        live = {"initial_reused": 4172, "prompt_read": 8524, "prompt_total": 12379}
+        self.assertEqual(e._remaining_unread(12379, live=live), (3855, 8207))
+        e.wait_lens = [[1200, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(12379, live=live))
+        e.wait_lens = [[200, 0.0, True]]
+        self.assertTrue(e._shorter_waiting(12379, live=live))
+
+        # Once leg 2 resumes from the parked prefix, initial_reused still anchors total_unread.
+        e.reused = 8524
+        e.progress = (9000, 12379)
+        self.assertEqual(e._remaining_unread(12379, live=live), (3379, 8207))
+
+    def test_zero_initial_reused_and_fresh_only_leg2_anchor(self):
+        e = self._engine()
+        # initial_reused == 0 must not fall back to leg-2's parked self.reused.
+        live_zero = {"initial_reused": 0, "prompt_read": 8524, "prompt_total": 12379}
+        e.reused = 8524
+        e.progress = None
+        self.assertEqual(e._remaining_unread(12379, live=live_zero), (3855, 12379))
+        e.progress = (9000, 12379)
+        self.assertEqual(e._remaining_unread(12379, live=live_zero), (3379, 12379))
+
+        # Fresh-only PP on leg 2 (tot_tok < plen) uses initial_reused to preserve total_unread for past_half.
+        live_reused = {"initial_reused": 4172, "prompt_read": 8524, "prompt_total": 12379}
+        e.progress = (500, 3855)
+        self.assertEqual(e._remaining_unread(12379, live=live_reused), (3355, 8207))
+        e.wait_lens = [[1200, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(12379, live=live_reused))
+        e.wait_lens = [[800, 0.0, True]]
+        self.assertTrue(e._shorter_waiting(12379, live=live_reused))
+
+        # Fresh-only PP on leg 2 with initial_reused == 0 keeps full plen as total_unread.
+        live_fresh_zero = {"initial_reused": 0, "prompt_read": 8000, "prompt_total": 12000}
+        e.progress = (500, 4000)
+        self.assertEqual(e._remaining_unread(12000, live=live_fresh_zero), (3500, 12000))
+        e.wait_lens = [[1200, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(12000, live=live_fresh_zero))
+
+    def test_mixed_wait_lens_yields_for_short_waiter_alongside_heavy_waiter(self):
+        e = self._engine()
+        e.reused = 4172
+        e.progress = (8524, 12379)
+        e.wait_lens = [[4518, 0.0, True], [100, 0.0, True]]
+        self.assertTrue(e._shorter_waiting(12379))
+        e.wait_lens = [[100, 0.0, True], [4518, 0.0, True]]
+        self.assertTrue(e._shorter_waiting(12379))
+        e.wait_lens = [[4518, 0.0, True], [1200, 0.0, True]]
+        self.assertFalse(e._shorter_waiting(12379))
+
+
 if __name__ == "__main__":
     unittest.main()

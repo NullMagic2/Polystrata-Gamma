@@ -46,7 +46,7 @@ test('the sentence names the window, the fixed part and a window to load', () =>
 
 test('the chat turn asks the check before it starts the agent', () => {
   const source = readFileSync(fileURLToPath(new URL('../server/index.mjs', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(source, /import \{ agentWindowVerdict, agentWindowNote, directNemoTurn \} from '\.\/agent\/agent-window\.mjs';/);
+  assert.match(source, /import \{ agentWindowVerdict, agentWindowNote \} from '\.\/agent\/agent-window\.mjs';/);
   assert.match(source, /: !\(body\.remoteModel \|\| native\.hasLive\(\)\) \? 'The agent needs a loaded PolyStrata model or an API model\.'\n\s+: agentWindowNoteFor\(local\);/);
   assert.match(source, /const local = localChatInstance\(body\);/);
   assert.match(source, /agentWindowVerdict\(instance\?\.context\)/);

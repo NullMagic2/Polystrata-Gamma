@@ -479,8 +479,14 @@ export async function hubSelection(control, download, signal, catalog) {
   if(flash && ['qwen','coder','swift','gyro','unsloth'].includes(flash.family)) return {...options,family:flash.family,model:flash.model,gguf_dir:dir};
   const scan = await control.scan(dir,{pictures:!!file?.projector,draft:false,signal});
   signal.throwIfAborted();
-  const build = scan.builds?.find(b => b.can_start && !b.custom && b.family && b.files?.some(f=>paths.slice(0,file?.count ?? paths.length).includes(f.path)));
-  if (build && build.files.every(f=>paths.includes(f.path) && ['size','yes'].includes(f.verified))) {
+  // Older scanners put the publisher/repository in family and a filename
+  // stem in model. Neither is an engine selection. Check the whole set.
+  const weights=paths.slice(0,file?.count ?? paths.length);
+  const build = scan.builds?.find(b => b.can_start && !b.custom && b.family && !/[\\/]/.test(b.family) && b.model &&
+    (!catalog?.families || catalog.families.some(f=>f.family===b.family && f.sizes?.some(v=>v.model===b.model))) &&
+    weights.every(path=>b.files?.some(f=>f.path===path)) &&
+    b.files.every(f=>paths.includes(f.path) && (f.verified==='yes' || (f.verified==='size' && (!file || flash)))));
+  if (build) {
     const roles = Object.fromEntries(build.files.filter(f=>/^(?:shard[12]|mmproj)$/.test(f.role)).map(f=>[f.role,f.path]));
     const q4 = build.family === 'qwen4-35b-a3b' && roles.shard1;
     return {...options,family:build.family,model:build.model,...(build.family==='inkling-2-mini'?{context:32768}:{}),gguf_dir:q4 || paths.length>1 ? dir : paths[0],...(q4?{gguf_files:roles}:{})};
@@ -488,9 +494,15 @@ export async function hubSelection(control, download, signal, catalog) {
   const plan = await control.importPlan(paths[0]);
   signal.throwIfAborted();
   const pick = plan.candidate_selection;
-  check(plan.file_set_status === 'plausible' && pick?.family && pick.model && !pick.launch_only && !plan.issues?.length,incompatible);
-  return {...options,family:pick.family,model:pick.model,...(pick.family==='inkling-2-mini'?{context:32768}:{}),gguf_dir:pick.custom || paths.length===1 ? paths[0] : dir,
-    ...(pick.custom?{custom_label:customLabel(basename(name).replace(/\.(gguf|strata)$/i,''))}:{})};
+  check(plan.file_set_status === 'plausible' && pick?.family && !/[\\/]/.test(pick.family) && pick.model &&
+    !pick.launch_only && !plan.issues?.length,plan.plain_issues?.[0] || incompatible);
+  // A mirror may reuse the published filenames and sizes for different weights.
+  // Keep the checked base engine, but give unpinned downloads their own install.
+  const custom = pick.custom || (file && !flash);
+  const label = !pick.custom && repo ? repo.split('/').pop().replace(/-GGUF$/i,'')+'-'+pick.model :
+    basename(name || paths[0]).replace(/(-\d{5}-of-\d{5})?\.(gguf|strata)$/i,'');
+  return {...options,family:pick.family,model:pick.model,...(pick.family==='inkling-2-mini'?{context:32768}:{}),gguf_dir:custom || paths.length===1 ? paths[0] : dir,
+    ...(custom?{custom_label:customLabel(label)}:{})};
 }
 
 // Receipts live in the private app state, never in an imported model directory.

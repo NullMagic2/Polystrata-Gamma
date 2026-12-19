@@ -92,7 +92,7 @@ test('the label sent to setup is a short printable name, never a path', () => {
   assert.equal(customLabel('../../x'), 'x');
   assert.equal(customLabel('a/b\\c'), 'a b c');
   assert.equal(customLabel('line\none\u0000two'), 'line one two');
-  assert.equal(customLabel('x'.repeat(200)).length, 80);
+  assert.equal(customLabel('x'.repeat(256)).length, 255);
   for (const empty of ['', '   ', '...', undefined, null, 5, {}]) assert.equal(customLabel(empty), undefined);
 });
 
@@ -158,7 +158,7 @@ test('the display name starts from the check, else the file name, and is cleaned
   assert.equal(suggestedDisplayName(undefined, 'C:\\models\\Inkling Tune.strata'), 'Inkling Tune');
   assert.equal(suggestedDisplayName('  ', ''), '');
   assert.equal(cleanDisplayName('a<b>:c|d'), 'a b c d');
-  assert.equal(cleanDisplayName('z'.repeat(200)).length, 80);
+  assert.equal(cleanDisplayName('z'.repeat(256)).length, 255);
   assert.equal(customTarget('/m/x.strata', '/m', true), '/m/x.strata');
   assert.equal(customTarget('/m', '/m', true), '/m');
   assert.equal(customTarget('/m/x.gguf', '/m', false), '/m');

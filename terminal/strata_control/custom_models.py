@@ -16,7 +16,7 @@ import re
 import threading
 import unicodedata
 
-MAX_LABEL = 80
+MAX_LABEL = 255
 MAX_SLUG = 40
 BADGE = "Custom"
 #: setup family id -> the tag setup gives its run configs (strata-<tag><size>.json); the Flash-Next family has none

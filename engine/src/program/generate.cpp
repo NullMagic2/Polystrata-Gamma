@@ -6152,6 +6152,27 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "strata generate: %s\n", lora_err.c_str());
             return 2;
         }
+        const auto& adapter = strata::kernels::gguf_lora();
+        if (!adapter.routed_cpu.empty()) {
+            const auto& layout = strata::kernels::cpu::expert_layout();
+            if (!layout.native || remote_caches || o.peer_device >= 1 ||
+                std::any_of(o.expert_cache_remote_auto.begin(), o.expert_cache_remote_auto.end(), [](bool x) { return x; })) {
+                std::fprintf(stderr, "Routed LoRA needs native GGUF experts without peer or remote expert caches.\n");
+                return 2;
+            }
+            for (int64_t l = 0; l < g.n_layers; ++l) {
+                if (!adapter.routed(l).present()) continue;
+                const auto& fmt = layout.fmt[(size_t) l];
+                if (fmt.had_d || fmt.n_ff != g.n_ff || fmt.n_embd != g.n_embd
+#if STRATA_EXPERT_NIBBLE_BUILT
+                    || strata::core::nibble::layer(l).on
+#endif
+                ) {
+                    std::fprintf(stderr, "Routed LoRA needs the original expert layout at layer %lld.\n", (long long) l);
+                    return 2;
+                }
+            }
+        }
         std::fprintf(stderr, "strata generate: GGUF LoRA loaded (%s) from %s\n", lora_sum.c_str(),
                      o.lora_path.c_str());
     }
@@ -14534,6 +14555,8 @@ int main(int argc, char** argv) {
                 in.mtp = o.mtp;
                 if (srcp != nullptr) in.experts = srcp->model_inputs();
                 std::vector<strata::core::SessionModelFile> files = strata::core::session_model_inputs(in);
+                const auto& lora = strata::kernels::gguf_lora();
+                if (lora.loaded()) files.push_back({"GGUF LoRA " + std::to_string(lora.cache_key), lora.path});
                 // the pack's other files the loader reads (weights.cpp, expert_layout.cpp)
                 if (!o.pack.empty()) {
                     for (const char* n : {"index.txt", "dense.bin"}) files.push_back({std::string("pack ") + n, o.pack + "/" + n});

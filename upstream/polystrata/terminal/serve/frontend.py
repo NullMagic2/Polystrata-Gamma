@@ -99,6 +99,7 @@ class ChatTemplate:
         env.filters["from_json"] = json.loads           # DeepSeek V4's template reads a call's arguments with it
         env.globals["raise_exception"] = raise_exception
         self.source = Path(path).read_text(encoding="utf-8")
+        self.nemochonk = "[MODEL_SETTINGS]" in self.source and "[INST]" in self.source
         self._is_hy4 = "<tool_calls{}>" in self.source or "<\uff5creasoning_mode" in self.source
         self._has_last_query = "last_query_index" in self.source
         self._has_emit_effort = "emit_thinking_effort" in self.source
@@ -143,9 +144,16 @@ class ChatTemplate:
         messages = _filter_empty_turns(messages)
         if getattr(self, "compact_think", False):
             messages = _split_inline_think(messages)
-        if "[MODEL_SETTINGS]" in self.source and "[INST]" in self.source:
+        if self.nemochonk:
             effort = kwargs.get("reasoning_effort") if kwargs.get("enable_thinking", True) else "low"
             kwargs["reasoning_effort"] = _EFFORT_NEMO.get(effort, "high")
+            if tools:
+                tools = [t if "function" in t else {"type": "function", "function": t} for t in tools]
+            # Some GGUFs ship only [INST] turns. Leave ordinary prompts and
+            # full Studio templates alone, including the latter's media handling.
+            if not all(tag in self.source for tag in ("[AVAILABLE_TOOLS]", "[TOOL_CALLS]", "[TOOL_RESULTS]")):
+                if tools or any(m.get("tool_calls") or m["role"] == "tool" for m in messages):
+                    return _nemo_tool_prompt(messages, tools, kwargs)
         if self._is_hy4 and kwargs:
             from serve import hy4_dialect
             kwargs = hy4_dialect.template_kwargs(kwargs)
@@ -178,6 +186,10 @@ class ChatTemplate:
             replies = [f"strata_caps_result_{i}" for i in range(count)]
             messages += [{"role": "tool", "content": reply} for reply in replies] + [user]
             prompt = render(messages, tools)
+            if self.nemochonk:
+                return all("[TOOL_CALLS]" + c["name"] + "[ARGS]" in prompt
+                           and c["arguments"]["arg"] in prompt and "[TOOL_RESULTS]" + reply in prompt
+                           for c, reply in zip(calls, replies))
             # Instructions include example XML and literal tag names, which are not model output. Parse only
             # complete calls to our probe functions, using the same body parser as OutputParser.
             bodies = re.findall(r"<tool_call>\s*(<function=strata_caps_call_\d+>.*?</function>)\s*</tool_call>",
@@ -204,8 +216,9 @@ class ChatTemplate:
                     "supports_system_role": "strata_caps_system" in render([{"role": "system", "content": "strata_caps_system"}, user]),
                     "supports_parallel_tool_calls": hy4_calls(2),
                     "supports_preserve_reasoning": "strata_caps_reasoning" in render(history, tools)}
+        markers = ("[AVAILABLE_TOOLS]", "[/AVAILABLE_TOOLS]") if self.nemochonk else ("<tool_call>", "<function=")
         return {"supports_tools": all(s in tool_prompt for s in
-                                      ("strata_caps_call_0", "strata_caps_description", "<tool_call>", "<function=")),
+                                      ("strata_caps_call_0", "strata_caps_description", *markers)),
                 "supports_tool_calls": calls_supported(1),
                 "supports_system_role": "strata_caps_system" in render(
                     [{"role": "system", "content": "strata_caps_system"}, user]),
@@ -779,6 +792,39 @@ def _answers_in_call_order(messages: list[dict]) -> list[dict]:
         out += run
         i = end
     return out
+
+
+def _nemo_tool_prompt(messages, tools, kwargs):
+    """NemoChonk's native tool turns for a text-only GGUF template."""
+    from serve.nemochonk_vision import for_text_template
+    messages = _answers_in_call_order(for_text_template(messages))
+    parts = [kwargs.get("bos_token", "")]
+    first_user = True
+    for msg in messages:
+        role, text = msg["role"], msg.get("content") or ""
+        if role == "system":
+            parts.extend(("[SYSTEM_PROMPT]", text, "[/SYSTEM_PROMPT]"))
+        elif role == "user":
+            if first_user:
+                if tools:
+                    parts.extend(("[AVAILABLE_TOOLS]", json.dumps(tools, ensure_ascii=False), "[/AVAILABLE_TOOLS]"))
+                settings = {"reasoning_effort": kwargs["reasoning_effort"]}
+                parts.extend(("[MODEL_SETTINGS]", json.dumps(settings), "[/MODEL_SETTINGS]"))
+                first_user = False
+            parts.extend(("[INST]", text, "[/INST]"))
+        elif role == "assistant":
+            parts.append(text)
+            for call in msg.get("tool_calls") or []:
+                fn = call["function"]
+                args = fn.get("arguments") or {}
+                parts.extend(("[TOOL_CALLS]", fn["name"], "[ARGS]",
+                              args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)))
+            parts.append(kwargs.get("eos_token", ""))
+        elif role == "tool":
+            parts.extend(("[TOOL_RESULTS]", text, "[/TOOL_RESULTS]"))
+        else:
+            raise TemplateRequestError(f"Unsupported NemoChonk role: {role}")
+    return "".join(parts)
 
 
 def declared_parameters(tools, name):
@@ -3102,6 +3148,8 @@ class OutputParser:
             return bool(parts or self._line_blocks)
         return bool(self.line)
 
+    native_marker = ""
+
     def fast_path_ok(self, field: str) -> bool:
         """True when OutputParser is in clean plain streaming mode for `field` ('content' or 'reasoning_content')."""
         if type(self) is not OutputParser or self._held or self.buf or self.pending:
@@ -3143,13 +3191,17 @@ class OutputParser:
         if self._held:
             delta, self._held = self._held + delta, ""
         self.buf += delta
-        if self.schemas and delta and ("<" in self.buf[max(0, len(self.buf) - len(delta) - _PREFIX_LOOKBACK):]):
+        if not self.native_marker and self.schemas and delta and ("<" in self.buf[max(0, len(self.buf) - len(delta) - _PREFIX_LOOKBACK):]):
             self._held = self._prefixed(len(delta))
         return self._feed()
 
     def _feed(self) -> list[Event]:
         out: list[Event] = []
         while True:
+            if self.state == "nemo_call":
+                if not self._nemo_call(out):
+                    return out
+                continue
             if self.state == "rcall":
                 # #804: a `<tool_call>` inside the reasoning, with tools declared.  It is held whole (never streamed
                 # as a call) until it ends: a declared name is then a tool call, anything else stays reasoning text.
@@ -3305,6 +3357,19 @@ class OutputParser:
                         return out
                     self.buf, self.lead = stripped, False
                 i = self.buf.find(self.call_start)
+                if self.native_marker:
+                    pos = self.buf.find(self.native_marker)
+                    if pos >= 0 and (i < 0 or pos < i):
+                        if not self._opens_at(pos):
+                            end = pos + len(self.native_marker)
+                            out.append(Event("content", self._track(self.buf[:end])))
+                            self.buf = self.buf[end:]
+                            continue
+                        if pos:
+                            out.append(Event("content", self._track(self.buf[:pos])))
+                            self.buf = self.buf[pos:]
+                        self.state = "nemo_call"
+                        continue
                 # (a quoted </think> is Qwen's form's: Gemma and GLM end their reasoning with a tag of their own)
                 stray = self._stray_think_at() if self.after_think and self.quotes_end else -1
                 if stray >= 0 and (i < 0 or stray < i):
@@ -3361,6 +3426,8 @@ class OutputParser:
                     tags = (self.call_start, THINK_END) if self.after_think and self.quotes_end else (self.call_start,)
                     if self.recover and self.schemas:
                         tags += (FUNCTION_CALLS_START, "<invoke ")
+                    if self.native_marker:
+                        tags += (self.native_marker,)
                     j = len(self.buf) - self._hold(self.buf, tags + self.noise)
                     if self.recover and self.schemas:            # a line that may be becoming a bare <function=
                         k = self.buf.rfind("\n") + 1
@@ -3967,7 +4034,53 @@ class NemoChonkOutputParser(OutputParser):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.think_open, self.think_end = "[THINK]", "[/THINK]"
+        self.native_marker = "[TOOL_CALLS]"
+        self._checked_args = 0
         self.start_reply()
+
+    def _nemo_call(self, out):
+        # One JSON object ends a call. Use its actual boundary, including nested
+        # values and escaped strings. Never announce a partial call to a client.
+        head = len(self.native_marker)
+        sep = self.buf.find("[ARGS]", head)
+        if sep < 0:
+            return False
+        name = self.buf[head:sep].strip()
+        start = sep + len("[ARGS]")
+        while start < len(self.buf) and self.buf[start].isspace():
+            start += 1
+        # A streamed file can be large. Only retry the decoder when the new
+        # delta could have closed the object, even if earlier strings contain }.
+        if self.buf.find("}", max(start, self._checked_args)) < 0:
+            self._checked_args = len(self.buf)
+            return False
+        try:
+            args, end = json.JSONDecoder().raw_decode(self.buf, start)
+            encoded = json.dumps(args, ensure_ascii=False, allow_nan=False)
+            encoded.encode("utf-8")  # reject lone surrogate escapes
+        except (ValueError, RecursionError):
+            self._checked_args = len(self.buf)
+            return False  # finish() preserves incomplete or malformed calls as text
+        self._checked_args = 0
+        name = self.aliases.get(name, name)
+        if not isinstance(args, dict) or not name or not self._callable(name):
+            out.append(Event("content", self._track(self.buf[:end])))
+        else:
+            call = ToolCall(name=name, arguments=args)
+            if self.stream_tools:
+                out.append(Event("tool_start", call=call))
+                out.append(Event("tool_args", encoded, call))
+            out.append(Event("tool_call", call=call))
+        self.buf = self.buf[end:]
+        self.state, self.lead = "content", True
+        return True
+
+    @staticmethod
+    def forced_call(force):
+        if not force:
+            return None
+        name = force.partition(FUNC_START)[2].partition(">")[0].strip()
+        return "[TOOL_CALLS]" + (name + "[ARGS]" if name else "")
 
     @staticmethod
     def live_user_tokens(tokenizer, text):

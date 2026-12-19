@@ -41,7 +41,7 @@ export const CUSTOM_FILE_TYPES: Record<CustomGroup, readonly ('gguf' | 'strata')
 };
 
 /** A name for the person to read: printable characters only, no path separators, one line, at most `max` characters. */
-export function cleanDisplayName(value: unknown, max = 80): string {
+export function cleanDisplayName(value: unknown, max = 255): string {
   return String(value ?? '').replace(/[\u0000-\u001f\u007f\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max).trim();
 }
 

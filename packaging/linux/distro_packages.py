@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 
-VERSION = "0.2.28+poly.14-63"
+VERSION = "0.2.28+poly.14-69"
 TARGETS = {
     "ubuntu": "Ubuntu 24.04 and 26.04 LTS",
     "linuxmint22.3": "Linux Mint 22.3",
@@ -65,6 +65,13 @@ def package(app, output, target):
         compile_guard(lib)
         (lib / "PACKAGE_VERSION").write_text(version + "\n")
         provenance = json.loads((lib / "PROVENANCE.json").read_text())
+        # Selected backports, separate from the base runtime and engine revisions.
+        provenance["backports"] = {
+            "Niko1221/Strata": {"split_gguf": "6310bc5891bee508be842264f81e3f73a9b96946",
+                                "qwen4_min_p": "c65f7f2e4eca88556c5b47a047bc6ddcb4ee1853"},
+            "simplexai-labs/PolyStrata": {"prefill_yield": "4fb9abfabbaca638da3a92ea24baa25dd6678c6e",
+                                          "reasoning_budget": "18ee3654f6e7075d3688421cb95ea130b73aaaec"},
+        }
         provenance.update(version=version, distribution=title,
                           memory_guard_sha256=digest(lib / "integrations/libpolystrata-memory-guard.so"))
         for path in (lib / "PROVENANCE.json", root / DOC / "provenance.json"):

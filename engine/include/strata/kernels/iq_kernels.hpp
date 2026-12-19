@@ -51,6 +51,7 @@ struct NativeExpertLayout {
     // APR (prism.hadamard): the down weights are Hadamard-folded, so native_expert_grouped rotates h before
     // quantizing it (hadamard_rows).  had_block 0 = none; d_signs is a DEVICE vector of n_ff signs or nullptr.
     int had_block = 0;
+    bool retain_h = false;             // routed LoRA reads the unquantized SwiGLU rows after down
     bool gu_nib = false;                // STRATA_EXPERT_NIBBLE: gate/up as 4-bit codes (strata/core/expert_nibble.hpp's
                                         // slot); set only by native_expert_layout_nib
     const float* d_signs = nullptr;
@@ -64,6 +65,11 @@ bool native_expert_nib_supported(int gu_type, int d_type, int64_t n_embd, int64_
 /// Whether `native_expert_grouped` has kernels for this gate/up and down type pair at these dimensions, and the
 /// prompt path's dequantizer takes both (checked for every layer at startup, before anything is allocated).
 bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept;
+
+inline float* native_expert_hidden(void* scratch, int64_t cap, int64_t n_ff) {
+    const size_t bytes = (size_t) cap * n_ff * sizeof(float);
+    return (float*) ((uint8_t*) scratch + 2 * ((bytes + 255) & ~(size_t) 255));
+}
 
 /// Bytes of scratch `native_expert_grouped` needs for `cap_entries` entries.
 size_t native_expert_scratch_bytes(int64_t cap_entries, int64_t n_ff);

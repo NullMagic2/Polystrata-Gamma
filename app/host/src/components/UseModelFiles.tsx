@@ -1,3 +1,4 @@
+import { suggestedDisplayName } from '../lib/custom-models';
 import { tr } from '../lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Btn, ErrorNotice, Icon } from './ui';
@@ -22,7 +23,7 @@ export function UseModelFiles({ onBack, onCustom, initialPath = '' }: { onBack: 
     const [verify, setVerify] = useState<VerifyStatus | null>(null), [itemId, setItemId] = useState(''), [jobId, setJobId] = useState(''), [beside, setBeside] = useState(false), [preparedTo, setPreparedTo] = useState('');
     const job: NativeJob | undefined = native?.jobs.find(j => j.id === jobId);
     const running = native?.jobs.find(j => j.state === 'running');
-    const build = scan?.builds[0];
+    const build = scan?.builds.find(b => b.can_start) ?? scan?.builds[0];
     const item = downloads.items.find(i => i.id === itemId);
     const downloading = !!item && (item.state === 'running' || item.state === 'queued' || item.state === 'verifying');
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -42,7 +43,7 @@ export function UseModelFiles({ onBack, onCustom, initialPath = '' }: { onBack: 
     /* Where the prepared files would go: Control's own install plan says the data folder (the same answer Start uses), the rest is setup's fixed layout. */
     useEffect(() => {
         setPreparedTo('');
-        const b = scan?.builds[0];
+        const b = build;
         if (!scan?.use || !b || !isQwen4Gguf(b) || !b.prepared.length)
             return;
         let live = true;
@@ -83,8 +84,10 @@ export function UseModelFiles({ onBack, onCustom, initialPath = '' }: { onBack: 
         try {
             const roles = scan.use.files, pictures = !!(roles.mmproj || roles.vision) && native?.visionReader === true;
             const files = isQwen4Gguf(build) ? Object.fromEntries(Object.entries(roles).filter(([r]) => ['shard1', 'shard2', 'mmproj', 'mtp'].includes(r))) : undefined;
-            const target = scan.kind === 'file' && !isQwen4Gguf(build) ? scan.path : scan.use.gguf_dir;
-            const result = await nativeAction<NativeJob>('operations', { kind: 'install', args: { family: scan.use.family, model: scan.use.model, gguf_dir: target, ...(files ? { gguf_files: files } : {}),
+            const customFile = build.custom && roles.model;
+            const target = customFile || (scan.kind === 'file' && !isQwen4Gguf(build) ? scan.path : scan.use.gguf_dir);
+            const result = await nativeAction<NativeJob>('operations', { kind: 'install', args: { family: scan.use.family, model: scan.use.model, gguf_dir: target,
+                ...(customFile ? { custom_label: suggestedDisplayName(undefined, customFile) } : {}), ...(files ? { gguf_files: files } : {}),
                 ...(beside && build.prepared.length ? { prepared_beside: true } : {}), context: scan.use.family === 'inkling-2-mini' ? 32768 : (native?.catalog?.recommendation?.context ?? 32768), vision: pictures ? 'yes' : 'no', kv: 'int8', loadAfter: true } });
             setJobId(result.id);
         }
@@ -117,7 +120,7 @@ export function UseModelFiles({ onBack, onCustom, initialPath = '' }: { onBack: 
                 {build.can_start && scan.use ? <Btn variant="primary" icon="models" disabled={busy || verifying} onClick={() => void start()}>{tr("Start")}</Btn> : null}
                 {build.missing.length && build.download_gb > 0 ? <Btn icon="download" disabled={busy || verifying} onClick={() => void download()}>{tr("Download the missing {0}", [bytesLabel(build.download_gb * 1e9)])}</Btn> : null}
                 <Btn disabled={busy || verifying} onClick={() => void startVerify()}>{tr("Verify files")}</Btn>
-                {build.custom ? <Btn disabled={busy} onClick={() => onCustom(scan.path)}>{tr("Use as my own build…")}</Btn> : null}
+                {build.custom ? <Btn disabled={busy} onClick={() => onCustom(build.files.find(f => f.role === 'model')?.path ?? scan.path)}>{tr("Use as my own build…")}</Btn> : null}
             </div>
         </section> : null}
         {scan && !build ? <section className="st-card native-choice">

@@ -261,6 +261,32 @@ class Protocol(FakeRoot):
         self.assertEqual(r[4]["result"], {})
         self.assertNotIn(None, r)                       # the notification got no answer
 
+    def test_remove_long_custom_model_id(self):
+        from strata_control.custom_models import run_tag
+        model = run_tag("swift", "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS")
+        self.assertGreater(len(model), 49)
+        other = self.root / f"strata-{model}-2.json"
+        self.write_config(model + "-2", custom=True)
+        for tag in (model, "a" * 128):
+            cfg = self.root / f"strata-{tag}.json"
+            self.write_config(tag, custom=True)
+            plan = self.tools.call("strata_remove", {"model": tag})["plan"]
+            self.assertEqual(plan["model"], tag)
+            self.assertTrue(cfg.exists())
+            self.tools.call("strata_remove", {"model": tag, "confirm": True})
+            self.assertFalse(cfg.exists())
+            self.assertTrue(other.exists())
+        schema = next(d["inputSchema"] for d in self.tools.defs() if d["name"] == "strata_remove")
+        alias = "x" * 255
+        self.write_config("short-id", model_name=alias, custom=True)
+        result = self.tools.call("strata_remove", {"model": alias, "confirm": True})
+        self.assertEqual(result["plan"]["model"], "short-id")
+        self.assertFalse((self.root / "strata-short-id.json").exists())
+        for bad in ("a" * 256, "../model", "a/b", "a..b", "a\nb", "a\x00b"):
+            with self.subTest(bad=bad), self.assertRaises(M.ToolError):
+                M.check_schema(schema, {"model": bad, "confirm": True})
+        self.assertTrue(other.exists())
+
     def test_older_protocol_and_errors(self):
         r = self.run_lines([
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},

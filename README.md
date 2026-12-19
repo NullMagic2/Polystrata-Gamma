@@ -9,7 +9,7 @@ Polystrata-γ is a fork of [PolyStrata](https://github.com/simplexai-labs/PolySt
 - **Lightweight Auto mode.** On local models with tool support, Auto starts ordinary chats, including chats with inline pictures, with a small set of tools. It can open a web page, check the current time, run installed programs or load more tools as needed. Manual and Plan keep their permission checks.
 - **Local GGUF discovery.** Compatible models already downloaded with Unsloth Studio or stored in the Hugging Face cache appear in the model picker. Gamma uses the existing files in place.
 - **NemoChonk vision.** In **Models**, turn on **Read pictures** and reload a compatible model. Gamma reuses the matching projector or downloads it on first use. The encoder releases its temporary GPU buffers after processing an image. Turn the setting off and reload to skip the encoder entirely.
-- **NemoChonk chat.** In Auto mode, a new text chat in the default workspace skips the agent instructions when the installed template only accepts text. Projects, file attachments, commands and existing agent sessions still use the agent.
+- **NemoChonk chat.** Auto mode offers the same core tools on Studio and standard GGUF downloads. Gamma supplies the native tool format when a GGUF has only a text template. Choose Chat mode for a conversation without tools.
 - **Live corrections.** In a local Qwen4 or NemoChonk text chat, type a clarification while a response streams and press **Ctrl+Enter** or click the correction button. Gamma keeps the text already shown and continues the same response. Image and tool requests follow their existing workflows.
 - **Token drafting.** Choose a drafting mode in **Models** or **Expert settings**. Depending on the model, format and hardware, you can use DFlash2, MTP or DFly2. A drafter proposes several tokens at a time for the main model to verify, which can speed up generation.
 - **Integrated desktop and chat.** Gamma restores the graphical interface that upstream PolyStrata removed. You can open the app, choose a model from your existing Strata library, set aside memory for other apps, and chat in the same window. [Upstream release notes](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.1)
@@ -21,13 +21,13 @@ Polystrata-γ is a fork of [PolyStrata](https://github.com/simplexai-labs/PolySt
 
 ## Install on Linux
 
-Download **one** amd64 (x86-64) installer from [Gamma revision 63](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-63). All three include the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
+Download **one** amd64 (x86-64) installer from [Gamma revision 69](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-69). All three include the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
 
 | Distribution | Installer |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | `polystrata-gamma_0.2.28+poly.14-63+ubuntu_amd64.deb` |
-| Linux Mint 22.3 | `polystrata-gamma_0.2.28+poly.14-63+linuxmint22.3_amd64.deb` |
-| Debian 13 | `polystrata-gamma_0.2.28+poly.14-63+debian13_amd64.deb` |
+| Ubuntu 24.04 LTS or 26.04 LTS | `polystrata-gamma_0.2.28+poly.14-69+ubuntu_amd64.deb` |
+| Linux Mint 22.3 | `polystrata-gamma_0.2.28+poly.14-69+linuxmint22.3_amd64.deb` |
+| Debian 13 | `polystrata-gamma_0.2.28+poly.14-69+debian13_amd64.deb` |
 
 Save the matching installer and `SHA256SUMS` in an empty folder. Open a terminal there and run
 
@@ -73,9 +73,9 @@ For coding tasks the agent uses the system shell. Install the programs you need,
 
 In **Models**, choose your conversation length up to the model’s maximum. When **Offload context to RAM** is available, choose how much of that history stays on the GPU. For example, a 384K conversation can keep 32K on the GPU and use RAM for up to 352K more tokens. In Auto, the bundled Qwen4 Poly engine stages long prompt reads on the GPU and uses a block cache backed by RAM beyond 32K tokens. Manual splits keep the placement you select.
 
-**RAM for offloading** sets a shared budget for context and Engram across local models. Automatic uses 40% of system RAM. You can choose a custom limit up to 90%, and Gamma remembers it.
+**RAM for offloading** sets a shared budget for context and Engram across local models. Automatic limits offloading to 40% of system RAM. You can choose a custom limit up to 90%, and Gamma remembers it.
 
-**Offload Engram to SSD** controls how the engine reads a model’s Engram table. Keep the model on an SSD for fast direct reads. On compatible builds, choose the amount to read from disk in 1 GiB steps or select **All** for the entire table. The selector shows how much remains in RAM. The engine manages MoE expert placement separately.
+**Offload Engram to SSD** controls how the engine reads a model’s Engram table. On supported AMD engines, Auto reads rows from SSD as needed and keeps a small, bounded row cache in RAM. On compatible builds, choose the amount to read from disk in 1 GiB steps or select **All** for the entire table. The selector shows how much remains in RAM. The engine manages MoE expert placement separately.
 
 With the standard AMD driver, **Leave room for my work** reserves graphics memory for other applications and sets a free-RAM threshold for the PolyStrata conversation cache. For example, a 24 GiB display card gets 4,915 MiB of default headroom. Your custom limits take priority. The threshold governs cache growth and cannot cap total system memory use.
 

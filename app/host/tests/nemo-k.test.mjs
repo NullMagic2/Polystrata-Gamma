@@ -5,8 +5,7 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {directNemoTurn} from '../server/agent/agent-window.mjs';
-import {configureNemoK,nemoK,nemoHeadReady,nemoTextChat,polyReaderKind} from '../server/model-resources.mjs';
+import {configureNemoK,nemoK,nemoHeadReady,polyReaderKind} from '../server/model-resources.mjs';
 
 const file = 'NemoChonk-Nano-95B-A7B-Preview-Q4_K_M-00001-of-00002.gguf';
 const config = {model_name:'nemochonk-hf-78117092dad11f72', backend:'hip', arch:'nemochonk',
@@ -69,50 +68,6 @@ test('MTP is separate, Auto reuses a cached head, Off omits it', t=>{
     assert.equal(cfg.nemo_mtp,mode==='off'?undefined:head);
     assert.deepEqual(cfg.args,config.args);
   }
-});
-
-test('only the installed NemoChonk text template enables direct Auto chat',t=>{
-  const tokenizer=mkdtempSync(join(tmpdir(),'nemo-template-'));
-  t.after(()=>rmSync(tokenizer,{recursive:true,force:true}));
-  const cfg={...config,tokenizer};
-  const file=join(tokenizer,'chat_template.jinja');
-  const text='[MODEL_SETTINGS]{{ reasoning_effort }}[/MODEL_SETTINGS][INST]{{ message.content }}[/INST]';
-  assert.equal(nemoTextChat(cfg),false);
-  writeFileSync(file,text);
-  assert.equal(nemoTextChat(cfg),true);
-  assert.equal(nemoTextChat({...cfg,arch:'qwen4exp'}),false);
-  for(const tools of ['{{ tools }}','{{ message.tool_calls }}',"{% if role == 'tool' %}"]) {
-    writeFileSync(file,text+tools);
-    assert.equal(nemoTextChat(cfg),false);
-  }
-});
-
-test('NemoChonk skips agent instructions only on ordinary Auto turns',async t=>{
-  const model={nemoTextChat:true,context:32768,apiModelId:'nemo-test',port:12345};
-  const ask=(changes={},message='Tell me a nice 300-line story in prose.')=>
-    directNemoTurn(model,{mode:'bypass',...changes},message,'rules');
-  const history=[{role:'assistant',content:'Story. '.repeat(900)}];
-  const count=t.mock.method(globalThis,'fetch',async()=>{throw Error('unexpected count');});
-  assert.ok(await ask());
-  assert.ok(await ask({history}));
-  assert.equal(count.mock.callCount(),0);
-  for (const changes of [{mode:'manual'},{mode:'plan'},{agent:true},{useTools:true},{tools:true},
-    {goalAction:'resume'},{remoteModel:{}},{earlierHistory:history},{history:[{role:'tool',content:'output'}]},
-    {history:[{role:'user',content:[{type:'image_url'}]}]}]) assert.equal(await ask(changes),false);
-  for (const cmd of ['/compact','/plan start','read @README.md','SCRIPT: echo']) assert.equal(await ask({},cmd),false);
-  assert.equal(await directNemoTurn({arch:'qwen4exp'},{mode:'bypass'},'Hi',''),false);
-  const long=[{role:'assistant',content:'A long story. '.repeat(2500)}];
-  let tokens=8000;
-  count.mock.mockImplementation(async (_url,opts)=>{
-    const request=JSON.parse(opts.body);
-    assert.equal(request.system,'rules');
-    assert.deepEqual(request.messages[0],long[0]);
-    return Response.json({input_tokens:tokens});
-  });
-  assert.equal(await ask({history:long}),true);
-  tokens=32000;
-  assert.equal(await ask({history:long}),false);
-  assert.equal(count.mock.callCount(),2);
 });
 
 test('NemoChonk offers three native levels and preserves them through agent selection', async ()=>{

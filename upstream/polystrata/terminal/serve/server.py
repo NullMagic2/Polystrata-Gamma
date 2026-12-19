@@ -3225,10 +3225,59 @@ class StrataEngine:
             return self.DECODE_QUANTUM_DEFAULT
         return max(0, int(q))
 
-    def _shorter_waiting(self, plen: int) -> bool:
-        """#656: someone waits for the control lines with a prompt under half this one's: worth giving way to."""
+    YIELD_MIN_REMAINING_TOKENS = 512          # avoid park/restore overhead when fewer unread tokens remain
+    YIELD_WAITER_MAX_TOKENS = 2048            # never preempt an active prefill for another heavy prompt
+    YIELD_PAST_HALF_WAITER_MAX_TOKENS = 1024  # past 50% unread prefill, yield only to short interactive waiters
+
+    def _remaining_unread(self, plen: int, live: dict | None = None) -> tuple[int, int]:
+        """Return (remaining_unread, total_unread) tokens for the active prefill."""
+        prog = self.progress
+        if isinstance(prog, tuple) and len(prog) == 2 and int(prog[1]) > 0:
+            at_tok, tot_tok = int(prog[0]), int(prog[1])
+            remaining = max(0, tot_tok - at_tok)
+            if tot_tok < plen:
+                initial_reused = live.get("initial_reused") if isinstance(live, dict) else None
+                if initial_reused is not None:
+                    base_reused = max(0, min(plen, int(initial_reused)))
+                    unread_total = max(remaining, tot_tok, max(0, plen - base_reused))
+                else:
+                    unread_total = max(remaining, tot_tok)
+            else:
+                initial_reused = live.get("initial_reused") if isinstance(live, dict) else None
+                base_reused = (
+                    max(0, min(plen, int(initial_reused)))
+                    if initial_reused is not None
+                    else max(0, min(plen, int(self.reused or 0)))
+                )
+                unread_total = max(remaining, max(0, tot_tok - base_reused))
+            return remaining, unread_total
+        if isinstance(live, dict) and int(live.get("prompt_read") or 0) > 0:
+            prompt_read = int(live.get("prompt_read") or 0)
+            tot = max(plen, int(live.get("prompt_total") or 0))
+            remaining = max(0, tot - prompt_read)
+            initial_reused = live.get("initial_reused")
+            base_reused = (
+                max(0, min(tot, int(initial_reused)))
+                if initial_reused is not None
+                else max(0, min(tot, int(self.reused or 0)))
+            )
+            unread_total = max(remaining, max(0, tot - base_reused))
+            return remaining, unread_total
+        reused = max(0, min(plen, int(self.reused or 0)))
+        remaining = max(0, plen - reused)
+        return remaining, remaining
+
+    def _shorter_waiting(self, plen: int, live: dict | None = None) -> bool:
+        """True when a waiting prompt is short enough relative to remaining unread tokens to warrant BYIELD."""
+        remaining, unread_total = self._remaining_unread(plen, live=live)
+        if remaining < self.YIELD_MIN_REMAINING_TOKENS:
+            return False
+        unread_done = max(0, unread_total - remaining)
+        past_half = unread_total > 0 and unread_done * 2 >= unread_total
+        max_waiter = self.YIELD_PAST_HALF_WAITER_MAX_TOKENS if past_half else self.YIELD_WAITER_MAX_TOKENS
+        ratio = 4 if past_half else 2
         with self.slot_cv:
-            return any(e[0] * 2 <= plen for e in self.wait_lens)
+            return any(e[0] <= max_waiter and e[0] * ratio <= remaining for e in self.wait_lens)
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None):
         """--batch.  Alone (no slot busy, nobody waiting): the solo path (GEN, with drafts: the fastest stream)
@@ -3241,7 +3290,6 @@ class StrataEngine:
         admission to its BADM, a slot is BSTOPped and freed at its BDONE."""
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
-        self.progress, self.progress_ms, self.reused = None, 0, 0
         born = self.gen                                 # the engine process this request is sent to
         hold = (sampling or {}).get(HOLD_KEY)           # the thinking budget's hold (P2b): the reasoning tokens left when this pass starts, and </think>'s id
         keys0 = self.sampling_keys(
@@ -3329,12 +3377,13 @@ class StrataEngine:
         stop_sent = False
         admission_pending, admission_before = False, None   # the admission's DONE is partial until BADM 0 or BDONE
         yields, solo_again, refused = 0, 0, 0
+        prefill = {"prompt_total": orig_len, "prompt_read": 0, "initial_reused": None}
         admit_wait, admit_since, admit_said = False, 0.0, False   # #1603: waiting for a slot, since when, said
         try:
             while True:   # a request in a slot that is left alone goes back to the solo path, or resumes after a quantum pause
                 if not resuming_slot:
                     if not holding:
-                        ok = yield from self._take_control(cancel, len(prompt))
+                        ok = yield from self._take_control(cancel, 1 if out else len(prompt))
                         if not ok:
                             return
                         if cvec_entered and self.gen != cvec_gen:       # restart: my gate count was on the old engine
@@ -3360,6 +3409,8 @@ class StrataEngine:
                     started = getattr(cancel, "_strata_queue_started", None)
                     if started is not None:
                         started()
+                    # Only the holder of the control channel can reset read progress.
+                    self.progress, self.progress_ms, self.reused = None, 0, 0
                     phase = "solo"
                     self._ctl_mode, self._ctl_result, self._yielded = "solo", None, None
                     self._ctl_erred = False
@@ -3370,7 +3421,7 @@ class StrataEngine:
                     def give_way():   # at a PP line, and between two far apart (the engine takes it at its next boundary)
                         nonlocal reserved
                         if (reserved is None and not out and not embeddings and yields < self.YIELDS_MAX and
-                                self._shorter_waiting(len(prompt))):
+                                self._shorter_waiting(len(prompt), live=prefill)):
                             with self.slot_cv:          # the slot the part read will wait in
                                 reserved = self.pick_slot(prompt)
                                 if reserved is not None:
@@ -3484,7 +3535,7 @@ class StrataEngine:
                             if cancel.is_set():
                                 return
                             if not holding:
-                                ok = yield from self._take_control(cancel, len(prompt))
+                                ok = yield from self._take_control(cancel, 1 if out else len(prompt))
                                 if not ok:
                                     return
                                 if cvec_entered and self.gen != cvec_gen:  # restart: gate count was on the old engine
@@ -3494,6 +3545,9 @@ class StrataEngine:
                                 lines_q, sq = self.lines, self.slot_q   # (a slot is claimed below, on this engine)
                                 active_decode, paused_slots, waiters = self._decode_permit_state()
                     if self._yielded is not None:           # it gave way: the others waiting then go first
+                        prefill["prompt_read"] = max(prefill["prompt_read"], self._yielded[1])
+                        if prefill["initial_reused"] is None:
+                            prefill["initial_reused"] = (self.last or {}).get("reused", self.reused)
                         self.slot_held[slot] = list(prompt[:self._yielded[1]])
                         self._yielded = None
                         yields += 1
@@ -3506,7 +3560,7 @@ class StrataEngine:
                         holding = False
                         with self.slot_cv:
                             epoch = self.ctl_epoch
-                        ok = yield from self._take_control(cancel, len(prompt), after_epoch=epoch)
+                        ok = yield from self._take_control(cancel, 1 if out else len(prompt), after_epoch=epoch)
                         if not ok:
                             return
                         if self.gen != born:                    # #4451: the slot it holds was the old engine's
@@ -3572,7 +3626,7 @@ class StrataEngine:
                                     beat = time.monotonic()
                                     yield None
                         if not holding:
-                            ok = yield from self._take_control(cancel, len(prompt))
+                            ok = yield from self._take_control(cancel, 1 if out else len(prompt))
                             if not ok:
                                 return
                             if self.gen != born:
@@ -3592,6 +3646,7 @@ class StrataEngine:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise QueueWaitExpired("the inference queue wait deadline expired; retry later")
                     self.slot_live[slot] = live
+                    self.progress, self.progress_ms, self.reused = None, 0, 0
                     self._last_done = None                  # (#879: this admission's DONE decides below)
                     if self._co_n() > 1 and not embeddings and not out:
                         self._coalesce(cancel, prompt)
@@ -3612,8 +3667,8 @@ class StrataEngine:
 
                     def ask():        # as give_way above, for the slot this admission reads into
                         nonlocal asked
-                        if (not asked and not embeddings and yields < self.YIELDS_MAX and
-                                self._shorter_waiting(len(prompt))):
+                        if (not asked and not out and not embeddings and yields < self.YIELDS_MAX and
+                                self._shorter_waiting(len(prompt), live=prefill)):
                             self._send_for(born, f"BYIELD {slot}")
                             asked = True
 
@@ -6450,6 +6505,15 @@ def alias_list(aliases) -> list[str]:
     return [x.strip() for x in aliases if x.strip()]
 
 
+_REASONING_BUDGET_KEYS = (
+    "reasoning_budget_tokens",
+    "reasoning_budget",
+    "thinking_token_budget",
+    "thinking_budget",
+    "thinking_budget_tokens",
+)
+
+
 def budget_tokens(value) -> int | None:
     """#123: a reasoning_budget_tokens value as the most tokens to think, or None for no budget (0 or less).
     ValueError (a 400) for anything that is not a whole number."""
@@ -6911,6 +6975,8 @@ class Service:
 
     def force_text(self, force):
         """forced_call's opening of the call the reply must make, in this model's spelling."""
+        if self.family == "nemochonk":
+            return self.parser_cls.forced_call(force)
         return self._force_text(force) if self._force_text is not None else force
 
     def loaded(self) -> bool:
@@ -7777,17 +7843,13 @@ class Service:
         return bool(self.hy4 and (getattr(self.engine, "info", None) or {}).get("images") == 1)
 
     def reasoning_budget(self, req) -> int | None:
-        """#123: the most tokens this request may think, or None: the request's `reasoning_budget_tokens` (or, as
-        llama.cpp reads it, `thinking_budget_tokens`; or vLLM's `thinking_token_budget`, or Qwen's `thinking_budget`: the
-        three names pi's thinkingTokenBudgetField can send), else the config's.  The request's own `reasoning_budget_tokens`
-        wins; of the other names the first in that order does.  0 (or less) means no budget, so a request can
-        turn a configured one off.  ValueError (a 400) for anything that is not a whole number."""
-        req = req if isinstance(req, dict) else {}
-        value = req.get("reasoning_budget_tokens")
-        for alias in ("thinking_token_budget", "thinking_budget", "thinking_budget_tokens"):
-            if value is None:                            # a null does not hide the other names
-                value = req.get(alias)
-        return budget_tokens(self.reasoning_budget_tokens if value is None else value)
+        """Use the first non-null request budget in priority order, then the configured default.
+        Zero or less disables the budget. Invalid values raise ValueError (HTTP 400)."""
+        if isinstance(req, dict):
+            for key in _REASONING_BUDGET_KEYS:
+                if req.get(key) is not None:
+                    return budget_tokens(req[key])
+        return budget_tokens(self.reasoning_budget_tokens)
 
     def _script_vocab(self) -> ScriptVocab:
         tid = id(self.tok)
@@ -9075,6 +9137,10 @@ class Service:
             encoded_ids = ids
         thinking_on = (kwargs.get("enable_thinking", True) is not False
                        and str(kwargs.get("reasoning_effort") or "").strip().lower() not in ("off", "none"))
+        if force and self.family == "nemochonk":
+            # NemoChonk opens its own thinking block. A forced call already
+            # starts the assistant reply and must be read by the parser too.
+            thinking_on = False
         if force and not thinking_on:
             # (Inkling 2: the forced call is the reply's block, in place of the text block render_prompt() opened)
             if self.text_open_ids and ids[-len(self.text_open_ids):] == self.text_open_ids:
@@ -9651,6 +9717,9 @@ class Service:
         defaults = {**card, **self.sampling_defaults, **self.shared}
         if defaults:                   # the request's own fields win (explicit 0 stays greedy)
             req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
+            if any(k in req_values for k in _REASONING_BUDGET_KEYS):
+                for key in _REASONING_BUDGET_KEYS:
+                    defaults.pop(key, None)
             sampling = {**defaults, **req_values}
         # #123: read after the merge, so a budget shared through POST /settings is seen like the other keys
         budget = self.reasoning_budget(sampling) if thinking else None
@@ -12894,7 +12963,7 @@ def make_handler(svc: Service):
             # request did not ask for thinking/effort/budget and the prompt is near the context ceiling.
             req_effort = (req.get("output_config") or {}).get("effort") if isinstance(req.get("output_config"), dict) else None
             asked_thinking = (req.get("thinking") is not None or bool(req_effort)
-                              or req.get("reasoning_budget_tokens") is not None)
+                              or any(req.get(k) is not None for k in _REASONING_BUDGET_KEYS))
             ctx_limit = int(getattr(svc.engine, "max_context", 0) or 0)
             req_max = token_limit(req.get("max_tokens"), "max_tokens") or 0
             near_limit = bool(ctx_limit >= 32768 and len(ids) >= int(ctx_limit * 0.85))

@@ -32,7 +32,7 @@ def clean_label(text: object) -> str:
     except Exception:                                    # noqa: BLE001 - the local rule below is the same in words
         pass
     line = "".join(c if c.isprintable() and c not in "\x1b\x7f" else " " for c in str(text or ""))
-    return re.sub(r"\s+", " ", line.replace("/", " ").replace("\\", " ")).strip()[:80]
+    return re.sub(r"\s+", " ", line.replace("/", " ").replace("\\", " ")).strip()[:255]
 
 
 def slug(text: object) -> str:

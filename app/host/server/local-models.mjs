@@ -59,7 +59,7 @@ export function inspectLocalModel(input){
 /** The name a person gives a custom build (sent to setup as --custom-label): a short printable string, never a path. Empty or not a string: undefined. */
 export function customLabel(value){
  if(typeof value!=='string')return undefined;
- const label=value.replace(/[\x00-\x1f\x7f\\/:*?"<>|]/g,' ').replace(/^[-\s.]+/,'').replace(/\s+/g,' ').trim().slice(0,80).trim();
+ const label=value.replace(/[\x00-\x1f\x7f\\/:*?"<>|]/g,' ').replace(/^[-\s.]+/,'').replace(/\s+/g,' ').trim().slice(0,255).trim();
  return label||undefined;
 }
 /** A local .strata file: only its 8-byte magic and its size are read (no tensor parse; PolyStrata's engine reads the manifest when it loads). */

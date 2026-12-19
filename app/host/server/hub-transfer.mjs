@@ -71,7 +71,7 @@ export function createHubTransfer({directory,root,installRoot,control,catalog,in
       await inspectHub(args,catalog(),fetcher,signal,record.dir?'resume':true);
     record.restricted=restricted;
     if(['unsupported','companion'].includes(info.status))throw new Error('This model is not supported by the installed engine.');
-    if(info.model) {
+    if(info.status==='verified' && info.model) {
       const version=catalog()?.families?.find(f=>f.family===info.family)?.sizes.find(s=>s.model===info.model);
       if(version && installed().some(m=>m.ready && m.model===version.id))throw new Error('This model is already installed.');
     }
@@ -81,7 +81,7 @@ export function createHubTransfer({directory,root,installRoot,control,catalog,in
       if(Date.now()-last>350 || done===total){last=Date.now();emit();}
     },fetcher,{
       dir:record.dir,extra:info.extra,checked,
-      marks:info.status==='verified' && installRoot ? join(installRoot(),'marks') : null,
+      marks:installRoot ? join(installRoot(),'marks') : null,
       start(dir,set){
         const parts=set.parts.map(p=>p.name ?? basename(p.path));
         const identities=record.identities??{};

@@ -8,6 +8,10 @@ MODULE = Path(__file__).resolve().parents[3] / "terminal/serve/global_sampling.p
 def integrate(serve):
     path = serve / "server.py"
     text = path.read_text()
+    original = text
+    # The Control seed predates Strata c65f7f2e (Qwen4 accepts an explicit zero).
+    text = text.replace("not isinstance(mp, bool) and 0.0 < float(mp) <= 1.0",
+                        "not isinstance(mp, bool) and 0.0 <= float(mp) <= 1.0")
     if "from serve import global_sampling" not in text:
         def change(old, new):
             nonlocal text
@@ -27,6 +31,7 @@ def integrate(serve):
         end = text.index("\n", end)
         text = text[:start] + ("                        gen = global_sampling.generate(self.engine, self.tok, prompt, max_new - n,\n"
                                "                                                       pass_sampling, cancel, embeddings=emb)") + text[end:]
+    if text != original:
         path.write_text(text)
     api = serve / "server_parts/http_api.py"
     if api.is_file():

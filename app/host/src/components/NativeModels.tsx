@@ -175,7 +175,13 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     // A layer split written for another number of cards no longer fits: back to automatic.
     useEffect(() => { if (cardsGpus.length <= 1 && split !== 'auto') setSplit('auto'); }, [cardsGpus.length]);
     const q4Dflash = isQ4Selected && isQwen4GgufBuild(selectedSize?.model) && native?.capabilities?.qwen4Dflash2 === true;
-    const loraValues = loraAdapter !== 'off' || installed?.loraAdapter
+    const autoAdapter = (installed ? installed.autoFlashNextLora : selectedFamily?.family === 'qwen3.8')
+        ? native?.lora?.flashNextDefault : null;
+    const initialAdapter = installed?.loraAdapter || autoAdapter || 'off';
+    const useDefault = loraAdapter === autoAdapter && loraScale === DEFAULT_LORA_SCALE;
+    const hasLoraChoice = loraAdapter !== 'off' || initialAdapter !== 'off' ||
+        (selectedFamily?.family === 'qwen3.8' && !!native?.lora?.flashNextDefault);
+    const loraValues = hasLoraChoice && !useDefault
         ? { lora_adapter: loraAdapter === 'off' ? null : loraAdapter, lora_scale: loraScale }
         : {};
     useEffect(() => { if(((q4BundledLoop && q4Loop !== 'off') || (flashLoopReady && flashLoop !== 'off')) && drafting !== 'off' && drafting !== 'dflash2')setDrafting('dflash2'); }, [q4BundledLoop,q4Loop,flashLoopReady,flashLoop,drafting]);
@@ -221,10 +227,11 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
         }
         if (!selectedSize)
             return;
-        const sig = installed ? ['have', installed.model, installed.ready, installed.context, installed.contextChosen, installed.kv, installed.lowRamMode, installed.drafting, installed.lingMtp, installed.lingSkip, installed.resourceProfile, installed.q4Loop, installed.flashLoop, installed.loraAdapter ?? 'off', installed.loraScale ?? DEFAULT_LORA_SCALE].join('|') : `new|${selectedSize.id}`;
+        const sig = installed ? ['have', installed.model, installed.ready, installed.context, installed.contextChosen, installed.kv, installed.lowRamMode, installed.drafting, installed.lingMtp, installed.lingSkip, installed.resourceProfile, installed.q4Loop, installed.flashLoop, initialAdapter, installed.loraScale ?? DEFAULT_LORA_SCALE].join('|') : `new|${selectedSize.id}|${initialAdapter}`;
         if (sig === appliedSig)
             return;
         setAppliedSig(sig);
+        setLoraAdapter(initialAdapter);
         if (installed) {
             // The context it was prepared with when someone chose it; a model that holds the old default (32K) without the marker opens at the new default.
             if (installed.context)
@@ -241,7 +248,6 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
             setLingMtp(installed.lingMtp ?? 'auto');
             setLingSkip(installed.lingSkip ?? 'off');
             setQ4Loop(installed.q4Loop ?? 'off'); setFlashLoop(installed.flashLoop ?? 'off');    // the saved Loop shows as saved (a saved On was shown as Off after a restart, and a re-prepare then left it out of setup, which turns it Off)
-            setLoraAdapter(installed.loraAdapter || 'off');
             setLoraScale(Number.isFinite(Number(installed.loraScale)) ? Number(installed.loraScale) : DEFAULT_LORA_SCALE);
             // A model never tuned has no saved choice: keep the page's own (Leave room for my work) rather than flipping to Full performance.
             if (installed.resourceProfile && !loadedSelected?.resourceProfile)
@@ -251,14 +257,13 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
             setLingMtp('auto');
             setLingSkip('off');
             setQ4Loop('off'); setFlashLoop('off');    // a model that is not installed has no saved Loop: Off, never the last model's
-            setLoraAdapter('off');
             setLoraScale(DEFAULT_LORA_SCALE);
             setDrafting('auto');    // a model that is not installed has no saved choice: Auto (the page never carries the last model's Drafting over to another one)
             setVision(shownVision(visionPicks.current.get(selectedSize.id), undefined));
             if (!contextPicked)    // a context the person picked stays; otherwise 128K
                 setContext(defaultContext(contextList));
         }
-    }, [selectedSize?.id, installed?.model, installed?.ready, installed?.context, installed?.contextChosen, installed?.kv, installed?.lowRamMode, installed?.drafting, installed?.lingMtp, installed?.lingSkip, installed?.q4Loop, installed?.flashLoop, installed?.loraAdapter, installed?.loraScale, installed?.resourceProfile]);    // drafting too: the saved choice that arrives after the page opened (an app restart) is the one shown, not Auto (0.2.15 release test)
+    }, [selectedSize?.id, installed?.model, installed?.ready, installed?.context, installed?.contextChosen, installed?.kv, installed?.lowRamMode, installed?.drafting, installed?.lingMtp, installed?.lingSkip, installed?.q4Loop, installed?.flashLoop, initialAdapter, installed?.loraScale, installed?.resourceProfile]);    // drafting too: the saved choice that arrives after the page opened (an app restart) is the one shown, not Auto (0.2.15 release test)
     const visionDevices = useRef(new Map<string, string>());
     const pickVision = (next: string) => {
         if (selectedSize) {
@@ -450,7 +455,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
                 {vision !== 'no' && !noReader && !active && loadedSelected?.picturesNote ? <p className="small muted native-vision-note" role="status">{tr(loadedSelected.picturesNote)}</p> : null}
             </> : null}
             <StudioSection icon="layers" label={tr('LoRA adapter')}
-                value={loraAdapter === 'off' ? tr('Off') : loraAdapter.split(/[\\/]/).pop()}>
+                value={loraAdapter === 'off' ? tr('Off') : native?.lora?.adapters.find(a => a.path === loraAdapter)?.name ?? loraAdapter.split(/[\\/]/).pop()}>
       {selectedSize ? <LoraPicker adapter={loraAdapter} scale={loraScale} lora={native?.lora} disabled={!!active} onAdapterChange={setLoraAdapter} onScaleChange={setLoraScale}/> : null}
             </StudioSection>
             <GlobalSampling inline/>

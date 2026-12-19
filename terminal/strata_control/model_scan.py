@@ -221,9 +221,17 @@ def build_sets(setup=None) -> list[dict]:
                 n, size, sha = _f[role]
                 return _pin(n, size, sha, fam, _b, role, opt, _s)
             quant = q4.GGUF_QUANTS[build]
+            # Unsloth's three PLE precisions work with any of its UD trunks.
+            # Keep the default first for downloads, and community pairs separate.
+            ple_pins = [gp("shard2")]
+            if build.startswith("UD-") and not q4.gguf_ple_kind(build).startswith("poly-"):
+                for kind in ("IQ4_NL", "Q5_1", "Q8_0"):
+                    name, size, sha, _ = q4.GGUF_PLE_SHARDS[kind]
+                    if name != ple_pins[0]["name"]:
+                        ple_pins.append(_pin(name, size, sha, fam, build, "shard2", False, src))
             sets.append({"family": fam, "model": build, "title": f"Qwen4-35B-A3B {build}", "slots": [
                 {"role": "shard1", "pins": [gp("shard1")], "optional": False},
-                {"role": "shard2", "pins": [gp("shard2")], "optional": False},
+                {"role": "shard2", "pins": ple_pins, "optional": False},
                 {"role": "mmproj", "pins": [gp("mmproj", True)], "optional": True},
                 {"role": "mtp", "pins": [gp("mtp", True)], "optional": True, "built": True}],
                 "prepared": [{"what": "model view for the engine", "name": q4.gguf_trunk_view(build), "bytes": int(quant.get("trunk_view") or 0)},
@@ -435,6 +443,7 @@ def scan(path, verify: str = "size", dest: str | None = None, *, setup=None, on_
             result["ok"] = False
             result["problems"].append(f"No model files (.gguf or .strata) in {folder}.")
         return result
+    setup = setup if setup is not None else _load_setup()
     reg = registry or Registry(setup)
     cache = _cache_read()
     dirty = False
@@ -525,14 +534,15 @@ def scan(path, verify: str = "size", dest: str | None = None, *, setup=None, on_
         builds.append({"family": s["family"], "model": s["model"], "title": s["title"], "state": "complete" if not missing else "partial",
                        "can_start": not any(not m["optional"] for m in missing), "files": have, "missing": missing, "optional_missing": optional_missing,
                        "download_gb": _gb(sum(m["bytes"] or 0 for m in missing)), "prepared": prepared})
+    # (before the "other" list below: a PLE file that is shard N of a split set is part of that set, not a stray companion)
+    generic = _generic_sets(rows, reg, write_to, used, setup) if not builds else []
+    builds += generic
     for r in rows:
         if r["path"] in used:
             continue
         if r["role"] in ("ple", "mtp", "mmproj", "vision", "loop"):
             r["note"] = r["note"] or f"A {ROLE_WORDS.get(r['role'], r['role'])} file, not a model."
         result["other"].append(r["path"])
-    generic = _generic_sets(rows, reg, write_to, used) if not builds else []
-    builds += generic
     if not builds:
         guess = _unpinned_models(rows)
         builds += guess
@@ -552,7 +562,25 @@ def scan(path, verify: str = "size", dest: str | None = None, *, setup=None, on_
     return result
 
 
-def _generic_sets(rows: list[dict], reg: Registry, write_to: Path, used: set) -> list[dict]:
+def _generic_catalog_choice(setup, members: list[dict], count: int) -> tuple[str, str] | None:
+    """Resolve repository pins to the catalog choice accepted by the installer."""
+    first = members[0]
+    choose = getattr(setup, "gguf_choice", None)
+    choice = choose(first["pinned_name"]) if choose and first.get("pinned_name") else None
+    if not choice:
+        return None
+    family, model = choice
+    cfg = setup.FAMILIES[family]
+    repo = _repo_of(setup.model_hf(cfg, model))
+    if count != setup.model_shards(cfg, model):
+        return None
+    if all(r["family"] == repo and r["pinned_name"] == setup.model_file(cfg, model, int(SHARD.match(r["name"])["no"]))
+           for r in members):
+        return choice
+    return None
+
+
+def _generic_sets(rows: list[dict], reg: Registry, write_to: Path, used: set, setup) -> list[dict]:
     """Split GGUF sets Strata pins file by file (Flash-Next and the like): the set is the shards that share a base name; a shard that is not here is
     listed with its pinned size when setup pins it."""
     groups: dict[str, list[dict]] = {}
@@ -560,24 +588,46 @@ def _generic_sets(rows: list[dict], reg: Registry, write_to: Path, used: set) ->
         m = SHARD.match(r["name"])
         if m and r["role"] == "model":
             groups.setdefault(f"{m.group('base')}|{int(m.group('count'))}", []).append(r)
+    # A shard of a split set can hold only the per-layer table (Flash-Next, Qwen4: shard 2), so its role by content is "ple". Its name and its own header
+    # (split.count, split.no counted from 0) say it is shard N of this set; it then counts as that shard. A PLE file alone never makes a set.
+    for r in rows:
+        m = SHARD.match(r["name"])
+        if not m or r["role"] != "ple":
+            continue
+        count, no = int(m.group("count")), int(m.group("no"))
+        key = f"{m.group('base')}|{count}"
+        split = r.get("split") or {}
+        if key in groups and split.get("count") == count and split.get("no") == no - 1:
+            groups[key].append(r)
     out = []
     for key, members in groups.items():
         base, count = key.split("|")
         count = int(count)
+        members.sort(key=lambda r: int(SHARD.match(r["name"]).group("no")))
         have_no = {int(SHARD.match(r["name"]).group("no")) for r in members}
+        first = members[0]
+        family, model = first.get("family") or "", first.get("build") or base
+        if "/" in family:
+            family, model = _generic_catalog_choice(setup, members, count) or ("", model)
+        mismatch = any(r["verified"] == "mismatch" for r in members)
         pins = {p["name"].lower(): p for p in reg.generic}
         missing = []
         for i in range(1, count + 1):
             if i in have_no:
                 continue
             name = f"{base}-{i:05d}-of-{count:05d}.gguf"
-            pin = pins.get(name.lower())
+            pin = None if mismatch else pins.get(name.lower())
             missing.append({"name": name, "bytes": pin["size"] if pin else None, "role": "model", "optional": False,
                             "source": pin["source"] if pin else "", "to": str(write_to / name), "key": f"generic|{name}"})
-        first = members[0]
-        out.append({"family": first.get("family") or "", "model": first.get("build") or base, "title": base, "state": "complete" if not missing else "partial",
-                    "can_start": not missing, "files": [{"role": "model", "name": r["name"], "path": r["path"], "bytes": r["bytes"], "verified": r["verified"]} for r in members],
-                    "missing": missing, "optional_missing": [], "download_gb": _gb(sum(m["bytes"] or 0 for m in missing)), "prepared": []})
+        # A non-catalog set uses Control's own-files import plan instead of Start (#8363).
+        own_set = mismatch or not family or any(r["role"] == "ple" for r in members)
+        build = {"family": family, "model": model, "title": base, "state": "complete" if not missing else "partial",
+                 "can_start": not missing and not own_set,
+                 "files": [{"role": "ple" if r["role"] == "ple" else "model", "name": r["name"], "path": r["path"], "bytes": r["bytes"], "verified": r["verified"]} for r in members],
+                 "missing": missing, "optional_missing": [], "download_gb": _gb(sum(m["bytes"] or 0 for m in missing)), "prepared": []}
+        if own_set and not missing:
+            build["custom"] = True
+        out.append(build)
         used.update(r["path"] for r in members)
     return out
 
@@ -592,7 +642,7 @@ def _unpinned_models(rows: list[dict]) -> list[dict]:
         from strata_control import models
         plan = models.plan_import(models_here[0]["path"])
         sel = plan.get("candidate_selection")
-        if sel and not plan.get("issues"):
+        if sel and not sel.get("launch_only") and not plan.get("issues") and plan.get("file_set_status") == "plausible":
             out.append({"family": sel["family"], "model": sel["model"], "title": f"{sel.get('family_title') or sel['family']} {sel['model']}", "state": "complete",
                         "can_start": True, "custom": True,
                         "files": [{"role": "model", "name": r["name"], "path": r["path"], "bytes": r["bytes"], "verified": "not_pinned"} for r in models_here],
@@ -606,6 +656,8 @@ def _use(builds: list[dict], folder: Path) -> dict | None:
     """What to hand to the install to use these files where they are: the first build that has everything it needs, else None."""
     for b in builds:
         if b["can_start"]:
-            files = {f["role"]: f["path"] for f in b["files"]}
+            files = {}
+            for f in b["files"]:
+                files.setdefault(f["role"], f["path"])
             return {"family": b["family"], "model": b["model"], "gguf_dir": str(folder), "files": files}
     return None

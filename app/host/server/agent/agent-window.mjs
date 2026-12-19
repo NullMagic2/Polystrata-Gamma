@@ -10,8 +10,6 @@
  * `STRATA_AGENT_MIN_WINDOW` (tokens; 0 or `off` turns the check off) moves the floor for a person who wants to run a small window anyway.
  */
 import { AGENT_FIXED_TOKENS, AGENT_MIN_WORK_TOKENS, compactionThreshold, localOutputBudget } from './profile.mjs';
-import { effectiveContext } from '../announced-context.mjs';
-import { countTokens } from './context-fit.mjs';
 export { AGENT_FIXED_TOKENS, AGENT_MIN_WORK_TOKENS };
 
 /** The least window (tokens) that leaves AGENT_MIN_WORK_TOKENS after the fixed part, in steps of 1,024. */
@@ -42,28 +40,4 @@ export function agentWindowNote(verdict) {
   const fmt = n => Math.round(n).toLocaleString('en-US');
   return `This model is loaded with a context of ${fmt(verdict.window)} tokens. The agent starts every chat with about ${fmt(AGENT_FIXED_TOKENS)} tokens of instructions and tools and `
     + `needs room beyond that, at least ${fmt(verdict.minWindow)} tokens in all. This chat runs without the agent; load the model again with a context of ${fmt(Math.ceil(verdict.minWindow / 8192) * 8192)} tokens or more to use it.`;
-}
-
-// Only ordinary Auto turns can skip the agent preamble on text-only NemoChonk.
-// At the configured compaction threshold the agent takes over with full history.
-export async function directNemoTurn(instance, body, message, system) {
-  if (!instance?.nemoTextChat || body.mode !== 'bypass' || body.remoteModel ||
-      body.agent === true || body.tools === true || body.useTools || body.planId || body.goalAction ||
-      body.earlierHistory?.length || /^(?:\/|SCRIPT:)|(?:^|\s)@\S/.test(message)) return false;
-  const history = Array.isArray(body.history) ? body.history : [];
-  const window = effectiveContext(instance.context, instance.metrics?.engine?.max_context) || 32768;
-  const threshold = compactionThreshold(window, localOutputBudget(window));
-  // Short text needs no trip to the tokenizer. Only count when the UTF-8
-  // byte bound plus the template could reach the summarisation threshold.
-  let bytes = Buffer.byteLength(message) + Buffer.byteLength(system) + 32;
-  for (const row of history) {
-    if (typeof row?.content !== 'string' || !['user', 'assistant'].includes(row.role)) return false;
-    bytes += Buffer.byteLength(row.content) + 4;
-  }
-  if (bytes < threshold) return true;
-  const tokens = await countTokens({
-    baseUrl: 'http://127.0.0.1:' + instance.port, model: instance.apiModelId, key: instance.key,
-    text: message, system, history,
-  });
-  return tokens != null && tokens < threshold;
 }

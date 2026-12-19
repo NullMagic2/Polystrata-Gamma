@@ -169,6 +169,7 @@ bool map_target_name(const std::string& proj, GgufLoraTarget& out) {
     if (proj == "ffn_gate_inp") { out = GgufLoraTarget::kMoeGate; return true; }
     if (proj == "ffn_gate_shexp") { out = GgufLoraTarget::kShGate; return true; }
     if (proj == "ffn_up_shexp") { out = GgufLoraTarget::kShUp; return true; }
+    if (proj == "ffn_down_exps") { out = GgufLoraTarget::kRoutedDown; return true; }
     if (proj == "ffn_down_shexp") { out = GgufLoraTarget::kShDown; return true; }
     return false;
 }
@@ -208,7 +209,21 @@ bool parse_lora_tensor_name(const std::string& name, int64_t& layer, GgufLoraTar
 bool read_tensor_f32(std::ifstream& f, uint64_t data_base, const GgufTensorInfo& ti,
                      std::vector<float>& out, std::string& err) {
     uint64_t elems = 1;
-    for (uint32_t d = 0; d < ti.n_dims; ++d) elems *= ti.ne[d];
+    // Validate against the actual remaining file span before allocating a 3-D tensor.
+    f.seekg(0, std::ios::end);
+    const auto end = f.tellg();
+    if (end < 0 || data_base > (uint64_t) end || ti.offset > (uint64_t) end - data_base) {
+        err = "gguf_lora: invalid data offset for " + ti.name;
+        return false;
+    }
+    const uint64_t available = ((uint64_t) end - data_base - ti.offset) / (ti.type == kGgmlTypeF32 ? 4 : 2);
+    for (uint32_t d = 0; d < ti.n_dims; ++d) {
+        if (!ti.ne[d] || ti.ne[d] > available / elems) {
+            err = "gguf_lora: invalid or truncated tensor " + ti.name;
+            return false;
+        }
+        elems *= ti.ne[d];
+    }
     out.resize((size_t) elems);
     f.seekg((std::streamoff) (data_base + ti.offset), std::ios::beg);
     if (!f) {
@@ -369,7 +384,7 @@ bool upload_to_current_device(std::string& err) {
     for (const HostPair& hp : g_host_pairs) {
         total_floats += hp.a.size() + hp.b_eff.size();
         if (hp.target == GgufLoraTarget::kGdnOut || hp.target == GgufLoraTarget::kQsaO ||
-            hp.target == GgufLoraTarget::kShDown) {
+            hp.target == GgufLoraTarget::kShDown || hp.target == GgufLoraTarget::kRoutedDown) {
             max_f16_in = std::max(max_f16_in, hp.in_dim);
         }
     }
@@ -434,6 +449,7 @@ bool upload_to_current_device(std::string& err) {
         lp.in_dim = hp.in_dim;
         lp.out_dim = hp.out_dim;
         lp.rank = hp.rank;
+        lp.experts = (int) (hp.a.size() / hp.rank / hp.in_dim);
     }
 
     st.ready = true;
@@ -620,7 +636,15 @@ bool gguf_lora_load(const std::string& gguf_path, float scale, const core::Model
         }
         const GgufTensorInfo& ta = infos[(size_t) kv.second.a_idx];
         const GgufTensorInfo& tb = infos[(size_t) kv.second.b_idx];
-        if (ta.n_dims != 2 || tb.n_dims != 2 || ta.ne[1] != tb.ne[0] || ta.ne[1] == 0) {
+        const auto target = static_cast<GgufLoraTarget>(kv.first.target);
+        const bool routed = target == GgufLoraTarget::kRoutedDown;
+        const uint32_t dims = routed ? 3 : 2;
+        if (routed && (ta.n_dims != 3 || tb.n_dims != 3 || ta.ne[2] != (uint64_t) geometry.n_expert || tb.ne[2] != ta.ne[2])) {
+            err = "gguf_lora: expected " + std::to_string(geometry.n_expert) + " experts for " + ta.name + " and " + tb.name;
+            gguf_lora_free();
+            return false;
+        }
+        if (ta.n_dims != dims || tb.n_dims != dims || ta.ne[1] != tb.ne[0] || ta.ne[1] == 0 || ta.ne[1] > INT32_MAX) {
             err = "gguf_lora: incompatible LoRA shapes for " + ta.name + " [" + std::to_string(ta.ne[0]) + "," +
                   std::to_string(ta.ne[1]) + "] vs " + tb.name + " [" + std::to_string(tb.ne[0]) + "," +
                   std::to_string(tb.ne[1]) + "]";
@@ -630,7 +654,6 @@ bool gguf_lora_load(const std::string& gguf_path, float scale, const core::Model
 
         // The GPU kernels use the base model's strides. Check both projections before uploading.
         const auto& g = geometry;
-        const auto target = static_cast<GgufLoraTarget>(kv.first.target);
         int64_t input = g.n_embd;
         int64_t output = g.n_embd;
         switch (target) {
@@ -647,6 +670,7 @@ bool gguf_lora_load(const std::string& gguf_path, float scale, const core::Model
             case GgufLoraTarget::kShGate:
             case GgufLoraTarget::kShUp: output = g.n_ff_shexp; break;
             case GgufLoraTarget::kShDown: input = g.n_ff_shexp; break;
+            case GgufLoraTarget::kRoutedDown: input = g.n_ff; break;
             case GgufLoraTarget::kCount: break;
         }
         const bool attention = (kv.first.layer + 1) % g.qsa_interval == 0;
@@ -699,6 +723,11 @@ bool gguf_lora_load(const std::string& gguf_path, float scale, const core::Model
             g_pub.sh_layer_mask[(size_t) hp.layer] = 1;
         }
 
+        if (routed) {
+            if (g_pub.routed_cpu.empty()) g_pub.routed_cpu.resize((size_t) n_layers);
+            // Moving the vectors into g_host_pairs preserves the underlying allocations.
+            g_pub.routed_cpu[(size_t) hp.layer] = {hp.a.data(), hp.b_eff.data(), hp.in_dim, hp.out_dim, hp.rank, (int) g.n_expert};
+        }
         g_host_pairs.push_back(std::move(hp));
     }
 
@@ -709,6 +738,8 @@ bool gguf_lora_load(const std::string& gguf_path, float scale, const core::Model
     h = fnv1a_mix(h, &scale, sizeof(scale));
     h = fnv1a_mix(h, &global_alpha, sizeof(global_alpha));
     h = fnv1a_mix(h, &n_tensors, sizeof(n_tensors));
+    // Invalidate prefix caches made when routed pairs were silently skipped.
+    if (!g_pub.routed_cpu.empty()) h = fnv1a_mix(h, &g_pub.pair_count, sizeof(g_pub.pair_count));
     g_pub.cache_key = h ? h : 1ull;
 
     if (!upload_to_current_device(err)) {
@@ -766,15 +797,51 @@ void gguf_lora_add(const float* x, int x_ld, float* y, int y_ld, int64_t layer, 
     }
 }
 
+// One block owns one routed entry. The second (PCIe) group may start at a nonzero
+// offset. Both lists live on the GPU, including during graph replay.
+__global__ void routed_down_kernel(GgufLoraPair pair, const float* hidden, float* out, const int32_t* ids,
+                                   const int32_t* dst, const int32_t* starts, const int32_t* groups) {
+    if (*groups <= 0) return;
+    const int row = starts[0] + blockIdx.x;
+    if (row >= (int) gridDim.x || row >= starts[*groups]) return;
+    const int slot = dst[row];
+    const int id = ids[slot];
+    if (id < 0 || id >= pair.experts) return;
+    const float* x = hidden + (size_t) row * pair.in_dim;
+    float* y = out + (size_t) slot * pair.out_dim;
+    const float* a = pair.a + (size_t) id * pair.rank * pair.in_dim;
+    const float* b = pair.b_eff + (size_t) id * pair.rank * pair.out_dim;
+    for (int r = 0; r < pair.rank; ++r) {
+        float dot = 0;
+        for (int i = threadIdx.x; i < pair.in_dim; i += 256) dot += a[r * pair.in_dim + i] * x[i];
+        const float v = block_reduce_sum_256(dot);
+        for (int j = threadIdx.x; j < pair.out_dim; j += 256) y[j] += b[j * pair.rank + r] * v;
+        __syncthreads();
+    }
+}
+
+void gguf_lora_add_grouped(int64_t layer, const float* hidden, float* out, const int32_t* ids,
+                           const int32_t* dst, const int32_t* starts, const int32_t* groups, int cap, void* stream) {
+    const auto slot = (size_t) layer * (size_t) GgufLoraTarget::kCount + (size_t) GgufLoraTarget::kRoutedDown;
+    const auto& st = current_store();
+    if (!st.ready || slot >= st.table.size() || !st.table[slot].present()) return;
+    routed_down_kernel<<<cap, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+        st.table[slot], hidden, out, ids, dst, starts, groups);
+}
+
 void gguf_lora_add_f16(const uint16_t* x_f16, int x_ld, float* y, int y_ld, int64_t layer, GgufLoraTarget target,
-                       int n_tok, void* stream) {
+                       int n_tok, void* stream, int expert) {
     if (!g_pub.active || n_tok <= 0 || layer < 0 || layer >= g_pub.n_layers) return;
     const size_t slot = (size_t) layer * (size_t) GgufLoraTarget::kCount + (size_t) target;
     if (slot >= g_pub.present_mask.size() || !g_pub.present_mask[slot]) return;
     DeviceStore& st = current_store();
     if (!st.ready || slot >= st.table.size()) return;
-    const GgufLoraPair& lp = st.table[slot];
+    GgufLoraPair lp = st.table[slot];
     if (!lp.present()) return;
+    if (target == GgufLoraTarget::kRoutedDown) {
+        if (expert < 0 || expert >= lp.experts) return;
+        lp = lp.expert(expert);
+    }
 
     cudaStream_t cs = static_cast<cudaStream_t>(stream);
     float* tmp = scratch_for(st, target);

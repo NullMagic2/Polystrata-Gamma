@@ -18,7 +18,7 @@ export function hubChoices(files:FileSet[], checks:Record<string,Check>, catalog
     const rows=files.map(file=>{
         const info=checks[file.path] as Check|undefined;
         const v=info?.model ? sizes.find(s=>s.sourceFamily===info.family && s.model===info.model && !s.custom) : undefined;
-        const existing=v && budget.installed?.find(m=>m.model===v.id);
+        const existing=info?.status==='verified' && v ? budget.installed?.find(m=>m.model===v.id) : undefined;
         const installed=!!existing?.ready;
         const reserve=budget.driverReserve ? {ramGiB:0,gpuMiB:0} :
             qwen4WorkReserve(budget.profile,budget.ramGb,budget.vramGb,budget.ramReserve??existing?.ramReserveGiB,existing?.vramReserveMiB??budget.gpuReserve,budget.vramGb===0);

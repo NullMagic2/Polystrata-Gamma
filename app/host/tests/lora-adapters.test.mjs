@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEFAULT_LORA_SCALE,
+  autoFlashNextLora,
+  flashNextDefault,
   formatLoraName,
   peekGgufLora,
   scanLoraFolder,
@@ -14,6 +16,7 @@ import {
   applyLoraLaunch,
 } from '../server/lora-adapters.mjs';
 import { validateNativeSettings } from '../server/native-settings.mjs';
+import { nativeFixture, finishJob } from './helpers/native-fixture.mjs';
 import { checkRunConfig } from '../server/run-config-check.mjs';
 
 function makeMinimalGgufLora(path, alpha = 32.0, tensors = 250) {
@@ -129,6 +132,79 @@ test('applyLoraLaunch routes Qwen4 GGUF HIP to bundled strata binary even with d
     assert.equal(launched.args[launched.args.indexOf('--lora-scale') + 1], '0.9');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Flash Next defaults to the local Abliteration adapter and remembers Off', async t => {
+  const f = nativeFixture();
+  const key = 'POLYSTRATA_QWEN4_DFLASH2_DIR';
+  const old = process.env[key];
+  process.env[key] = f.repo;
+  t.after(() => {
+    if (old == null) delete process.env[key];
+    else process.env[key] = old;
+    return f.cleanup();
+  });
+  const file = join(f.repo, 'qwen3.8-flash-next-abliterated-lora.gguf');
+  const runFile = join(f.repo, 'strata-iq3_s.json');
+  const config = {...JSON.parse(readFileSync(runFile)), model_name: 'qwen3.8-flash-next-iq3_s', backend: 'hip'};
+  writeFileSync(runFile, JSON.stringify(config));
+  writeFileSync(join(f.repo, 'strata-flash-next'), '');
+  f.setHardware({ram_gb: 121, engine_vendor: 'amd', gpus: [{index: 0, arch: 'gfx1100', vendor: 'amd', vram_gb: 24}]});
+  f.control.saveLoraFolder(f.repo);
+  await f.control.refresh(true);
+  const settings = () => f.control.settings('iq3_s').values;
+  assert.equal(settings().lora_adapter, null);
+  makeMinimalGgufLora(file, 2, 202);
+  const state = f.control.state();
+  assert.equal(state.lora.adapters[0].name, 'Abliteration adapter');
+  assert.equal(state.lora.flashNextDefault, file);
+  assert.equal(flashNextDefault(state.lora.adapters, {gpus: [{arch: 'gfx1103'}]}), null);
+  assert.equal(settings().lora_adapter, file);
+  assert.equal(f.control.settings('iq2_xs').values.lora_adapter, null);
+  const load = async values => {
+    const job = await finishJob(f.control, f.control.operation('load', {model: 'iq3_s', values}).id);
+    assert.equal(job.state, 'done', job.error);
+    return JSON.parse(readFileSync(f.control.resolveInstance(job.result.instanceId).configPath));
+  };
+  const on = await load({});
+  assert.equal(on.exe, join(f.repo, 'strata-flash-next'));
+  assert.ok(on.args.includes('--lora'));
+  assert.equal(on.args[on.args.indexOf('--lora') + 1], file);
+  assert.equal(JSON.parse(readFileSync(runFile)).lora_adapter, undefined);
+  const off = await load({lora_adapter: null, lora_scale: 0.85});
+  assert.ok(!off.args.includes('--lora'));
+  assert.equal(settings().lora_adapter, null);
+  assert.ok(!(await load({})).args.includes('--lora'));
+});
+
+test('custom Flash Next selects the routed HIP loader and can turn the adapter off again', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'strata-lora-flash-'));
+  try {
+    const file = join(dir, 'qwen3.8-flash-next-abliterated-lora.gguf');
+    makeMinimalGgufLora(file, 2, 202);
+    const exe = join(dir, 'strata-flash-next');
+    writeFileSync(exe, '');
+    const hw = {gpus: [{index: 0, arch: 'gfx1100'}]};
+    for (const prefix of ['swift-', 'coder-', '']) {
+      const model_name = prefix + 'qwen3.8-flash-next-custom-thinkingcap-rco';
+      const base = {model_name, backend: 'hip', exe: 'component:strata-engine', args: ['--ctx', '32768']};
+      assert.ok(autoFlashNextLora(base, hw));
+      assert.ok(!autoFlashNextLora({...base, model_name: 'qwen4-35b-a3b'}, hw));
+      assert.ok(!autoFlashNextLora({...base, args: ['--lora', 'other.gguf']}, hw));
+      const cfg = withLoraConfig(base, file, 0.85);
+      const on = applyLoraLaunch(cfg, hw, dir);
+      assert.equal(on.exe, exe);
+      assert.equal(on.args[on.args.indexOf('--lora') + 1], file);
+      assert.equal(on.args[on.args.indexOf('--lora-scale') + 1], '0.85');
+      for (const off of [withLoraConfig(cfg, 'off', 0.85), withLoraConfig(cfg, file, 0)]) {
+        const launch = applyLoraLaunch(off, hw, dir);
+        assert.equal(launch.exe, base.exe);
+        assert.deepEqual(launch.args, base.args);
+      }
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
   }
 });
 

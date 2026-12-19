@@ -1544,7 +1544,7 @@ class StrataEngine:
             if isinstance(tk, int) and not isinstance(tk, bool) and tk >= 0:
                 keys += f" top_k={tk if 1 <= tk <= 64 else 64}"
             mp = sampling.get("min_p")
-            if isinstance(mp, (int, float)) and not isinstance(mp, bool) and 0.0 < float(mp) <= 1.0:
+            if isinstance(mp, (int, float)) and not isinstance(mp, bool) and 0.0 <= float(mp) <= 1.0:
                 keys += f" min_p={float(mp)!r}"
             on = False
             for word, key in (("repetition_penalty", "penalty_repeat"), ("frequency_penalty", "penalty_freq"), ("presence_penalty", "penalty_present")):

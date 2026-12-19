@@ -4,6 +4,8 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import { isQwen4, isQwen4GgufBuild, qwen4BuildOfConfig } from './qwen4.mjs';
 import { capture as captureUserArgs, merge as mergeUserArgs, setFlag as setUserFlag, stamped as stampedUserArgs } from './native-user-args.mjs';
 
+const ABLITERATION_FILE = 'qwen3.8-flash-next-abliterated-lora.gguf';
+const FLASH_NEXT = /^(?:swift-|coder-)?qwen3\.8-flash-next(?:-|$)/i;
 export const DEFAULT_LORA_SCALE = 0.85;
 export const MIN_LORA_SCALE = 0.0;
 export const MAX_LORA_SCALE = 2.0;
@@ -22,7 +24,9 @@ export function defaultLoraFolder(dataFolder = null) {
 
 /** Friendly display name for a LoRA file: `Umbra-Adapter.gguf` -> `Umbra Adapter`. */
 export function formatLoraName(filename) {
-  const stem = basename(String(filename ?? '')).replace(/\.gguf$/i, '');
+  const file = basename(String(filename ?? ''));
+  if (file.toLowerCase() === ABLITERATION_FILE) return 'Abliteration adapter';
+  const stem = file.replace(/\.gguf$/i, '');
   const clean = stem.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
   return clean || stem || 'LoRA Adapter';
 }
@@ -240,20 +244,42 @@ export function withLoraConfig(config, adapterPath, scaleInput) {
   return stampedUserArgs(next, user);
 }
 
+const supportsFlashLora = card => card.usable !== false && /gfx1100\b/.test(card.arch ?? card.name);
+
+function selectedLoraCards(config, hardware) {
+  const usable = (hardware?.gpus ?? []).filter(card => card.usable !== false);
+  const selected = config.gpu ?? (usable.length === 1 ? usable[0].index : 0);
+  const ids = [selected].flat().map(Number);
+  return usable.filter(card => ids.includes(Number(card.index)));
+}
+
+export function flashNextDefault(adapters, hardware, root = process.env.POLYSTRATA_QWEN4_DFLASH2_DIR) {
+  if (!root || !existsSync(join(root, 'strata-flash-next')) ||
+      !hardware?.gpus?.some(supportsFlashLora)) return null;
+  return adapters.find(a => a.file.toLowerCase() === ABLITERATION_FILE && a.tensors === 202 && a.alpha === 2)?.path ?? null;
+}
+
+export function autoFlashNextLora(config, hardware) {
+  // Turning an adapter off clears its path but keeps the chosen scale.
+  if (!FLASH_NEXT.test(config.model_name) || config.gpu_none || (config.backend && config.backend !== 'hip') ||
+      basename(config.exe ?? '') === 'strata-poly' || config.lora_adapter !== undefined ||
+      config.lora_scale !== undefined || loraConfigOf(config).adapter) return false;
+  const cards = selectedLoraCards(config, hardware);
+  return cards.length > 0 && cards.every(supportsFlashLora);
+}
+
 /** Select the adapter-aware binary for the actual loader and card. */
 export function routeLoraEngine(config, hardware, root = process.env.POLYSTRATA_QWEN4_DFLASH2_DIR) {
   const {adapter, scale} = loraConfigOf(config);
   const poly = basename(config.exe ?? '') === 'strata-poly' && config.backend === 'hip';
   if ((!poly && (!adapter || scale <= 0)) || !root || config.gpu_none || (config.backend && config.backend !== 'hip')) return config;
-  const selected = Array.isArray(config.gpu) ? config.gpu : [config.gpu ?? 0];
-  const cards = (hardware?.gpus ?? []).filter(card => card.usable !== false &&
-    selected.map(Number).includes(Number(card.index)));
-  if (!cards.length || !cards.every(card => /gfx1100\b/.test(String(card.arch ?? card.name)))) return config;
+  const cards = selectedLoraCards(config, hardware);
+  if (!cards.length || !cards.every(supportsFlashLora)) return config;
 
   let binary;
   if (basename(config.exe ?? '') === 'strata-poly') binary = 'strata-poly';
   else if (isQwen4(config) && isQwen4GgufBuild(qwen4BuildOfConfig(config))) binary = 'strata';
-  else if (/^(qwen3\.8-flash-next(?:-|$)|swift-1\.5(?:-|$)|qwen3\.6-|ornith-1\.5-35b)/i.test(config.model_name ?? '')) binary = 'strata-flash-next';
+  else if (FLASH_NEXT.test(config.model_name) || /^(swift-1\.5(?:-|$)|qwen3\.6-|ornith-1\.5-35b)/i.test(config.model_name ?? '')) binary = 'strata-flash-next';
   if (!binary || !existsSync(join(root, binary))) return config;
   return {...config, exe: join(root, binary)};
 }
@@ -261,7 +287,9 @@ export function routeLoraEngine(config, hardware, root = process.env.POLYSTRATA_
 export function applyLoraLaunch(config, hardware, root = process.env.POLYSTRATA_QWEN4_DFLASH2_DIR) {
   const { adapter, scale } = loraConfigOf(config);
   let args = withoutLoraFlags(config.args ?? []);
-  let user = captureUserArgs(config);
+  // The launcher already captured hand edits before applying the resource
+  // profile. Recapturing here would persist temporary RAM and cache flags.
+  let user = config.user_args ?? [];
   for (const flag of [LORA_FLAGS.file, LORA_FLAGS.scale, LORA_FLAGS.scaled]) {
     user = setUserFlag(user, flag, null);
   }

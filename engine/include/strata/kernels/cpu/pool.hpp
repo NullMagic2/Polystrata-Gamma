@@ -30,6 +30,7 @@
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/kernels/cpu/pool_plan.hpp"
+#include "strata/kernels/gguf_lora.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -67,6 +68,19 @@ struct ExpertJobMulti {
     /// 149-cold: this job's own layout (null: the layer's) - the GGUF read in place, where gate / up / down are three
     /// tensors: `blob` is the gate rows and the offsets reach the expert's up and down rows in the mapping.
     const NativeFmt* fmt = nullptr;
+    GgufLoraPair down_lora;  // selected by the original router id, independent of batch order
+
+    void add_down_lora(const float hidden[][FF]) const {
+        const auto& p = down_lora;
+        if (!p.present()) return;
+        for (int t = 0; t < nt; ++t) {
+            for (int r = 0; r < p.rank; ++r) {
+                float dot = 0;
+                for (int i = 0; i < p.in_dim; ++i) dot += hidden[t][i] * p.a[r * p.in_dim + i];
+                for (int j = 0; j < p.out_dim; ++j) out[t][j] += p.b_eff[j * p.rank + r] * dot;
+            }
+        }
+    }
 };
 
 /// How worker threads are allocated across physical/logical CPU cores (#272).  `All` is the layout the pool has

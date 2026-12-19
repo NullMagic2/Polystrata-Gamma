@@ -28,3 +28,19 @@ The engine binary patches are verified against the seed hashes. The PolyStrata s
 Run `polystrata-preview -- ./program` for a foreground application. Inspect the resulting PNG with `read_image`. Use `--wait 3 --timeout 30` before `--` for a slow first paint.
 
 The preview launches a private X11 display and session bus. GDK reads the window in physical pixels independently of the program's display scale. If the readback is blank or unavailable, the helper tries ImageMagick import, scrot and FFmpeg in that order when installed. It crops the private framebuffer to the visible windows and removes intermediate files. Use `--capture gdk` or `--capture cli` to test a particular path. The helper has no reason to connect to the user's desktop or request a desktop-wide screenshot.
+
+### Flash Next expert adapters on AMD
+
+For a native Flash Next GGUF on gfx1100, choose the adapter under **LoRA adapter** before loading the model. To remove its effects, unload the model, choose **Off** and reload. Gamma leaves the base weights unchanged. A scale of zero also disables the adapter.
+
+The bundled `strata-flash-next` uses the root `engine/` sources. The loader accepts routed `ffn_down_exps` A and B tensors with the model's expert count. The CPU and GPU each apply the update to their own expert outputs before routing weights are applied. Adapted prompt layers use the FP16 expert path, which can take more time and scratch space. Peer and remote expert caches, folded down weights and nibble-converted slots are unsupported for these updates.
+
+For a GPU-free regression test on Linux after a HIP build, set `build` to the CMake build directory and run from the repository root with the HIP libraries on the loader path.
+
+```sh
+c++ -std=c++20 -Iengine/include -Iengine/third_party/ggml engine/tests/hip/routed_lora.cpp \
+  "$build/CMakeFiles/strata_kernels.dir/src/kernels/cuda/gguf_lora.cu.o" \
+  -Wl,--wrap=hipMalloc,--wrap=hipFree,--wrap=hipGetDevice,--wrap=hipSetDevice,--wrap=hipMemcpy,--wrap=hipblasCreate \
+  -lhipblas -lamdhip64 -o "$build/routed-lora-test"
+"$build/routed-lora-test" "$build/routed-lora-fixture.gguf"
+```

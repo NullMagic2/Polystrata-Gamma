@@ -33,7 +33,7 @@ jobs:
           node --test --test-isolation=none app/host/tests/driver-reserve.test.mjs app/host/tests/computer-use-reserve.test.mjs app/host/tests/poly-resources.test.mjs app/host/tests/qwen4-gguf-resources.test.mjs app/host/tests/hip-memory-guard.test.mjs
           PYTHONPATH=terminal python3 terminal/serve/test_global_sampling.py
           PYTHONPATH=terminal python3 terminal/serve/test_release_memory.py
-          node --test app/host/tests/lora-adapters.test.mjs app/host/tests/drafting.test.mjs
+          node --test app/host/tests/lora-adapters.test.mjs app/host/tests/drafting.test.mjs app/host/tests/native-offload.test.mjs app/host/tests/resource-rammode.test.mjs
           node --test --test-name-pattern="cancel waits for detached|cancel during profile save" app/host/tests/packaged-control.test.mjs
       - name: Assemble the shared desktop and engines
         shell: bash

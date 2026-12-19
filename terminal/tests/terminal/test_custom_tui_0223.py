@@ -203,7 +203,7 @@ class CustomLaunchFlagsTests(unittest.TestCase):
 
     def test_the_label_is_cleaned_never_a_path(self):
         self.assertEqual(custom.clean_label("  a\x1b[0m\n b   "), "a [0m b")
-        self.assertLessEqual(len(custom.clean_label("x" * 500)), 80)
+        self.assertLessEqual(len(custom.clean_label("x" * 500)), 255)
         self.assertEqual(custom.slug("../../Windows/System32"), "windows-system32")
 
 
