@@ -40,6 +40,13 @@ class SlateReservationTests(unittest.TestCase):
         self.assertEqual(launch_args("strata-poly", []), ["--vram-reserve-mib", "0"])
         self.assertEqual(launch_args("other-engine", []), [])
 
+    def test_flash_next_preserves_expert_cache_headroom(self):
+        for reserve in (["--vram-reserve-mib", "4915"], ["--vram-reserve-mib=2048"],
+                        ["--vram-reserve-mib", "0"], []):
+            with self.subTest(reserve=reserve):
+                args = ["--expert-cache", "auto", "--ple-io", "direct", "--kv-resident", "32768", *reserve]
+                self.assertEqual(launch_args("/engine/strata-flash-next", list(args)), args)
+
     def test_poly_slate_uses_full_vram_and_preserves_system_ram_reserves(self):
         for before, expected in [
             (["--vram-reserve-mib", "4096"], ["--vram-reserve-mib", "0"]),

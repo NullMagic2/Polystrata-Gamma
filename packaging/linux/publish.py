@@ -28,11 +28,8 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
-- **Flash Next memory use.** On supported AMD engines, Auto now reads Engram rows from SSD on demand and keeps a small, bounded cache in RAM. This avoids loading a large portion of the table into RAM alongside the expert weights. Manual SSD and context settings remain available.
-- **RAM reserves.** Flash Next accounts for free RAM when loading experts and caching conversations, including on Slate. Temporary launch limits stay out of saved model settings.
-- **LoRA on AMD.** The gfx1100 build supports routed expert weights. Gamma selects the compatible **Abliteration adapter** for Qwen3.8 Flash Next when available. Choose **Off** in the LoRA menu to disable it.
-- **Model management.** Gamma handles model IDs up to 255 characters and improves detection of split GGUF downloads and models from Unsloth Studio.
-- **NemoChonk tools.** Auto mode can call tools with compatible NemoChonk GGUFs, including those with text-only chat templates.
+- **Flash Next on Slate-XTX 7900.** Gamma now respects the configured VRAM reserve when sizing the expert cache. Previously, Gamma forced it to zero on Slate. If no reserve is set, Flash Next uses its own default.
+- Restart Gamma and reload Flash Next for the change to take effect. Existing context, Engram SSD streaming and RAM settings are preserved.
 
 Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya
 

@@ -58,11 +58,11 @@ def apply_env(cfg, env, sysfs=DEFAULT_SYSFS):
 
 def launch_args(exe, args):
     result = list(args)
-    # Slate protects desktop VRAM; pass 0 for discretionary VRAM reserves across
-    # all engines (including strata-poly, which still keeps its internal 256 MiB
-    # floor and dynamically shrinks its expert cache when prompts need room)
-    # while leaving system RAM reserves untouched.
     engine = Path(exe).name
+    # Flash Next sizes its expert cache from this reserve. Slate's desktop
+    # protection cannot free those slots for the engine's own prompt buffers.
+    if engine == "strata-flash-next":
+        return result
     for i, arg in enumerate(result):
         if arg in FLAGS and i + 1 < len(result):
             result[i + 1] = "0"
@@ -71,7 +71,7 @@ def launch_args(exe, args):
             result[i] = name + "=0"
     # These engines select a discretionary default when the option is omitted.
     flag = {"strata-poly": "--vram-reserve-mib", "strata-q4-lite": "--vram-reserve",
-            "strata": "--vram-reserve-mib", "strata-flash-next": "--vram-reserve-mib"}.get(engine)
+            "strata": "--vram-reserve-mib"}.get(engine)
     if flag and not any(a.partition("=")[0] == flag for a in result):
         result.extend([flag, "0"])
     return result

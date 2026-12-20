@@ -21,13 +21,13 @@ Polystrata-γ is a fork of [PolyStrata](https://github.com/simplexai-labs/PolySt
 
 ## Install on Linux
 
-Download **one** amd64 (x86-64) installer from [Gamma revision 69](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-69). All three include the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
+Download **one** amd64 (x86-64) installer from [Gamma revision 70](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-70). All three include the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
 
 | Distribution | Installer |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | `polystrata-gamma_0.2.28+poly.14-69+ubuntu_amd64.deb` |
-| Linux Mint 22.3 | `polystrata-gamma_0.2.28+poly.14-69+linuxmint22.3_amd64.deb` |
-| Debian 13 | `polystrata-gamma_0.2.28+poly.14-69+debian13_amd64.deb` |
+| Ubuntu 24.04 LTS or 26.04 LTS | `polystrata-gamma_0.2.28+poly.14-70+ubuntu_amd64.deb` |
+| Linux Mint 22.3 | `polystrata-gamma_0.2.28+poly.14-70+linuxmint22.3_amd64.deb` |
+| Debian 13 | `polystrata-gamma_0.2.28+poly.14-70+debian13_amd64.deb` |
 
 Save the matching installer and `SHA256SUMS` in an empty folder. Open a terminal there and run
 
@@ -79,7 +79,7 @@ In **Models**, choose your conversation length up to the model’s maximum. When
 
 With the standard AMD driver, **Leave room for my work** reserves graphics memory for other applications and sets a free-RAM threshold for the PolyStrata conversation cache. For example, a 24 GiB display card gets 4,915 MiB of default headroom. Your custom limits take priority. The threshold governs cache growth and cannot cap total system memory use.
 
-When your main GPU uses **Slate-XTX 7900**, the driver manages GPU memory protection and iGPU coordination, so PolyStrata allocates the full GPU VRAM (`--vram-reserve-mib 0`) while keeping your host system RAM reservation intact. Gamma keeps the live RAM and VRAM readings visible, and your saved GPU limits return when you switch to another driver. Gamma releases are installed through the system package manager.
+With **Slate-XTX 7900**, Flash Next keeps the configured VRAM reserve when sizing its expert cache. If no reserve is supplied, the engine uses its own default. Other engines still defer desktop VRAM protection to Slate. The host RAM reserve remains in effect. Gamma releases are installed through the system package manager.
 
 ## Build on Linux
 
