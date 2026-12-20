@@ -17,6 +17,7 @@ import { readGlobalSampling } from './global-sampling.mjs';
 import * as supervisor from './supervisor.mjs';
 import { get as getStore } from './store.mjs';
 import { which } from './util.mjs';
+import { requestEngine } from './native-gateway.mjs';
 import { cancelOnAbort } from './stream-abort.mjs';
 
 /** Where PolyStrata's own API worker listens by default (`serve/server.py`, `--port 8095`). */
@@ -264,7 +265,8 @@ export async function proxyCompletion({ baseUrl, message, history = [], systemPr
   // when the user actually changed a setting.
   const sampling = nativeModel ? { ...samplingFromExpert(defaults), ...readGlobalSampling() }
     : { ...readGlobalSampling(), top_p: defaults['sample.topP'] ?? 0.95, top_k: defaults['sample.topK'] ?? 40, repeat_penalty: defaults['sample.repeat'] ?? 1.05, seed: defaults['sample.seed'] ?? -1, experimental_speed_projection: defaults['sample.speedProjection'] ?? true, ...(Number(defaults['sample.maxTokens']) > 0 ? {max_tokens: Number(defaults['sample.maxTokens'])} : {}) };
-  const res = await fetch(`${baseUrl}/chat/completions`, {
+  const send = nativeModel ? requestEngine : fetch;
+  const res = await send(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(authorization?{authorization:`Bearer ${authorization}`} :supervised && getStore().serving?.apiKey ? { authorization: `Bearer ${getStore().serving.apiKey}` } : {}) },
     signal,

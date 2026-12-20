@@ -114,7 +114,7 @@ import { findControl, createControl, componentsDirectory } from './control-runti
 import { listEngines, changeEngine } from './engine-library.mjs';
 import { forbidden as acquisitionForbidden } from './acquisition.mjs';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { nativeGateway } from './native-gateway.mjs';
+import { nativeGateway, requestEngine } from './native-gateway.mjs';
 import { nativeModelEntries } from './native-models.mjs';
 import { proxyCompletion } from './inference.mjs';
 import { apiPath } from './api-paths.mjs';
@@ -2514,8 +2514,10 @@ async function api(req, res, path, method, url) {
     if (live) {
       if (typeof message !== 'string' || !message.trim() || message.length > 16384) return error(res,409,'Follow-up unavailable');
       const {instance,id}=live;
-      const response=await fetch(`http://127.0.0.1:${instance.port}/v1/gamma/steer`,{
-        method:'POST', redirect:'error', signal:AbortSignal.timeout(12000),
+      const cancel = new AbortController();
+      res.once('close', () => cancel.abort());
+      const response=await requestEngine(`http://127.0.0.1:${instance.port}/v1/gamma/steer`,{
+        method:'POST', signal:cancel.signal,
         headers:{'content-type':'application/json',authorization:`Bearer ${instance.key}`},
         body:JSON.stringify({id,text:message})
       });
@@ -2672,10 +2674,12 @@ async function api(req, res, path, method, url) {
     if (instance && skipAutoTitle(instance)) return json(res, 200, { title: null });   // one slot: the request would replace the chat the agent works in (title-policy.mjs)
     if (instance) {
       try {
-        const r = await fetch(`http://127.0.0.1:${instance.port}/v1/chat/completions`, {
+        const cancel = new AbortController();
+        res.once('close', () => cancel.abort());
+        const r = await requestEngine(`http://127.0.0.1:${instance.port}/v1/chat/completions`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${instance.key}` },
-          signal: AbortSignal.timeout(10000),
+          signal: cancel.signal,
           body: JSON.stringify({ model: instance.apiModelId, messages, temperature: 0.2, reasoning_effort: 'none', max_tokens: 24, stream: false }),
         });
         if (!r.ok) return json(res, 200, { title: null });
@@ -2878,6 +2882,7 @@ async function api(req, res, path, method, url) {
           const applied = selectSkills(skillState, message, workspaceId);
           try {
             const out = await runVisualBrowserTurn({
+              fetcher: endpoint.remoteModel ? fetch : requestEngine,
               visualBrowser,
               sessionId: chatId,
               message: withSkills(skillState, message, workspaceId),

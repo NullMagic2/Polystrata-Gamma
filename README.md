@@ -21,13 +21,13 @@ Polystrata-γ is a fork of [PolyStrata](https://github.com/simplexai-labs/PolySt
 
 ## Install on Linux
 
-Download **one** amd64 (x86-64) installer from [Gamma revision 70](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-70). All three include the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
+Download **one** amd64 (x86-64) installer from [Gamma revision 71](https://github.com/NullMagic2/Polystrata-Gamma/releases/tag/v0.2.28-poly.14-71). All three include the [PolyStrata poly.14 engine](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.14).
 
 | Distribution | Installer |
 | --- | --- |
-| Ubuntu 24.04 LTS or 26.04 LTS | `polystrata-gamma_0.2.28+poly.14-70+ubuntu_amd64.deb` |
-| Linux Mint 22.3 | `polystrata-gamma_0.2.28+poly.14-70+linuxmint22.3_amd64.deb` |
-| Debian 13 | `polystrata-gamma_0.2.28+poly.14-70+debian13_amd64.deb` |
+| Ubuntu 24.04 LTS or 26.04 LTS | `polystrata-gamma_0.2.28+poly.14-71+ubuntu_amd64.deb` |
+| Linux Mint 22.3 | `polystrata-gamma_0.2.28+poly.14-71+linuxmint22.3_amd64.deb` |
+| Debian 13 | `polystrata-gamma_0.2.28+poly.14-71+debian13_amd64.deb` |
 
 Save the matching installer and `SHA256SUMS` in an empty folder. Open a terminal there and run
 

@@ -28,8 +28,9 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
-- **Flash Next on Slate-XTX 7900.** Gamma now respects the configured VRAM reserve when sizing the expert cache. Previously, Gamma forced it to zero on Slate. If no reserve is set, Flash Next uses its own default.
-- Restart Gamma and reload Flash Next for the change to take effect. Existing context, Engram SSD streaming and RAM settings are preserved.
+- Gamma now waits for the local engine during long model loads and pauses between tokens. This removes the five-minute HTTP inactivity limit from native chat and local API requests, including requests from Umbra.
+- Local chat titles and live corrections can also wait for a slow engine. You can still stop a reply manually. Engine failure detection remains active.
+- Restart Gamma after upgrading. For Umbra, use revision 41 to remove the client-side deadline as well.
 
 Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya
 

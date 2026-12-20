@@ -1,5 +1,7 @@
 /** Preserve native protocol events and tool payloads; the gateway owns identity and cancellation. */
 import { once } from 'node:events';
+import { request } from 'node:http';
+import { Readable } from 'node:stream';
 import { cancelOnAbort } from './stream-abort.mjs';
 import { looksLikeStrataModelId, sameModelName, notLoadedMessage } from './model-ids.mjs';
 /** FIX-APP A4: more than one model is loaded and the request named none of them: say which names work (the same IDs /v1/models lists). The engine's own sentence stays when there is nothing to list. */
@@ -8,8 +10,26 @@ export function unknownModelMessage(error,asked,control){
  if(ids.length<2||typeof asked!=='string'||!asked||error.message!=='Choose a loaded model ID.')return error.message;
  return `The model "${asked.slice(0,80)}" is not loaded. Loaded models: ${ids.join(', ')}. Use one of these names as "model".`;
 }
+// fetch has five-minute header and body inactivity limits. The local engine
+// may be silent while loading or processing a prompt. Keep explicit aborts.
+export function requestEngine(url, {method, headers, signal, body}) {
+  return new Promise((resolve, reject) => {
+    const req = request(url, {
+      method, signal, agent: false, timeout: 0,
+      headers: {...headers, 'content-length': Buffer.byteLength(body)},
+    }, res => {
+      const status = res.statusCode;
+      const empty = status === 204 || status === 205 || status === 304;
+      if (empty) res.resume();
+      resolve(new Response(empty ? null : Readable.toWeb(res), {status, headers: res.headers}));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 /* #5661: mcpAllowed(model) says whether this request may use the model's MCP tools (serving.mjs mcpToolsAllowed); without it they stay off. */
-export async function nativeGateway({req,res,path,body,control,serving,fetcher=fetch,mcpAllowed=()=>false}){
+export async function nativeGateway({req,res,path,body,control,serving,fetcher=requestEngine,mcpAllowed=()=>false}){
  let instance;try{instance=control.resolveInstance(body.model);}catch(e){/* #5312: an Anthropic client sends a model name of its own (Claude Desktop: claude-5-5-sonnet) and cannot change it: with exactly one model loaded the route answers with it.
    FIX-APP A4 (0.2.16 test round): the same for chat completions and responses, as `strata serve` has always done ("Other names are still served"): an app that sends "gpt-4o" or "x" to the one
    loaded model got HTTP 400 here but works against the Terminal's server. With two or more loaded, an unknown name stays a 400, and it names the loaded IDs. */
