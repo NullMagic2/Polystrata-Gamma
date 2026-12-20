@@ -5,6 +5,24 @@ import shutil
 MODULE = Path(__file__).resolve().parents[3] / 'terminal/strata_control/release_memory.py'
 
 
+def install_prompt_recovery(text):
+    """Share Gamma's watchdog handling with both packaged server versions."""
+    if "prompt_retried = False" in text:
+        return text
+    source = (MODULE.parents[1] / "serve/server.py").read_text()
+    for start, end in (("    def _crash_tail(", "    def unload(self):"),
+                       ("                        except EngineDied as e:\n", "                        except QueueWaitExpired:")):
+        a, b = source.index(start), text.index(start)
+        text = text[:b] + source[a:source.index(end, a)] + text[text.index(end, b):]
+    for start, end in (("        prompt_retried = False", "        nf_retried = False"),
+                       ("                        retry_prompt = False", "                        nonfinite = False"),
+                       ("                        if retry_prompt:", "                        if nonfinite and not cancel.is_set():")):
+        a = source.index(start)
+        b = text.index(end)
+        text = text[:b] + source[a:source.index(end, a)] + text[b:]
+    return text
+
+
 def integrate_lifecycle(root):
     runtime = root / 'strata_control/runtime.py'
     dest = runtime.with_name(MODULE.name)
@@ -40,7 +58,8 @@ def integrate_lifecycle(root):
 ''')
             runtime.write_text(text)
     server = root / 'serve/server.py'
-    text = server.read_text()
+    original = server.read_text()
+    text = install_prompt_recovery(original)
     if 'drain_loading_engine' not in text:
         start = text.index('        while True:\n', text.index('        ready_q: queue.Queue = queue.Queue()'))
         end = text.index('        loading.set()\n', start)
@@ -54,6 +73,7 @@ def integrate_lifecycle(root):
             global_sampling.drain_loading_engine(proc)
             raise
 ''' + text[end:]
+    if text != original:
         server.write_text(text)
 
 

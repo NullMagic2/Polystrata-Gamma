@@ -1345,6 +1345,15 @@ class StrataEngine:
         raw = [x.strip() for x in text.splitlines() if x.strip()]
         if not raw:
             return ""
+        # A watchdog report ends with memory statistics and GPU cleanup.
+        # Keep the actual stalled stage and whether the verifier drained.
+        for i in range(len(raw) - 1, -1, -1):
+            if raw[i].startswith("strata serve: no progress for ") and " - stopping the engine" in raw[i]:
+                reason = raw[i].split(" - stopping the engine", 1)[0]
+                releases = [line for line in raw[i+1:] if line.startswith("strata: released the verify window")]
+                if releases and all("the GPU finished in " in line for line in releases):
+                    return reason + " | GPU waits cleared"
+                return reason
         non_launcher = [x for x in raw if not x.startswith("[strata]")]
         picked = (non_launcher or raw)[-max_lines:]
         return " | ".join(picked)[:280]
@@ -1357,6 +1366,12 @@ class StrataEngine:
             rc = self.exit_code()
         status = engine_exit_words(rc) if rc is not None else "process exited; status unavailable"
         tail = self._crash_tail()
+        stall = re.fullmatch(r"strata serve: no progress for (\d+) s during a request \((.+)\)( \| GPU waits cleared)?", tail)
+        if stall:
+            seconds, stage, drained = stall.groups()
+            error = EngineDied(f"The engine stopped after {seconds} seconds without progress while {stage}")
+            error.retry_prompt = bool(drained and stage.startswith("reading the prompt") and "waiting for the GPU" in stage)
+            return error
         return EngineDied(f"the engine stopped unexpectedly ({status})" + (f": {tail}" if tail else ""))
 
     def unload(self):
@@ -6567,6 +6582,7 @@ class Service:
             opening, force = parser.feed(force), None
         tail = ""                                       # the last characters written (the newlines before a call)
         answered, close_retried = False, False          # #1053: content or a call came out; the thinking was closed
+        prompt_retried = False
         nf_retried = False                              # #879: the request was sent again after non-finite logits
         timings, before = None, None                    # this request's timings; the engine's `last` before it
         recovery_count, reasoning_text, repeat_coverage = 0, "", 0.0
@@ -6723,6 +6739,7 @@ class Service:
                         correction = None
                         recover_prompt = None
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
+                        retry_prompt = False
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
                         opens = False                   # the thinking is over: write the forced call's opening
                         try:
@@ -6819,9 +6836,15 @@ class Service:
                         except EngineNonFinite:
                             nonfinite = True
                         except EngineDied as e:
-                            finish = "error"
-                            self._say_died(e)
-                            raise
+                            # A single-request engine owns the FIFO here. Only replay
+                            # an untouched prompt after the watchdog drained the GPU.
+                            if (getattr(e, "retry_prompt", False) and not prompt_retried and n == 0
+                                    and not par and not emb and not cancel.is_set()):
+                                retry_prompt = True
+                            else:
+                                finish = "error"
+                                self._say_died(e)
+                                raise
                         except QueueWaitExpired:
                             finish = "error"
                             timed_out = True
@@ -6853,6 +6876,16 @@ class Service:
                             prompt = prompt + seg + extra
                             max_new -= len(extra)
                             yield "gamma_follow_up", message
+                            continue
+                        if retry_prompt:
+                            if cancel.is_set():
+                                break
+                            prompt_retried = True
+                            del segments[segments_before:]
+                            print("[strata] GPU stalled reading the prompt. Reloading to retry once.", flush=True)
+                            self.ensure_loaded()
+                            if cancel.is_set():
+                                break
                             continue
                         if nonfinite and not cancel.is_set():
                             # #879: the engine emitted none of the poisoned window's tokens and reads its next prompt
