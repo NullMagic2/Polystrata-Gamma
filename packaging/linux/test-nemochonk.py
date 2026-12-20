@@ -116,6 +116,25 @@ class NemoChonkTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "MTP"):
                 nemochonk.prepare(self.root, self.root, self.hw, args, "")
 
+    def test_unsloth_mxfp4_shards_use_maya_l(self):
+        model = "hf-0123456789abcdef"
+        tag = "nemochonk-" + model
+        pack = self.root / "packs" / tag / "tokenizer"
+        pack.mkdir(parents=True)
+        for name in ("tokenizer.json", "chat_template.jinja", "merges.txt", "token_type.json", "vocab.json"):
+            (pack / name).touch()
+        for i in (1, 2):
+            (self.root / f"NemoChonk-UD-Q4_K_XL-{i:05}-of-00002.gguf").touch()
+        args = dict(family="nemochonk", model=model, confirm=True, gguf_dir=str(self.root), mtp="on")
+        with patch("nemochonk.subprocess.run") as run:
+            run.return_value.returncode = 0
+            nemochonk.prepare(self.root, self.root, self.hw, args, "")
+        cfg = json.loads((self.root / f"strata-{tag}.json").read_text())
+        self.assertEqual(Path(cfg["exe"]), self.root / "engine-poly/maya-l/maya-nemochonk")
+        self.assertTrue(cfg["nemo_k"])
+        self.assertEqual(cfg["drafting"], "mtp")
+        self.assertIn("--info", run.call_args.args[0])
+
     def test_tekken(self):
         self.assertEqual(regex.findall(TEKKEN_NUM3_PATTERN, "1234567"), ["1", "234", "567"])
         path = self.root / "chat_template.jinja"

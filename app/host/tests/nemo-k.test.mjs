@@ -14,7 +14,14 @@ const config = {model_name:'nemochonk-hf-78117092dad11f72', backend:'hip', arch:
 test('NemoChonk Hub installs and catalog shard names select only compatible K formats',()=>{
   assert.ok(nemoK(config));
   assert.ok(nemoK({...config,args:['--model','mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q6_K.gguf-00001-of-00006.gguf']}));
-  for (const quant of ['Q3_K_M','Q5_K_M','IQ4_XS','Q8_0','MXFP4_MOE'])
+  for (const quant of ['UD-Q4_K_XL','UD-Q8_K_XL']) {
+    const saved = {...config,args:['--model',file.replace('Q4_K_M',quant)]};
+    configureNemoK(saved);
+    assert.equal(saved.exe,'/app/engine-poly/maya-l/maya-nemochonk');
+    assert.equal(saved.drafting,'off');
+    assert.equal(saved.nemo_mtp,undefined);
+  }
+  for (const quant of ['UD-Q5_K_XL','Q3_K_M','Q5_K_M','IQ4_XS','Q8_0','MXFP4_MOE'])
     assert.equal(nemoK({...config,args:['--model',file.replace('Q4_K_M',quant)]}),false);
   assert.equal(nemoK({...config,arch:'qwen4exp'}),false);
 });

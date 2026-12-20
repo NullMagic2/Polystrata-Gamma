@@ -6,6 +6,7 @@ import {homedir} from 'node:os';
 import {basename, join, resolve, sep} from 'node:path';
 import {groupedModelFiles, checkHeader} from './hugging-face.mjs';
 import {readGGUF} from './gguf.mjs';
+import {nemoKFile} from './model-resources.mjs';
 import {customLabel} from './local-models.mjs';
 
 const entries = dir => readdir(dir, {withFileTypes:true}).catch(() => []);
@@ -102,7 +103,7 @@ export async function studioLibrary(preview, options) {
     const pick=nemo ? {family:arch,model:'studio-'+id} :
       await compatiblePick(preview,paths[0]).catch(()=>null);
     if (!pick) continue;
-    const nemoK=nemo && /(?:^|[-_.])(?:UD-Q8_K_XL|Q4_K(?:_[MS])?|Q6_K)(?:[.-]|$)/i.test(name);
+    const nemoK=nemo && nemoKFile(name);
     rows.push({model:pick.family+'-studio-'+id,model_name:name,display_name:customLabel(name),
       base_family:pick.family,base_model:pick.model,custom:true,custom_bytes:bytes,diskGb:bytes/2**30,
       ready:true,context:32768,images:'off',nemoK,studioId:id});

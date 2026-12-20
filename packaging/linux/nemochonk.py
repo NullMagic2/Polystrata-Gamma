@@ -96,8 +96,8 @@ def prepare(root, install, hw, args, runtime):
             raise ValueError(f"Missing or incomplete model file: {file.name}")
     first = files[0]
     k_quant = bool(re.search(r"(?:^|[-_.])Q(?:4_K(?:_[MS])?|6_K)(?:[.-]|$)", first.name, re.I))
-    # The Unsloth UD-Q8_K_XL conversion has MXFP4 routed experts.
-    if re.search(r"[-_.]UD-Q8_K_XL[.-]", first.name, re.I):
+    # These two Unsloth conversions use MXFP4 routed experts.
+    if re.search(r"(?:^|[-_.])UD-Q[48]_K_XL[.-]", first.name, re.I):
         k_quant = True
     exe = engine(root, "nemochonk-maya" if k_quant else family)
     env = dict(os.environ, LD_LIBRARY_PATH=os.pathsep.join(filter(None, [str(runtime), os.getenv("LD_LIBRARY_PATH")])))

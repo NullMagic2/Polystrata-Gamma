@@ -114,12 +114,16 @@ export async function preparePolyReader(config,kind,engineDir,{signal,progress=(
   return {exe,model,mmproj,gpu:false,threads:4,max_tokens:config.vision?.max_tokens ?? 300,elastic:true};
 }
 
+export function nemoKFile(name) {
+  return /(?:^|[-_.])(?:UD-Q[48]_K_XL|Q4_K(?:_[MS])?|Q6_K)(?:[.-]|$)/i.test(basename(name));
+}
+
 // Includes pre-upgrade Hub installs, whose model_name is an opaque hf- id.
 export function nemoK(config) {
   if (config.arch !== 'nemochonk' || config.backend !== 'hip') return false;
   if (config.nemo_k === true) return true;
   const i = config.args?.indexOf('--model') ?? -1;
-  return i >= 0 && /(?:^|[-_.])(?:UD-Q8_K_XL|Q4_K(?:_[MS])?|Q6_K)(?:[.-]|$)/i.test(basename(config.args[i+1] ?? ''));
+  return i >= 0 && nemoKFile(config.args[i+1] ?? '');
 }
 
 function nemoHead(config) {
