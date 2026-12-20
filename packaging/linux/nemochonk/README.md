@@ -8,7 +8,19 @@ For **Maya-L MXFP4**, choose the separate Maya-L entry in the catalog or use [th
 
 For **vision on UD-Q8_K_XL, Q4_K and Q6_K**, enable image reading in Models and reload. Gamma verifies and reuses Unsloth’s `mmproj-F16.gguf` beside the shards or one folder above them, including Studio snapshots. If missing, it downloads one shared 3.34 GB projector on first use. Disabling image reading skips both the download and the encoder. Maya-L MXFP4 keeps its own BF16 projector.
 
-For **NemoChonk Preview Q4_K_M and Q6_K** on one gfx1100 GPU, keep your installed GGUF shards. Choose **Models → Drafting → MTP** and load the model. Gamma retrieves a 1.88 GB range from the pinned Maya-L second shard, builds a shared external GGUF head and checks its geometry with Maya. Auto reuses a downloaded head. Off skips the head. The model files and the separate Maya-L installation are independent. For a synthetic CPU and GPU comparison, run `python3 maya-l/test-k.py PATH_TO_EXTRACTED_MAYA_SOURCE PATH_TO_ENGINE` with NumPy installed. The test covers GPU-resident, hybrid and staged routed experts, with and without the external head.
+For **NemoChonk Preview Q4_K_M and Q6_K** on one gfx1100 GPU, keep your installed GGUF shards. Choose **Models → Drafting → MTP** and load the model. Gamma retrieves a 1.88 GB range from the pinned Maya-L second shard, builds a shared external GGUF head and checks its geometry with Maya. Auto reuses a downloaded head. Off skips the head. The model files and the separate Maya-L installation are independent. For a synthetic CPU and GPU comparison, run `python3 maya-l/test-k.py PATH_TO_EXTRACTED_MAYA_SOURCE PATH_TO_ENGINE` with NumPy installed. The test covers GPU-resident, hybrid, mixed RAM/SSD and staged routed experts, with and without the external head. Run it on an idle GPU. Use `--cpu-only` when the GPU is in use.
+
+### Hybrid expert scheduling
+
+Gamma adapts [Strata’s resident-first scheduling](https://github.com/Niko1221/Strata/commit/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2) for the Maya-L GGUF engine. It queues GPU work before building the CPU expert pointer lists. The hybrid path counts expert hits during routing and reuses the same IDs for SSD reads. It also adopts [Strata’s bounded spin wait](https://github.com/Niko1221/Strata/commit/70cb1dd8d8af7c15cb5eca30660d1498a1204c59) and [affinity-aware loading](https://github.com/Niko1221/Strata/commit/ffb5620f0512bcc8ca574b7c9519b6e1c67804a9).
+
+To test the worker pool and loader on Linux, set `src` to a copy of the pinned Maya checkout with `maya-l/gamma.patch` applied. Run these commands from this directory.
+
+```sh
+c++ -O2 -std=c++17 -pthread -I"$src/src/nemochonk" maya-l/test-workers.cpp "$src/src/nemochonk/nc_threads.cpp" -o "$src/test-workers"
+"$src/test-workers"
+```
+
 
 On a single-socket system, Maya-L can read experts outside VRAM directly from the memory-mapped GGUF files. The CPU processes these experts while the GPU handles resident experts. Gamma lets Maya-L choose the RAM budget even when Slate or split files prevent registering the entire model with HIP. In the engine startup log, check the expert counts under VRAM, RAM and SSD to see the chosen placement.
 
