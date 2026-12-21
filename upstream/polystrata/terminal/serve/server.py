@@ -5643,6 +5643,12 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
                 raise ValueError("Maya-L supports Auto, MTP or Off.")
             # The server already masks HIP devices to the selected card.
             launch.extend(["--backend", "hip", "--gpus", "0", "--drafting", mode])
+            if "--kv" in args:
+                launch.extend(["--kv", value("--kv", "auto")])
+            elif context > 32768:
+                # At 64K-256K+ contexts, Q8 KV halves KV VRAM (e.g. 2.20 -> 1.10 GiB at 204.8K),
+                # giving ~450-500 more hot MoE experts resident VRAM slots on 24 GiB GPUs.
+                launch.extend(["--kv", "q8"])
             if mode != "off" and cfg.get("nemo_mtp"):
                 launch.extend(["--mtp", cfg["nemo_mtp"]])
             if cfg.get("vision"):

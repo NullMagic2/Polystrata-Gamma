@@ -301,6 +301,10 @@ public:
         return ab + one_ + step * double(t - 1);
     }
 
+    void set_default_min_slope(double s) {
+        if (s > 0.0 && s < 0.9) default_min_slope_ = s;
+    }
+
     /// Online calibrated per-position multiplier for depth `d` (0-based draft depth).
     double depth_cal(int d) const { return cal(std::clamp(d, 0, kMaxD - 1)); }
 
@@ -422,17 +426,18 @@ private:
             }
         if (hi >= 2 && one_ > 0.0) {
             const double slope = (ms_[hi] - one_) / double(hi - 1);
-            static const double min_slope = [] {
+            static const double env_slope = [] {
                 const char* v = std::getenv("STRATA_POLY_DCUT_MIN_SLOPE");
                 if (v && *v) {
                     const double x = std::atof(v);
                     if (x > 0.0 && x < 0.9) return x;
                 }
-                return 0.16;
+                return -1.0;
             }();
+            const double min_slope = env_slope > 0.0 ? env_slope : default_min_slope_;
             return std::clamp(slope, min_slope * one_, 0.95 * one_);
         }
-        return 0.25 * one_;
+        return (default_min_slope_ < 0.16 ? std::max(default_min_slope_ * 1.5, 0.06) : 0.25) * one_;
     }
     // what a round with a window of t tokens takes: as measured, or a token more than the next shorter one
     double round_ms(int t) const {
@@ -460,6 +465,7 @@ private:
     int asked_ = 0;
     double round_ask_ms_ = 0.0;
     double one_ = 1.0, more_ = kUnmeasured, sure_ = 1.0, tokens_ = 1.0;
+    double default_min_slope_ = 0.16;
 };
 
 }  // namespace strata::poly

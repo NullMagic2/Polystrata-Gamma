@@ -1,8 +1,7 @@
-diff --git a/src/nemochonk/gpu/nc_gpu_backend.cu b/src/nemochonk/gpu/nc_gpu_backend.cu
-index ae661f4..1d6d9d7 100644
---- a/src/nemochonk/gpu/nc_gpu_backend.cu
-+++ b/src/nemochonk/gpu/nc_gpu_backend.cu
-@@ -19538,6 +19538,7 @@ struct LayerGpu {
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' a/src/nemochonk/gpu/nc_gpu_backend.cu b/src/nemochonk/gpu/nc_gpu_backend.cu
+--- a/src/nemochonk/gpu/nc_gpu_backend.cu	2026-12-20 20:24:12.000000000 -0300
++++ b/src/nemochonk/gpu/nc_gpu_backend.cu	2026-12-21 17:43:27.100201857 -0300
+@@ -19538,6 +19538,7 @@
      uint64_t up_stride = 0, dn_stride = 0;
      bool has_ssd = false;
      bool has_host_stage = false;
@@ -10,12 +9,12 @@ index ae661f4..1d6d9d7 100644
      bool cpu_in_place = false;
      nc::PrefillStageCost prefill_stage_cost{};
  
-@@ -21991,6 +21992,42 @@ class cuda_backend final : public backend {
+@@ -21991,6 +21992,42 @@
                                  const size_t ub = (size_t) n_ram * l.up_stride;
                                  const size_t db = (size_t) n_ram * l.dn_stride;
                                  ensure_moe_cpu_pools();
 +                                const int nh = moe_numa_n_;
-+                                const bool use_mmap_ram = (nh == 1) && (env_flag("MAYA_NC_CPU_COPY") != 1) &&
++                                const bool use_mmap_ram = (nh == 1) && (env_flag("MAYA_NC_CPU_MMAP") == 1) &&
 +                                                          (lead_pcie_pct_ == 0) && (n_rh_pcie_layer == 0) &&
 +                                                          (l.h_up_src != nullptr) && (l.h_dn_src != nullptr);
 +                                if (use_mmap_ram) {
@@ -53,7 +52,7 @@ index ae661f4..1d6d9d7 100644
                                  auto alloc_aligned64 = [](size_t bytes) -> uint8_t * {
                                      void * p = nullptr;
                                      const size_t sz = bytes ? bytes : 64u;
-@@ -22004,7 +22041,6 @@ class cuda_backend final : public backend {
+@@ -22004,7 +22041,6 @@
  #endif
                                      return reinterpret_cast<uint8_t *>(p);
                                  };
@@ -61,7 +60,7 @@ index ae661f4..1d6d9d7 100644
                                  const uint64_t up_ps = l.up_stride / (uint64_t) nh;
                                  const uint64_t dn_ps = l.dn_stride / (uint64_t) nh;
                                  bool alloc_ok = true;
-@@ -22169,6 +22205,7 @@ class cuda_backend final : public backend {
+@@ -22169,6 +22205,7 @@
  #endif
                                      }
                                  }
@@ -69,7 +68,7 @@ index ae661f4..1d6d9d7 100644
                              } else
                              {
                                  uint32_t got_ram = 0;
-@@ -22687,7 +22724,19 @@ class cuda_backend final : public backend {
+@@ -22687,7 +22724,19 @@
              }
  #if defined(MAYA_USE_HIP)
              const int sdma_env = env_flag("MAYA_NC_SDMA_STAGE");
@@ -90,7 +89,7 @@ index ae661f4..1d6d9d7 100644
                  devs_.size() == 1 && !devs_[0].integrated && !devs_[0].uma_direct &&
                  max_exp_pair_bytes > 0 && dev_exp_total[0] > vram_exp_rem[0]) {
                  const uint64_t pair_b = max_exp_pair_bytes;
-@@ -22751,6 +22800,11 @@ class cuda_backend final : public backend {
+@@ -22751,6 +22800,11 @@
              }
              ram_budget = apply_host_ram_caps(ram_budget, opt.ram_gb, ram_experts_unpinned,
                                               host_pin_limit_bytes(), host_commit_limit_bytes());
@@ -102,7 +101,7 @@ index ae661f4..1d6d9d7 100644
              if (exp_ram_pct >= 0) {
                  const uint64_t pct_ram = mul_div_u64(total_exp_bytes, (uint64_t) exp_ram_pct, 100ull);
                  ram_budget = std::min(ram_budget, pct_ram);
-@@ -25706,7 +25760,9 @@ class cuda_backend final : public backend {
+@@ -25706,7 +25760,9 @@
                                  return;
                              }
                              for (int X = 0; X < l.ram_n_parts; ++X) {
@@ -113,7 +112,17 @@ index ae661f4..1d6d9d7 100644
                                      need_map = true;
                                      return;
                                  }
-@@ -29256,6 +29312,8 @@ class cuda_backend final : public backend {
+@@ -27104,6 +27160,9 @@
+     uint64_t promote_tok_acc_ = 0;
+     uint64_t promote_step_ = 0;
+     size_t   promote_cursor_ = 0;
++    uint64_t eprof_routed_toks_ = 0;
++    uint64_t eprof_last_save_toks_ = 0;
++    int      cpu_moe_cold_rebalance_stage_ = 0;
+     uint64_t host_vram_hits_ = 0;
+     uint64_t host_vram_lookups_ = 0;
+     uint64_t host_ram_hits_ = 0;
+@@ -29256,6 +29315,8 @@
              if (n_in % 32) { throw error("MXFP4 matrix with n_in not a multiple of 32"); }
              gemv_mxfp4_kernel<<<blocks, 256, 0, st>>>(p, x, y, n_out, n_in);
              if (relu2) { clamped_relu2_kernel<<<grid_for(n_out, 256), 256, 0, st>>>(y, n_out, 16.0f); }
@@ -122,7 +131,7 @@ index ae661f4..1d6d9d7 100644
          } else if (iq_gpu_is_iq_or_k(w.type) && ws != nullptr && (n_in % 256) == 0) {
              if (!reuse_q || ws->q8_x_src != x || ws->q8_x_T != 1 || ws->q8_x_nin != n_in) {
                  quant_x_q8_kernel<<<dim3((unsigned) (n_in >> 5), 1u, 1u), 32, 0, st>>>(x, n_in, ws->xq, ws->xd, n_in);
-@@ -29288,6 +29346,22 @@ class cuda_backend final : public backend {
+@@ -29288,6 +29349,22 @@
              }
          };
  #if !defined(MAYA_USE_SYCL)
@@ -145,7 +154,7 @@ index ae661f4..1d6d9d7 100644
          if (ws.has_wmma && (w.type == T_Q8_0 || w.type == T_BF16) && T > 8 && (n_in % 32) == 0) {
  #if defined(MAYA_USE_HIP)
              bool relu2_done = false;
-@@ -29928,6 +30002,8 @@ class cuda_backend final : public backend {
+@@ -29928,6 +30005,8 @@
                          }
                      }
                  }
@@ -154,7 +163,7 @@ index ae661f4..1d6d9d7 100644
              } else if (iq_gpu_is_iq_or_k(w.type) && (n_in % 256) == 0) {
                  if (!reuse_q || T > 8 || t0 > 0 || ws.q8_x_src != xb || ws.q8_x_T != b || ws.q8_x_nin != n_in) {
                      quant_x_q8_kernel<<<dim3((unsigned) (n_in >> 5), (unsigned) b, 1u), 32, 0, st>>>(
-@@ -29944,11 +30020,33 @@ class cuda_backend final : public backend {
+@@ -29944,11 +30023,33 @@
          }
      }
  
@@ -189,7 +198,7 @@ index ae661f4..1d6d9d7 100644
          Q8MultiBatch mb{};
          mb.n_proj = n_proj;
          int cur_blk = 0;
-@@ -31475,7 +31573,7 @@ class cuda_backend final : public backend {
+@@ -31475,7 +31576,7 @@
              p.cum_out[0] = 0; p.cum_out[1] = p.n_out[0]; p.cum_out[2] = p.n_out[0] + p.n_out[1];
              fused_rl = try_launch_bf16_fused(w, p, w.shortcut, (int) E_, (int) E_, T, st);
          }
@@ -198,7 +207,7 @@ index ae661f4..1d6d9d7 100644
              const DevMat * mats[2] = {&l.ffn_gate_inp, &l.ffn_latent_down};
              float *        ys[2]   = {w.router_logits, w.ov_latent};
              const int      yst[2]  = {(int) n_exp_, (int) L_};
-@@ -32226,7 +32324,7 @@ class cuda_backend final : public backend {
+@@ -32226,7 +32327,7 @@
              p.cum_out[0] = 0; p.cum_out[1] = p.n_out[0]; p.cum_out[2] = p.n_out[0] + p.n_out[1];
              fused_rl = try_launch_bf16_fused(w, p, w.shortcut, (int) E_, (int) E_, T, st);
          }
@@ -207,7 +216,7 @@ index ae661f4..1d6d9d7 100644
              const DevMat * mats[2] = {&l.ffn_gate_inp, &l.ffn_latent_down};
              float *        ys[2]   = {w.router_logits, w.latent};
              const int      yst[2]  = {(int) n_exp_, (int) L_};
-@@ -32869,7 +32967,7 @@ class cuda_backend final : public backend {
+@@ -32869,7 +32970,7 @@
              p.cum_out[0] = 0; p.cum_out[1] = p.n_out[0]; p.cum_out[2] = p.n_out[0] + p.n_out[1];
              fused_rl = try_launch_bf16_fused(w, p, w.shortcut, (int) E_, (int) E_, T, st);
          }
@@ -216,7 +225,7 @@ index ae661f4..1d6d9d7 100644
              const DevMat * mats[2] = {&l.ffn_gate_inp, &l.ffn_latent_down};
              float *        ys[2]   = {w.router_logits, w.ov_latent};
              const int      yst[2]  = {(int) n_exp_, (int) L_};
-@@ -35806,6 +35904,8 @@ class cuda_backend final : public backend {
+@@ -35806,6 +35907,8 @@
              if (mtp_token_embd_.type == T_Q8_0) {
                  embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1u), 256, 0, st0>>>(
                      mtp_token_embd_.d, mtp_token_embd_.rb, w.d_tokens, w.x, (int) E_, 1);
@@ -225,7 +234,7 @@ index ae661f4..1d6d9d7 100644
              } else if (mtp_token_embd_.type == T_Q6_K) {
                  iq_gpu_launch_embed_tokens_q6_k(mtp_token_embd_.d, mtp_token_embd_.rb, w.d_tokens, w.x, (int) E_, 1, T, st0);
              } else if (mtp_token_embd_.type == T_BF16) {
-@@ -35835,6 +35935,8 @@ class cuda_backend final : public backend {
+@@ -35835,6 +35938,8 @@
              if (mtp_token_embd_.type == T_Q8_0) {
                  embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1u), 256, 0, st0>>>(
                      w.embd_row_d, mtp_token_embd_.rb, w.d_iota, w.x, (int) E_, 1);
@@ -234,7 +243,7 @@ index ae661f4..1d6d9d7 100644
              } else if (mtp_token_embd_.type == T_Q6_K) {
                  iq_gpu_launch_embed_tokens_q6_k(w.embd_row_d, mtp_token_embd_.rb, w.d_iota, w.x, (int) E_, 1, T, st0);
              } else if (mtp_token_embd_.type == T_BF16) {
-@@ -35873,6 +35975,8 @@ class cuda_backend final : public backend {
+@@ -35873,6 +35978,8 @@
                  }
                  if (mtp_token_embd_.type == T_Q8_0) {
                      embed_row_q8_0_kernel<<<grid_for((int) (E_ / 32), 256), 256, 0, st0>>>(row_d, w.x + (size_t) t * E_, (int) E_);
@@ -243,7 +252,7 @@ index ae661f4..1d6d9d7 100644
                  } else if (mtp_token_embd_.type == T_Q6_K) {
                      iq_gpu_launch_embed_q6_k(row_d, w.x + (size_t) t * E_, (int) E_, 1, st0);
                  } else if (mtp_token_embd_.type == T_BF16) {
-@@ -36028,6 +36132,8 @@ class cuda_backend final : public backend {
+@@ -36028,6 +36135,8 @@
              if (mtp_token_embd_.type == T_Q8_0) {
                  embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, sst>>>(
                      mtp_token_embd_.d, mtp_token_embd_.rb, w.d_tokens, w.x, (int) E_, 1);
@@ -252,7 +261,7 @@ index ae661f4..1d6d9d7 100644
              } else if (mtp_token_embd_.type == T_Q6_K) {
                  iq_gpu_launch_embed_tokens_q6_k(mtp_token_embd_.d, mtp_token_embd_.rb, w.d_tokens, w.x, (int) E_, 1, T, sst);
              } else if (mtp_token_embd_.type == T_BF16) {
-@@ -37094,6 +37200,8 @@ class cuda_backend final : public backend {
+@@ -37094,6 +37203,8 @@
                  if (mtp_token_embd_.type == T_Q8_0) {
                      embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d0.stream>>>(
                          mtp_token_embd_.d, mtp_token_embd_.rb, d0.ws.d_tokens, d0.ws.x, (int) E_, 1);
@@ -261,7 +270,7 @@ index ae661f4..1d6d9d7 100644
                  } else if (mtp_token_embd_.type == T_Q6_K) {
                      iq_gpu_launch_embed_tokens_q6_k(mtp_token_embd_.d, mtp_token_embd_.rb, d0.ws.d_tokens, d0.ws.x, (int) E_, 1, T, d0.stream);
                  } else if (mtp_token_embd_.type == T_BF16) {
-@@ -37128,6 +37236,9 @@ class cuda_backend final : public backend {
+@@ -37128,6 +37239,9 @@
                      if (mtp_token_embd_.type == T_Q8_0) {
                          embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d0.stream>>>(
                              mtp_token_embd_.d, mtp_token_embd_.rb, d0.ws.d_tokens, d0.ws.x, (int) E_, 1);
@@ -271,7 +280,7 @@ index ae661f4..1d6d9d7 100644
                      } else if (mtp_token_embd_.type == T_Q6_K) {
                          iq_gpu_launch_embed_tokens_q6_k(mtp_token_embd_.d, mtp_token_embd_.rb, d0.ws.d_tokens,
                                                          d0.ws.x, (int) E_, 1, T, d0.stream);
-@@ -37146,6 +37257,12 @@ class cuda_backend final : public backend {
+@@ -37146,6 +37260,12 @@
                              const uint8_t * row = mtp_token_embd_.d + (size_t) tokens[t] * mtp_token_embd_.rb;
                              embed_row_q8_0_kernel<<<grid_for((int) (E_ / 32), 256), 256, 0, d0.stream>>>(
                                  row, d0.ws.x + (size_t) t * E_, (int) E_);
@@ -284,7 +293,7 @@ index ae661f4..1d6d9d7 100644
                          } else if (mtp_token_embd_.type == T_BF16) {
                              const uint16_t * row = reinterpret_cast<const uint16_t *>(mtp_token_embd_.d + (size_t) tokens[t] * mtp_token_embd_.rb);
                              embed_row_bf16_kernel<<<grid_for((int) E_, 256), 256, 0, d0.stream>>>(
-@@ -37757,6 +37874,8 @@ class cuda_backend final : public backend {
+@@ -37757,6 +37877,8 @@
                  if (token_embd_.type == T_Q8_0) {
                      embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d0.stream>>>(
                          token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.x, (int) E_, 1);
@@ -293,7 +302,7 @@ index ae661f4..1d6d9d7 100644
                  } else if (token_embd_.type == T_Q6_K) {
                      iq_gpu_launch_embed_tokens_q6_k(token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.x, (int) E_, 1, T, d0.stream);
                  } else if (token_embd_.type == T_BF16) {
-@@ -37797,6 +37916,8 @@ class cuda_backend final : public backend {
+@@ -37797,6 +37919,8 @@
                      if (token_embd_.type == T_Q8_0) {
                          embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d0.stream>>>(
                              token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.streams, (int) E_, (int) S_);
@@ -302,7 +311,7 @@ index ae661f4..1d6d9d7 100644
                      } else if (token_embd_.type == T_Q6_K) {
                          iq_gpu_launch_embed_tokens_q6_k(token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.streams, (int) E_, (int) S_, T, d0.stream);
                      } else if (token_embd_.type == T_BF16) {
-@@ -37814,6 +37935,12 @@ class cuda_backend final : public backend {
+@@ -37814,6 +37938,12 @@
                          if (token_embd_.type == T_Q8_0) {
                              const uint8_t * row = token_embd_.d + (size_t) tokens[t] * token_embd_.rb;
                              embed_q8_0_kernel<<<grid_for((int) (E_ / 32), 256), 256, 0, d0.stream>>>(row, dst, (int) E_, (int) S_);
@@ -315,7 +324,7 @@ index ae661f4..1d6d9d7 100644
                          } else if (token_embd_.type == T_BF16) {
                              const uint16_t * row = reinterpret_cast<const uint16_t *>(token_embd_.d + (size_t) tokens[t] * token_embd_.rb);
                              embed_bf16_kernel<<<grid_for((int) E_, 256), 256, 0, d0.stream>>>(row, dst, (int) E_, (int) S_);
-@@ -39201,6 +39328,9 @@ class cuda_backend final : public backend {
+@@ -39201,6 +39331,9 @@
                          if (token_embd_.type == T_Q8_0) {
                              embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d0.stream>>>(
                                  token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.streams, (int) E_, (int) S_);
@@ -325,7 +334,7 @@ index ae661f4..1d6d9d7 100644
                          } else if (token_embd_.type == T_Q6_K) {
                              iq_gpu_launch_embed_tokens_q6_k(token_embd_.d, token_embd_.rb, d0.ws.d_tokens,
                                                              d0.ws.streams, (int) E_, (int) S_, T, d0.stream);
-@@ -39292,6 +39422,8 @@ class cuda_backend final : public backend {
+@@ -39292,6 +39425,8 @@
                              if (token_embd_.type == T_Q8_0) {
                                  embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d.stream>>>(
                                      token_embd_.d, token_embd_.rb, d.ws.d_tokens, d.ws.streams, (int) E_, (int) S_);
@@ -334,7 +343,7 @@ index ae661f4..1d6d9d7 100644
                              } else if (token_embd_.type == T_Q6_K) {
                                  iq_gpu_launch_embed_tokens_q6_k(token_embd_.d, token_embd_.rb, d.ws.d_tokens, d.ws.streams, (int) E_, (int) S_, T, d.stream);
                              } else if (token_embd_.type == T_BF16) {
-@@ -39426,6 +39558,9 @@ class cuda_backend final : public backend {
+@@ -39426,6 +39561,9 @@
                      if (token_embd_.type == T_Q8_0) {
                          embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1u), 256, 0, st0>>>(
                              token_embd_.d, token_embd_.rb, d.ws.d_tokens, d.ws.streams, (int) E_, (int) S_);
@@ -344,7 +353,7 @@ index ae661f4..1d6d9d7 100644
                      } else if (token_embd_.type == T_Q6_K) {
                          iq_gpu_launch_embed_tokens_q6_k(token_embd_.d, token_embd_.rb, d.ws.d_tokens,
                                                          d.ws.streams, (int) E_, (int) S_, T, st0);
-@@ -39460,6 +39595,9 @@ class cuda_backend final : public backend {
+@@ -39460,6 +39598,9 @@
                      if (token_embd_.type == T_Q8_0) {
                          embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1u), 256, 0, st0>>>(
                              d.ws.embd_row_d, token_embd_.rb, d.ws.d_iota, d.ws.streams, (int) E_, (int) S_);
@@ -354,7 +363,7 @@ index ae661f4..1d6d9d7 100644
                      } else if (token_embd_.type == T_Q6_K) {
                          iq_gpu_launch_embed_tokens_q6_k(d.ws.embd_row_d, token_embd_.rb, d.ws.d_iota,
                                                          d.ws.streams, (int) E_, (int) S_, T, st0);
-@@ -39502,6 +39640,8 @@ class cuda_backend final : public backend {
+@@ -39502,6 +39643,8 @@
                          }
                          if (token_embd_.type == T_Q8_0) {
                              embed_q8_0_kernel<<<grid_for((int) (E_ / 32), 256), 256, 0, st0>>>(row_d, dst, (int) E_, (int) S_);
@@ -363,10 +372,76 @@ index ae661f4..1d6d9d7 100644
                          } else if (token_embd_.type == T_Q6_K) {
                              iq_gpu_launch_embed_q6_k(row_d, dst, (int) E_, (int) S_, st0);
                          } else if (token_embd_.type == T_BF16) {
-diff --git a/src/nemochonk/gpu/nc_iq_gpu.cu b/src/nemochonk/gpu/nc_iq_gpu.cu
-index ea12366..0c32d37 100644
---- a/src/nemochonk/gpu/nc_iq_gpu.cu
-+++ b/src/nemochonk/gpu/nc_iq_gpu.cu
+@@ -40145,7 +40288,7 @@
+     }
+ 
+     void promote_layer(LayerGpu & l, int max_swaps) {
+-        if (l.ffn != ffn_kind::moe || l.n_vram_slots == 0 || l.n_vram_slots >= n_exp_ || !l.exp_counts_d) {
++        if (l.ffn != ffn_kind::moe || l.n_vram_slots == 0 || l.n_vram_slots >= n_exp_ || !l.exp_counts_d || l.ram_mmap) {
+             return;
+         }
+         DevCtx & d = devs_[(size_t) l.di];
+@@ -40631,6 +40774,57 @@
+ #if !defined(MAYA_USE_SYCL)
+         maybe_promote_rhelper(T);
+ #endif
++        if (T > 0 && !tp_ && !exp_counts_.empty()) {
++            eprof_routed_toks_ += (uint64_t) T;
++            // Cold first-session CPU-MoE warmup: when no .nc_eprof was available at startup, VRAM starts
++            // holding file-order experts 0..N-1 (~24% hit rate). Perform two bounded one-shot batched
++            // RAM<->VRAM hot-expert rebalances (at >=128 and >=640 tokens) so the very first session
++            // jumps to warm VRAM hit rates immediately, then stop so captured decode graphs stay steady.
++            if (!promote_enabled_ && cpu_moe_ && !repeatable_ && !use_vram_stage_ && !mixed_helper_ &&
++                !rhelper_lead_ && hot_order_.empty() && loaded_profile_hits_.empty() &&
++                cpu_moe_cold_rebalance_stage_ < 2 && env_flag("MAYA_NC_EXP_PROMOTE") != 0) {
++                const uint64_t need_toks = (cpu_moe_cold_rebalance_stage_ == 0) ? 128ull : 640ull;
++                if (eprof_routed_toks_ >= need_toks) {
++                    ++cpu_moe_cold_rebalance_stage_;
++                    ++promote_step_;
++                    for (size_t di = 0; di < devs_.size(); ++di) {
++                        cudaSetDevice(devs_[di].runtime);
++                        if (devs_[di].stream) { NCCK(cudaStreamSynchronize(devs_[di].stream)); }
++                        if (devs_[di].copy_d2h_stream) { NCCK(cudaStreamSynchronize(devs_[di].copy_d2h_stream)); }
++                        if (devs_[di].copy_h2d_stream) { NCCK(cudaStreamSynchronize(devs_[di].copy_h2d_stream)); }
++                        NCCK(cudaStreamSynchronize(0));
++                    }
++                    const uint64_t swaps_before = exp_swaps_;
++                    const int max_swaps = 64;
++                    for (auto & l : layers_) { promote_layer(l, max_swaps); }
++                    if (mtp_) { promote_layer(mtp_layer_, max_swaps); }
++                    if (exp_swaps_ > swaps_before) {
++                        for (auto & kv : cpu_moe_layer_graphs_) {
++                            if (kv.second.exec) {
++                                cudaSetDevice(devs_[(size_t) kv.second.di].runtime);
++                                cudaGraphExecDestroy(kv.second.exec);
++                            }
++                        }
++                        cpu_moe_layer_graphs_.clear();
++                        for (auto & kv : cpu_moe_full_graphs_) {
++                            if (kv.second.exec) {
++                                cudaSetDevice(devs_[0].runtime);
++                                cudaGraphExecDestroy(kv.second.exec);
++                            }
++                        }
++                        cpu_moe_full_graphs_.clear();
++                        cudaSetDevice(devs_[0].runtime);
++                    }
++                    save_expert_profile();
++                    eprof_last_save_toks_ = eprof_routed_toks_;
++                }
++            }
++            // Persist .nc_eprof periodically so expert heat survives without waiting for clean QUIT.
++            if (!profile_path_.empty() && eprof_routed_toks_ >= eprof_last_save_toks_ + 2048ull) {
++                save_expert_profile();
++                eprof_last_save_toks_ = eprof_routed_toks_;
++            }
++        }
+         if (!promote_enabled_ || tp_) { return; }
+         // Prefill chunks (T >= 16): warm all layers immediately so decode begins with hot experts in VRAM.
+         if (T >= 16) {
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' a/src/nemochonk/gpu/nc_iq_gpu.cu b/src/nemochonk/gpu/nc_iq_gpu.cu
+--- a/src/nemochonk/gpu/nc_iq_gpu.cu	2026-12-20 20:24:12.000000000 -0300
++++ b/src/nemochonk/gpu/nc_iq_gpu.cu	2026-12-21 15:34:10.133601671 -0300
 @@ -52,6 +52,7 @@
  #include <cstdint>
  #include <cstring>
@@ -375,7 +450,7 @@ index ea12366..0c32d37 100644
  
  namespace nc {
  namespace {
-@@ -68,7 +69,7 @@ static inline int iq_grid_for(int n, int block) { return (n + block - 1) / block
+@@ -68,7 +69,7 @@
  
  __device__ __forceinline__ float iq_load_f16(const uint8_t * p) {
      const uint16_t h = (uint16_t) p[0] | ((uint16_t) p[1] << 8);
@@ -384,7 +459,7 @@ index ea12366..0c32d37 100644
  }
  
  __device__ __forceinline__ uint16_t iq_ld_u16(const uint8_t * p) {
-@@ -369,16 +370,10 @@ __device__ __forceinline__ void iq_decode8_d(const uint8_t * __restrict__ blk, c
+@@ -369,16 +370,10 @@
          iq_q4k_scale_min(blk + 4, ib, sc, mn);
          db    = d_raw    * (float) sc;
          min_v = dmin_raw * (float) mn;
@@ -405,7 +480,7 @@ index ea12366..0c32d37 100644
      } else if constexpr (TYPE == T_Q6_K) {
          const int   hf = ib >> 2;
          const int   qt = ib & 3;
-@@ -388,16 +383,16 @@ __device__ __forceinline__ void iq_decode8_d(const uint8_t * __restrict__ blk, c
+@@ -388,16 +383,16 @@
          const uint8_t * qh    = blk + 128 + 32 * hf + 8 * l;
          const int       ql_sh = (qt & 2) ? 4 : 0;
          const int       qh_sh = 2 * qt;
@@ -432,7 +507,7 @@ index ea12366..0c32d37 100644
      }
      (void) s_tab; (void) dmin_raw;
  }
-@@ -1229,6 +1224,144 @@ __global__ __launch_bounds__(256, 2) void moe_iq_grouped_wmma_128x64_k64_kernel(
+@@ -1229,6 +1224,144 @@
          if (c0 + 64 < p1) { __syncthreads(); }
      }
  }
@@ -577,7 +652,7 @@ index ea12366..0c32d37 100644
  #endif
  
  // ================================================================================================
-@@ -1596,6 +1729,328 @@ __global__ void gemm_iq_dp4a_tile_kernel(const uint8_t * __restrict__ W,
+@@ -1596,6 +1729,328 @@
      }
  }
  
@@ -906,7 +981,7 @@ index ea12366..0c32d37 100644
  __global__ void embed_q6_k_kernel(const uint8_t * __restrict__ row, float * __restrict__ dst, int E, int S) {
      const int nb256 = E >> 8;
      const int tid   = (int) blockIdx.x * (int) blockDim.x + (int) threadIdx.x;
-@@ -2047,6 +2502,21 @@ void launch_down_grouped_wmma_impl(const uint8_t * W, const uint8_t * const * ta
+@@ -2047,6 +2502,21 @@
          wts, nullptr, x_bf16, nullptr, slot_out);
      NC_IQ_CK(cudaGetLastError());
  }
@@ -928,7 +1003,7 @@ index ea12366..0c32d37 100644
  #endif
  
  #if !defined(MAYA_USE_HIP) && !defined(MAYA_USE_SYCL)
-@@ -2339,6 +2809,89 @@ void iq_gpu_launch_dense_dp4a(uint32_t type, const uint8_t * W, const void * xq,
+@@ -2339,6 +2809,89 @@
      NC_IQ_DISPATCH(type, launch_dense_dp4a_impl, W, reinterpret_cast<const int8_t *>(xq), xd, y, y_stride, n_out, n_in, T, relu2, st);
  }
  
@@ -1018,11 +1093,10 @@ index ea12366..0c32d37 100644
  void iq_gpu_launch_embed_q6_k(const uint8_t * row_d, float * dst, int E, int S, void * stream) {
      if (E <= 0 || S <= 0) { return; }
      if ((E & 255) != 0) { throw nc::error("nc_iq_gpu: E must be a multiple of 256 for Q6_K embedding"); }
-diff --git a/src/nemochonk/gpu/nc_iq_gpu.h b/src/nemochonk/gpu/nc_iq_gpu.h
-index c9ebc8d..532e213 100644
---- a/src/nemochonk/gpu/nc_iq_gpu.h
-+++ b/src/nemochonk/gpu/nc_iq_gpu.h
-@@ -94,7 +94,34 @@ void iq_gpu_launch_dense_dp4a(uint32_t type, const uint8_t * W, const void * xq,
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' a/src/nemochonk/gpu/nc_iq_gpu.h b/src/nemochonk/gpu/nc_iq_gpu.h
+--- a/src/nemochonk/gpu/nc_iq_gpu.h	2026-12-20 20:24:12.000000000 -0300
++++ b/src/nemochonk/gpu/nc_iq_gpu.h	2026-12-21 15:33:09.322669243 -0300
+@@ -94,7 +94,34 @@
                                float * y, int y_stride, int n_out, int n_in, int T,
                                bool relu2, void * stream);
  
@@ -1058,10 +1132,9 @@ index c9ebc8d..532e213 100644
  void iq_gpu_launch_embed_q6_k(const uint8_t * row_d, float * dst, int E, int S, void * stream);
  void iq_gpu_launch_embed_tokens_q6_k(const uint8_t * table_d, uint64_t rb, const int32_t * d_tokens,
                                       float * dst, int E, int S, int T, void * stream);
-diff --git a/src/nemochonk/gpu/nc_tiers.h b/src/nemochonk/gpu/nc_tiers.h
-index 12d97f6..d3f5475 100644
---- a/src/nemochonk/gpu/nc_tiers.h
-+++ b/src/nemochonk/gpu/nc_tiers.h
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' a/src/nemochonk/gpu/nc_tiers.h b/src/nemochonk/gpu/nc_tiers.h
+--- a/src/nemochonk/gpu/nc_tiers.h	2026-12-20 20:24:12.000000000 -0300
++++ b/src/nemochonk/gpu/nc_tiers.h	2026-12-21 15:31:09.294797155 -0300
 @@ -30,6 +30,9 @@
  #include <malloc.h>
  #else
@@ -1072,7 +1145,7 @@ index 12d97f6..d3f5475 100644
  #include <sys/mman.h>
  #include <sys/stat.h>
  #include <unistd.h>
-@@ -603,6 +606,17 @@ struct SsdCopyJob {
+@@ -603,6 +606,17 @@
      size_t          nbytes = 0;
  };
  
@@ -1090,7 +1163,7 @@ index 12d97f6..d3f5475 100644
  inline void run_ssd_jobs(const std::vector<SsdCopyJob> & jobs, bool drop_mmap) {
      if (jobs.empty()) { return; }
      auto run_one = [drop_mmap](const SsdCopyJob & j) {
-@@ -612,12 +626,11 @@ inline void run_ssd_jobs(const std::vector<SsdCopyJob> & jobs, bool drop_mmap) {
+@@ -612,12 +626,11 @@
          std::memcpy(j.dst, j.mmap_src, j.nbytes);
          if (drop_mmap) { drop_clean_pages(j.mmap_src, j.nbytes); }
      };
@@ -1105,10 +1178,9 @@ index 12d97f6..d3f5475 100644
      std::vector<std::thread> th;
      th.reserve(nt);
      for (size_t t = 0; t < nt; ++t) {
-diff --git a/src/nemochonk/gpu/nc_vision_gpu.cu b/src/nemochonk/gpu/nc_vision_gpu.cu
-index 2474831..599996a 100644
---- a/src/nemochonk/gpu/nc_vision_gpu.cu
-+++ b/src/nemochonk/gpu/nc_vision_gpu.cu
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' a/src/nemochonk/gpu/nc_vision_gpu.cu b/src/nemochonk/gpu/nc_vision_gpu.cu
+--- a/src/nemochonk/gpu/nc_vision_gpu.cu	2026-12-20 20:24:12.000000000 -0300
++++ b/src/nemochonk/gpu/nc_vision_gpu.cu	2026-12-21 15:31:07.995820929 -0300
 @@ -18,6 +18,7 @@
  #include <cuda_runtime.h>
  
@@ -1117,7 +1189,7 @@ index 2474831..599996a 100644
  #include <cmath>
  #include <cstdint>
  #include <cstring>
-@@ -454,6 +455,22 @@ uint16_t f32_to_bf16_rn(float v) {
+@@ -454,6 +455,22 @@
      return (uint16_t) (u >> 16);
  }
  
@@ -1140,7 +1212,7 @@ index 2474831..599996a 100644
  bool upload_weight_bf16(const gguf_tensor & t, uint16_t * d_buf, std::vector<uint16_t> & h_tmp,
                          cudaStream_t st, std::string & err) {
      if (t.type == T_BF16) {
-@@ -461,9 +478,13 @@ bool upload_weight_bf16(const gguf_tensor & t, uint16_t * d_buf, std::vector<uin
+@@ -461,9 +478,13 @@
          if (e != cudaSuccess) { err = std::string("cudaMemcpyAsync(bf16): ") + cudaGetErrorString(e); return false; }
          return true;
      }
@@ -1157,11 +1229,10 @@ index 2474831..599996a 100644
      const cudaError_t e = cudaMemcpyAsync(d_buf, h_tmp.data(), h_tmp.size() * sizeof(uint16_t),
                                            cudaMemcpyHostToDevice, st);
      if (e != cudaSuccess) { err = std::string("cudaMemcpyAsync(conv->bf16): ") + cudaGetErrorString(e); return false; }
-diff --git a/src/nemochonk/nc_cpu_iq_moe.cpp b/src/nemochonk/nc_cpu_iq_moe.cpp
-index 63947d9..7f74d47 100644
---- a/src/nemochonk/nc_cpu_iq_moe.cpp
-+++ b/src/nemochonk/nc_cpu_iq_moe.cpp
-@@ -2463,6 +2463,11 @@ void iq_moe_cpu_batch(thread_pool * const * pools, int n_pools, CpuIqMoeScratch
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' a/src/nemochonk/nc_cpu_iq_moe.cpp b/src/nemochonk/nc_cpu_iq_moe.cpp
+--- a/src/nemochonk/nc_cpu_iq_moe.cpp	2026-12-20 20:24:12.000000000 -0300
++++ b/src/nemochonk/nc_cpu_iq_moe.cpp	2026-12-21 15:37:31.258939094 -0300
+@@ -2463,6 +2463,11 @@
      if ((L & 255) != 0 || (Fx & 255) != 0) {
          throw nc::error("iq_moe_cpu_batch: L and Fx must be multiples of 256");
      }
@@ -1173,10 +1244,9 @@ index 63947d9..7f74d47 100644
      const int n_pairs = exp_off[n_uniq];
      if (n_pairs <= 0) { return; }
  
-diff --git a/src/nemochonk/nc_cpu_moe.cpp b/src/nemochonk/nc_cpu_moe.cpp
-index af04f86..1924cf3 100644
---- a/src/nemochonk/nc_cpu_moe.cpp
-+++ b/src/nemochonk/nc_cpu_moe.cpp
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' a/src/nemochonk/nc_cpu_moe.cpp b/src/nemochonk/nc_cpu_moe.cpp
+--- a/src/nemochonk/nc_cpu_moe.cpp	2026-12-20 20:24:12.000000000 -0300
++++ b/src/nemochonk/nc_cpu_moe.cpp	2026-12-21 15:37:30.926945382 -0300
 @@ -9,6 +9,9 @@
  //   from 1 CPU socket (NH=1) to multi-socket NUMA row-split (NH=2..4).
  
@@ -1187,7 +1257,7 @@ index af04f86..1924cf3 100644
  
  #include <algorithm>
  #include <atomic>
-@@ -1552,4 +1555,862 @@ void mxfp4_moe_cpu_batch_tier(const char * tier_name,
+@@ -1552,4 +1555,862 @@
                               latent, out_routed, T, L, Fx);
  }
  
@@ -2050,11 +2120,10 @@ index af04f86..1924cf3 100644
 +}
 +
  }  // namespace nc
-diff --git a/src/nemochonk/nc_cpu_moe.h b/src/nemochonk/nc_cpu_moe.h
-index 9ed8878..a3aa27b 100644
---- a/src/nemochonk/nc_cpu_moe.h
-+++ b/src/nemochonk/nc_cpu_moe.h
-@@ -158,4 +158,17 @@ void mxfp4_moe_cpu_batch_tier(const char * tier_name,
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' a/src/nemochonk/nc_cpu_moe.h b/src/nemochonk/nc_cpu_moe.h
+--- a/src/nemochonk/nc_cpu_moe.h	2026-12-20 20:24:12.000000000 -0300
++++ b/src/nemochonk/nc_cpu_moe.h	2026-12-21 15:37:30.536952767 -0300
+@@ -158,4 +158,17 @@
                                const float * latent, float * out_routed,
                                int T, int L, int Fx);
  
@@ -2072,11 +2141,10 @@ index 9ed8878..a3aa27b 100644
 +                     int T, int L, int Fx);
 +
  }  // namespace nc
-diff --git a/src/nemochonk/nc_main.cpp b/src/nemochonk/nc_main.cpp
-index 5101d46..9f96f38 100644
---- a/src/nemochonk/nc_main.cpp
-+++ b/src/nemochonk/nc_main.cpp
-@@ -921,7 +921,8 @@ int run(int argc, char ** argv) {
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' a/src/nemochonk/nc_main.cpp b/src/nemochonk/nc_main.cpp
+--- a/src/nemochonk/nc_main.cpp	2026-12-20 20:24:12.000000000 -0300
++++ b/src/nemochonk/nc_main.cpp	2026-12-21 15:31:07.330833100 -0300
+@@ -921,7 +921,8 @@
                  (vision_gpu >= 0 ? (" (on-demand GPU " + std::to_string(vision_gpu) + ", 0 MiB resident)") : " (CPU)"));
          } catch (const std::exception & e) {
              vision_off = e.what();
@@ -2086,11 +2154,10 @@ index 5101d46..9f96f38 100644
          }
      }
  
-diff --git a/src/nemochonk/nc_mmproj.cpp b/src/nemochonk/nc_mmproj.cpp
-index 30c7b8a..9bb0c77 100644
---- a/src/nemochonk/nc_mmproj.cpp
-+++ b/src/nemochonk/nc_mmproj.cpp
-@@ -58,8 +58,10 @@ std::unique_ptr<mmproj> mmproj::load(const std::string & path, const mmproj_opti
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' a/src/nemochonk/nc_mmproj.cpp b/src/nemochonk/nc_mmproj.cpp
+--- a/src/nemochonk/nc_mmproj.cpp	2026-12-20 20:24:12.000000000 -0300
++++ b/src/nemochonk/nc_mmproj.cpp	2026-12-21 15:31:07.661827042 -0300
+@@ -58,8 +58,10 @@
      if (!f->get("clip.projector_type", proj)) {
          f->get("nemochonk.vision_encoder.mm_projector_id", proj);
      }
@@ -2103,7 +2170,7 @@ index 30c7b8a..9bb0c77 100644
      }
      hp.projector = proj.empty() ? "nemochonk" : proj;
  
-@@ -127,8 +129,12 @@ std::unique_ptr<mmproj> mmproj::load(const std::string & path, const mmproj_opti
+@@ -127,8 +129,12 @@
          }
      }
  
@@ -2117,7 +2184,7 @@ index 30c7b8a..9bb0c77 100644
      const int64_t patch_in = (int64_t) hp.n_channels * (int64_t) hp.patch_size * (int64_t) hp.patch_size;
      if (!((w.patch_conv->n_dims == 4 && w.patch_conv->ne[0] == (int64_t) hp.patch_size &&
             w.patch_conv->ne[1] == (int64_t) hp.patch_size && w.patch_conv->ne[2] == (int64_t) hp.n_channels &&
-@@ -138,22 +144,23 @@ std::unique_ptr<mmproj> mmproj::load(const std::string & path, const mmproj_opti
+@@ -138,22 +144,23 @@
          throw error("mmproj: patch_conv.weight has unexpected shape " + w.patch_conv->shape_str());
      }
  
@@ -2151,7 +2218,7 @@ index 30c7b8a..9bb0c77 100644
          check_1d(l.attn_norm, (int64_t) hp.n_embd);
          check_2d(l.wq, (int64_t) hp.n_embd, (int64_t) hp.n_embd);
          check_2d(l.wk, (int64_t) hp.n_embd, (int64_t) hp.n_embd);
-@@ -166,21 +173,21 @@ std::unique_ptr<mmproj> mmproj::load(const std::string & path, const mmproj_opti
+@@ -166,21 +173,21 @@
      }
  
      if (hp.pre_proj_norm) {
@@ -2178,11 +2245,10 @@ index 30c7b8a..9bb0c77 100644
      if (hp.n_out == 0) {
          if (w.adapter_w_out->n_dims != 2 || w.adapter_w_out->ne[1] <= 0 || w.adapter_w_out->ne[1] > 65536) {
              throw error("mmproj: adapter w_out has invalid output dimension");
-diff --git a/src/nemochonk/nc_threads.cpp b/src/nemochonk/nc_threads.cpp
-index 33c8ace..0cf0b5f 100644
---- a/src/nemochonk/nc_threads.cpp
-+++ b/src/nemochonk/nc_threads.cpp
-@@ -106,7 +106,7 @@ std::vector<std::vector<int>> numa_physical_cpus() {
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' a/src/nemochonk/nc_threads.cpp b/src/nemochonk/nc_threads.cpp
+--- a/src/nemochonk/nc_threads.cpp	2026-12-20 20:24:12.000000000 -0300
++++ b/src/nemochonk/nc_threads.cpp	2026-12-21 15:31:08.964803194 -0300
+@@ -106,7 +106,7 @@
      const bool have_aff = (sched_getaffinity(0, sizeof(aff), &aff) == 0);
      std::set<std::pair<int, int>> seen_cores;
      std::map<int, std::vector<int>> by_node;
@@ -2191,7 +2257,7 @@ index 33c8ace..0cf0b5f 100644
      for (int c = 0; c < limit; ++c) {
          if (have_aff && !CPU_ISSET(c, &aff)) { continue; }
          const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(c) + "/topology/";
-@@ -169,6 +169,14 @@ std::vector<std::vector<int>> numa_physical_cpus() {
+@@ -169,6 +169,14 @@
          }
          if (!out.empty()) { return out; }
      }
@@ -2206,7 +2272,7 @@ index 33c8ace..0cf0b5f 100644
  #elif defined(_WIN32)
      auto query_lpi = [](LOGICAL_PROCESSOR_RELATIONSHIP rel, std::vector<uint8_t> & buf) -> bool {
          DWORD len = 0;
-@@ -268,7 +276,7 @@ struct thread_pool::impl {
+@@ -268,7 +276,7 @@
      const std::function<void(int64_t, int64_t)> * fn = nullptr;
      int64_t n = 0;
      int64_t chunk = 1;
@@ -2215,7 +2281,7 @@ index 33c8ace..0cf0b5f 100644
      bool    active_batch = false;
  
      // 64-bit ticket: (generation << 32) | next_chunk_index (same lock-free design as ds4_pool.hpp)
-@@ -295,20 +303,19 @@ struct thread_pool::impl {
+@@ -295,20 +303,19 @@
              ~pool_guard() { tl_in_pool() = prev; }
          } guard(this);
          int64_t local_done = 0;
@@ -2242,7 +2308,7 @@ index 33c8ace..0cf0b5f 100644
              } catch (...) {
                  std::lock_guard<std::mutex> lk(err_mtx);
                  if (!err) { err = std::current_exception(); }
-@@ -388,7 +395,7 @@ void thread_pool::start(int64_t n, const std::function<void(int64_t, int64_t)> &
+@@ -388,7 +395,7 @@
      p_->fn           = &fn;
      p_->n            = n;
      p_->chunk        = chunk;
@@ -2251,7 +2317,7 @@ index 33c8ace..0cf0b5f 100644
      p_->err          = nullptr;
      p_->done.store(0, std::memory_order_relaxed);
      p_->active_batch = true;
-@@ -407,9 +414,13 @@ void thread_pool::help() {
+@@ -407,9 +414,13 @@
  
  void thread_pool::wait() {
      if (!p_->active_batch) { return; }

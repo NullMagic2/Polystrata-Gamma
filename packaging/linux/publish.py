@@ -28,9 +28,14 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
-- **NemoChonk Nano 95B (`maya-nemochonk` 1.2.35-gamma)**: upgraded the AMD `gfx1100` Maya-L engine from `1.2.23` to `1.2.35` with single-graph CPU-MoE decode, custom HIP RDNA3 BF16 WMMA dense prefill for IQ/K quants (`Q4_K`, `Q6_K`, `Q2_K`, `Q3_K`, `IQ2_*`, `IQ3_*`, `IQ4_XS`), fused multi-matrix FP32 `Q4_K`/`Q6_K` decode, AVX-512 VNNI single-barrier CPU MoE, zero-copy single-socket `mmap` loading, and recovered VRAM hot-expert capacity.
-- **Muse Glimmer 1.5 30B**: added full GGUF engine support in `strata-poly` (including local/Hub/Unsloth Studio discovery, DFlash2 speculative drafting, bundled `strata-vision-muse` vision encoder with load/unload controls, native reasoning/thinking separation, and fused RDNA3 `Q4_K`/`Q6_K` QKV + Gate/Up decode acceleration).
-- **Agent context & stability**: improved agent context-window budgeting to avoid premature compaction, enabled automatic conversation parking and shared prefix caching on Poly engines, added stalled-prompt retry before output, and added IPv4 fallback + SSL handshake retry for model resource downloads.
+- **NemoChonk Nano 95B (`maya-nemochonk` 1.2.35-gamma)**:
+  - Restored parallel `MADV_HUGEPAGE` RAM loading for off-VRAM experts on systems with sufficient RAM (opt-in `MAYA_NC_CPU_MMAP=1` for low-RAM mmap), eliminating Turn-1 4 KiB page-fault stalls (measured on RX 7900 XTX + Ryzen 7 8700G, `UD-Q4_K_XL` at 204.8K context: 471-token prompt prefill improved from `15.0 s / 31.9 tok/s` to `0.91–1.01 s / 465–518 tok/s`).
+  - Added two-shot cold-session hot-expert VRAM rebalancing (when no `.nc_eprof` exists yet) plus periodic `.nc_eprof` saving, lifting even a cold first session from `24.4%` to `82.0%` VRAM expert hits and `59.1–73.3 tok/s` decode (up from `27.9–34.8 tok/s`).
+  - Automatically passes `--kv q8` to `maya-nemochonk` above 32K context, halving KV VRAM (`2.20 → 1.17 GiB` at 204.8K) to keep ~350 additional hot experts resident in VRAM.
+- **Muse Glimmer 1.5 30B (`strata-poly` DFlash2 + RDNA3 `Q4_K` verify)**:
+  - Fixed three DFlash2 bugs on `hidden_size=6656`: lifted `conv_rms_quant_kernel`'s 3072-channel cap to 8192, fixed `MuseGlimmer` DFlash2 KV-cache population/multi-turn lifecycle callbacks (`record_df2_tap`, `on_read_done`, `on_eval_done`, `on_keep`, `begin_step`), and forwarded `logit_scale` + `final_logit_softcapping` into the candidate selector.
+  - Switched Muse Glimmer DFlash2 selector codebooks to BF16 (`2.2×` higher acceptance), auto-enabled the `Q4_0` draft head on 24 GiB GPUs, lowered the dense-GPU verify slope floor in `Guesses`, and optimized RDNA3 `Q4_K`/`Q5_K` multi-column verification (`rdna_mmvq.cu`) with LDS activation staging and `Q81.ds` sum reuse (measured on RX 7900 XTX, `UD-Q4_K_XL`: `46.6–50.4 tok/s` with `68–73%` draft acceptance across prose and multi-turn code, up from `28–36 tok/s`).
+- **Agent context & stability**: includes all Revision 82 upgrades (bundled `strata-vision-muse`, Muse Glimmer thinking/vision support, improved context-window budgeting, automatic conversation parking, and IPv4/SSL retry for model resource downloads).
 
 Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya
 

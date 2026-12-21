@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 
-VERSION = "0.2.28+poly.14-82"
+VERSION = "0.2.28+poly.14-83"
 TARGETS = {
     "ubuntu": "Ubuntu 24.04 and 26.04 LTS",
     "linuxmint22.3": "Linux Mint 22.3",

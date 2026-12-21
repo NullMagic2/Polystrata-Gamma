@@ -109,7 +109,7 @@ private:
     void window_runs(int64_t pos, F&& f) const;
 
     void record_df2_tap(int slot, int n);
-    void flush_df2_ring();
+    void flush_df2_pending();
     void upload_df2_ring(int64_t pos0, int64_t n);
     void ensure_df2_owner_for_pos(int64_t pos0);
     void invalidate_df2();

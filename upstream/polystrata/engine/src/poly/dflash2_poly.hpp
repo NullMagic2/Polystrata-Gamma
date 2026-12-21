@@ -51,6 +51,8 @@ public:
         int target_n_layer = 0;       ///< if > 0, enforces 0 <= tap < target_n_layer for every tap layer
         int target_n_embd = 0;        ///< if > 0, enforces hidden_size == target_n_embd
         int target_n_vocab = 0;       ///< if > 0, enforces draft vocab <= target_n_vocab
+        float default_output_multiplier = 1.0f; ///< fallback when config omits output_multiplier
+        float default_logit_softcap = 0.0f;     ///< fallback when config omits final_logit_softcapping
     };
 
     struct Config {

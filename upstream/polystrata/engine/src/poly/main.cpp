@@ -1176,6 +1176,7 @@ struct Session {
             float dp[strata::spec::DraftPolicy::kMaxT];
             strata::poly::PolyTreeSpec pruned_tree{};
             strata::poly::PolyTreeSpec omni_tree{};
+            if (engine.total_experts() == 0) guesses.set_default_min_slope(0.04);
             const int block_window = engine.guesses_at_once() ? most : mtp_window;
             const bool use_leviathan = leviathan && s.temperature > 0.f && !follow;
             const bool use_dcut = engine.guesses_at_once() && !use_leviathan && Guesses::dcut_enabled();

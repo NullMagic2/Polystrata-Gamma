@@ -212,6 +212,8 @@ void MuseGlimmer::load_block_drafter() {
     opts.target_n_layer = n_layer_;
     opts.target_n_embd = n_embd_;
     opts.target_n_vocab = n_vocab_;
+    opts.default_output_multiplier = logit_scale_;
+    opts.default_logit_softcap = softcap_;
     opts.ring_window_fallback = true;
     // Muse Glimmer's 5-layer hidden=6656 DFlash2 drafter is ~2.9 GiB in Q8_0 vs ~1.6 GiB in Q4_0;
     // default to Q4_0 so 24 GiB GPUs keep ample room for the 30B model + KV cache (STRATA_POLY_DF2_QUANT overrides).
@@ -219,13 +221,15 @@ void MuseGlimmer::load_block_drafter() {
     if (const char* eq = std::getenv("STRATA_POLY_DF2_QUANT"); eq && *eq) {
         opts.quant = DFlash2Drafter::WeightQuant::kAuto;
     }
-    // Quantize the 202K x 256 predecessor/successor selector codebooks to Q4_0 (~180 MiB VRAM saved + half bandwidth;
-    // STRATA_POLY_DF2_CB_Q4=0 rolls back to BF16).
-    opts.codebook_q4 = true;
+    // Keep the 202K x 256 predecessor/successor selector codebooks in BF16 (+141 MiB vs Q4_0):
+    // measured on RX 7900 XTX with Muse-Glimmer-1.5-30B-UD-Q4_K_XL, Q4_0 codebooks drop DFlash2
+    // acceptance by >2x (62 vs 140 accepted tokens) whereas Q4_0 weights + BF16 codebooks match Q8_0.
+    // STRATA_POLY_DF2_CB_Q4=1 opts back into Q4_0 codebooks.
+    opts.codebook_q4 = false;
     opts.head_q4 = opt_.draft_head_q4;
-    // Measured on RX 7900 XTX (N=6656, V=202048, Q6_K, nc=7): planar Q4_0 draft head GEMV is 1.24 ms vs 2.75 ms native
-    // (2.22x faster) while leaving target output.weight untouched for 100% lossless verification. Auto-enable when free
-    // VRAM has ample headroom after the drafter body (~1.6 GiB) + Q4 head (~721 MiB) + >= 2 GiB KV cache margin.
+    // Measured on RX 7900 XTX (N=6656, V=202048, Q4_K, nc=7): planar Q4_0 draft head GEMV is 1.40 ms vs 3.27 ms native
+    // (2.3x faster) while leaving target output.weight untouched for 100% lossless verification. Auto-enable when free
+    // VRAM has headroom after the drafter body (~1.75 GiB) + Q4 head (~721 MiB) + >= 1.0 GiB KV cache margin.
     // Override with STRATA_POLY_DF2_HEAD_Q4=0 (native head) or STRATA_POLY_DRAFT_SCREEN=1 (2-bit shortlist head).
     {
         const char* hq4_env = std::getenv("STRATA_POLY_DF2_HEAD_Q4");
@@ -243,8 +247,8 @@ void MuseGlimmer::load_block_drafter() {
                 size_t free_b = 0, total_b = 0;
                 if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
                     const size_t q4_b = q4_draft_head_bytes(n_embd_, n_vocab_);
-                    // Reserve ~1.7 GiB for the Q4_0 drafter + q4_b for Q4 head + 2.0 GiB headroom for KV cache & scratch.
-                    if (free_b >= q4_b + (size_t(3700) << 20)) opts.head_q4 = true;
+                    // Reserve ~1.75 GiB for the Q4_0 drafter + BF16 codebooks + q4_b for Q4 head + ~0.85 GiB headroom.
+                    if (free_b >= q4_b + (size_t(2600) << 20)) opts.head_q4 = true;
                 } else {
                     (void) cudaGetLastError();
                 }
@@ -594,6 +598,7 @@ void MuseGlimmer::load_extra(const uint8_t* src, int64_t pos) {
 
 void MuseGlimmer::begin_step(const int32_t*, int) {
     if (df2_) {
+        if (df2_pending_n_ > 0 && !df2_in_replay_) flush_df2_pending();
         df2_->wait_early_commit(st_);
         if (!df2_in_replay_) df2_early_n_ = 0;
     }
@@ -634,19 +639,37 @@ bool MuseGlimmer::df2_needs_seed() const {
 
 void MuseGlimmer::ensure_df2_owner_for_pos(int64_t pos0) {
     if (!df2_) return;
-    if (df2_owner_seq_ != bound_ || pos0 < df2_synced_pos_ || pos0 > df2_synced_pos_) {
-        std::string err;
-        (void) df2_->early_commit_sync(err);
-        df2_->reset();
-        df2_owner_seq_ = bound_;
-        df2_synced_pos_ = pos0;
-        df2_warm_tokens_ = 0;
-        df2_pending_n_ = 0;
-        df2_early_n_ = 0;
-        df2_ring_lo_ = pos0;
-        df2_ring_hi_ = pos0;
-        df2_ring_dirty_ = false;
+    if (df2_owner_seq_ == bound_ && pos0 <= df2_synced_pos_) {
+        if (pos0 < df2_synced_pos_) {
+            if (df2_early_n_ > 0) {
+                std::string err;
+                (void) df2_->early_commit_sync(err);
+                df2_early_n_ = 0;
+            }
+            df2_pending_n_ = 0;
+            df2_synced_pos_ = pos0;
+            df2_warm_tokens_ = std::min(df2_warm_tokens_, pos0);
+        }
+        return;
     }
+    std::string err;
+    (void) df2_->early_commit_sync(err);
+    df2_->reset();
+    df2_owner_seq_ = bound_;
+    df2_synced_pos_ = pos0;
+    df2_warm_tokens_ = 0;
+    df2_pending_n_ = 0;
+    df2_early_n_ = 0;
+}
+
+void MuseGlimmer::flush_df2_pending() {
+    if (!df2_ || df2_pending_n_ <= 0) return;
+    ck(cudaStreamWaitEvent(cs(df2_->stream()), (cudaEvent_t) ev_df2_tap_, 0), "muse_glimmer df2 pending wait");
+    std::string err;
+    if (!df2_->context(df2_->landing(), df2_pending_n_, df2_pending_pos0_, err)) {
+        throw std::runtime_error("Muse Glimmer DFlash2 context failed: " + err);
+    }
+    df2_pending_n_ = 0;
 }
 
 void MuseGlimmer::on_keep_replay(bool active) {
@@ -677,25 +700,40 @@ void MuseGlimmer::record_df2_tap(int slot, int n) {
     }
     if (recording_ || df2_in_replay_ || !h_df2_ring_) return;
 
+    const size_t dpitch = (size_t) nt * (size_t) n_embd_ * sizeof(float);
+    const size_t spitch = (size_t) n_embd_ * sizeof(float);
     const int64_t p0 = pos_;
-    for (int off = 0; off < n; ++off) {
+    int off = 0;
+    while (off < n) {
         const int rslot = (int) ((p0 + off) % kDf2Ring);
+        const int m = std::min(n - off, kDf2Ring - rslot);
         float* hdst = h_df2_ring_ + ((size_t) rslot * (size_t) nt + (size_t) slot) * (size_t) n_embd_;
         const float* dsrc = r_ + (size_t) off * (size_t) n_embd_;
-        ck(cudaMemcpyAsync(hdst, dsrc, (size_t) n_embd_ * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)),
+        ck(cudaMemcpy2DAsync(hdst, dpitch, dsrc, spitch, spitch, (size_t) m, cudaMemcpyDeviceToHost, cs(st_)),
            "muse_glimmer df2 tap d2h");
+        off += m;
     }
+    df2_ring_dirty_ = true;
 }
 
 void MuseGlimmer::upload_df2_ring(int64_t pos0, int64_t n) {
-    if (!df2_ || n <= 0 || !h_df2_ring_ || !d_df2_stage_) return;
+    if (!df2_ || n <= 0 || !h_df2_ring_ || !d_df2_stage_) {
+        df2_ring_dirty_ = false;
+        return;
+    }
+    ck(cudaStreamSynchronize(cs(st_)), "muse_glimmer df2 ring flush sync");
+    const int64_t keep = df2_->config().use_sliding_window
+                             ? std::min<int64_t>(df2_->config().sliding_window, kDf2Ring)
+                             : kDf2Ring;
+    const int64_t start = std::max(pos0, pos0 + n - keep);
+    const int64_t cnt = (pos0 + n) - start;
     const int nt = df2_->n_taps();
     const size_t row_floats = (size_t) nt * (size_t) n_embd_;
     int64_t done = 0;
-    while (done < n) {
-        const int64_t cur = pos0 + done;
+    while (done < cnt) {
+        const int64_t cur = start + done;
         const int rslot = (int) (cur % kDf2Ring);
-        const int m = (int) std::min<int64_t>({(int64_t) kDf2StageRows, n - done, (int64_t) (kDf2Ring - rslot)});
+        const int m = (int) std::min<int64_t>({(int64_t) kDf2StageRows, cnt - done, (int64_t) (kDf2Ring - rslot)});
         const float* hsrc = h_df2_ring_ + (size_t) rslot * row_floats;
         ck(cudaMemcpyAsync(d_df2_stage_, hsrc, (size_t) m * row_floats * sizeof(float), cudaMemcpyHostToDevice,
                            cs(st_)),
@@ -707,110 +745,73 @@ void MuseGlimmer::upload_df2_ring(int64_t pos0, int64_t n) {
         }
         done += m;
     }
-}
-
-void MuseGlimmer::flush_df2_ring() {
-    if (!df2_ || !df2_ring_dirty_) return;
-    ck(cudaStreamSynchronize(cs(st_)), "muse_glimmer df2 ring flush sync");
-    const int64_t keep = df2_->config().use_sliding_window
-                             ? std::min<int64_t>(df2_->config().sliding_window, kDf2Ring)
-                             : kDf2Ring;
-    const int64_t start = std::max(df2_ring_lo_, df2_ring_hi_ - keep);
-    const int64_t cnt = df2_ring_hi_ - start;
-    if (cnt > 0) {
-        upload_df2_ring(start, cnt);
-        df2_synced_pos_ = df2_ring_hi_;
-        df2_warm_tokens_ += cnt;
-    }
     df2_ring_dirty_ = false;
 }
 
 void MuseGlimmer::on_trunk_done(int64_t pos0, int n) {
-    if (!df2_ || n <= 0 || rows_of_ || in_step_ || block_pass_ || df2_in_replay_) return;
-    if (!in_read_ && n <= DFlash2Drafter::kMaxRows) {
-        ck(cudaEventRecord((cudaEvent_t) ev_df2_tap_, cs(st_)), "muse_glimmer df2 tap event");
-        df2_pending_pos0_ = pos0;
-        df2_pending_n_ = n;
-        df2_early_n_ = 0;
-        if (df2_early_commit_ && !df2_ring_dirty_ && df2_owner_seq_ == bound_ && df2_synced_pos_ == pos0) {
-            std::string err;
-            if (df2_->commit_after(ev_df2_tap_, df2_->landing(), n, pos0, err)) {
-                df2_early_pos0_ = pos0;
-                df2_early_n_ = n;
-            }
-        }
+    if (!df2_ || !df2_early_commit_ || in_read_ || df2_in_replay_ || df2_ring_dirty_ || n < 1 ||
+        n > DFlash2Drafter::kMaxRows || rows_of_ || in_step_ || block_pass_) {
         return;
     }
-    if (df2_owner_seq_ != bound_ || pos0 != df2_ring_hi_) {
-        std::string err;
-        (void) df2_->early_commit_sync(err);
-        df2_->reset();
-        df2_owner_seq_ = bound_;
-        df2_synced_pos_ = pos0;
-        df2_warm_tokens_ = 0;
+    if (df2_owner_seq_ != bound_ || df2_synced_pos_ != pos0) return;
+    ck(cudaEventRecord((cudaEvent_t) ev_df2_tap_, cs(st_)), "muse_glimmer df2 tap event");
+    std::string err;
+    if (df2_->commit_after(ev_df2_tap_, df2_->landing(), n, pos0, err)) {
+        df2_early_pos0_ = pos0;
+        df2_early_n_ = n;
+    } else {
         df2_early_n_ = 0;
-        df2_ring_lo_ = pos0;
     }
-    df2_ring_hi_ = pos0 + n;
-    df2_ring_dirty_ = true;
 }
 
 void MuseGlimmer::on_eval_done(int64_t pos0, int n) {
     if (!df2_ || n <= 0) return;
-    if (df2_early_n_ > 0 && df2_early_pos0_ == pos0 && n <= df2_early_n_) {
-        df2_synced_pos_ = pos0 + n;
-        df2_warm_tokens_ += n;
-        df2_pending_n_ = 0;
-        df2_early_n_ = 0;
-    } else if (df2_pending_n_ > 0 && df2_pending_pos0_ == pos0) {
-        ensure_df2_owner_for_pos(pos0);
-        if (df2_ring_dirty_) flush_df2_ring();
-        ck(cudaStreamWaitEvent(cs(df2_->stream()), (cudaEvent_t) ev_df2_tap_, 0), "muse_glimmer df2 wait");
-        std::string err;
-        if (!df2_->context(df2_->landing(), df2_pending_n_, df2_pending_pos0_, err)) {
-            throw std::runtime_error("Muse Glimmer DFlash2 eval context failed: " + err);
-        }
-        df2_synced_pos_ = pos0 + df2_pending_n_;
-        df2_warm_tokens_ += df2_pending_n_;
-        df2_pending_n_ = 0;
-        df2_early_n_ = 0;
-    } else if (df2_ring_dirty_) {
-        flush_df2_ring();
+    df2_early_n_ = 0;
+    ensure_df2_owner_for_pos(pos0);
+    if (df2_ring_dirty_) {
+        if (df2_pending_n_ > 0) flush_df2_pending();
+        upload_df2_ring(pos0, n);
+    } else {
+        ck(cudaEventRecord((cudaEvent_t) ev_df2_tap_, cs(st_)), "muse_glimmer df2 tap event");
+        df2_pending_pos0_ = pos0;
+        df2_pending_n_ = n;
     }
+    df2_synced_pos_ = pos0 + n;
+    df2_warm_tokens_ += n;
 }
 
 void MuseGlimmer::on_read_done(int64_t pos0, int n) {
-    (void) pos0;
-    (void) n;
-    if (df2_ && df2_ring_dirty_) flush_df2_ring();
+    if (!df2_ || n <= 0) return;
+    df2_early_n_ = 0;
+    ensure_df2_owner_for_pos(pos0);
+    if (df2_pending_n_ > 0) flush_df2_pending();
+    if (df2_ring_dirty_) upload_df2_ring(pos0, n);
+    df2_synced_pos_ = pos0 + n;
+    df2_warm_tokens_ += n;
 }
 
 void MuseGlimmer::on_keep(int64_t pos0, int n) {
     if (!df2_ || n <= 0) return;
     if (df2_early_n_ > 0 && df2_early_pos0_ == pos0 && n <= df2_early_n_) {
-        // Early commit already wrote all [pos0, pos0 + df2_early_n_) rows into the KV ring while target LM head ran;
-        // any rejected tail slots [pos0 + n, ...) are ignored by anchor_pos = pos0 + n and overwritten on next commit.
+        df2_early_n_ = 0;
+        df2_pending_n_ = 0;
         df2_synced_pos_ = pos0 + n;
         df2_warm_tokens_ += n;
-        df2_pending_n_ = 0;
-        df2_early_n_ = 0;
-    } else if (df2_pending_n_ > 0 && df2_pending_pos0_ == pos0) {
-        ensure_df2_owner_for_pos(pos0);
-        const int take = std::min(n, df2_pending_n_);
-        df2_pending_n_ = take;
-        df2_early_n_ = 0;
-        // Leave df2_pending_n_ > 0 for the immediately following guess_block() to fuse context + draft in one graph!
-        df2_synced_pos_ = pos0 + take;
-        df2_warm_tokens_ += take;
-    } else {
-        invalidate_df2();
+        return;
     }
+    df2_early_n_ = 0;
+    ensure_df2_owner_for_pos(pos0);
+    ck(cudaEventRecord((cudaEvent_t) ev_df2_tap_, cs(st_)), "muse_glimmer df2 tap event");
+    df2_pending_pos0_ = pos0;
+    df2_pending_n_ = n;
+    df2_synced_pos_ = pos0 + n;
+    df2_warm_tokens_ += n;
 }
 
 void MuseGlimmer::guess_block(int32_t token) {
     block_n_ = 0;
     if (!df2_) return;
-    if (df2_ring_dirty_) flush_df2_ring();
+    ensure_df2_owner_for_pos(pos_);
     const int room = (int) std::min<int64_t>(opt_.window - 1, opt_.max_context - pos_ - 1);
     const int nd = std::min(room, df2_->block_size() - 1);
     if (nd < 1) return;
@@ -1047,6 +1048,8 @@ void MuseGlimmer::layer_head(Layer& L, int il, int n) {
         axpy(cur_, 1.f, r_, all, true, st_);
     }
 
+    // DFlash2 target_layer_ids (e.g. [1, 13, 25, 37, 49]) capture the residual output of layer `il`
+    // (equivalently the block input to layer `il + 1`, matching Qwen4 DFlash2 / vLLM aux_hidden_state_layers).
     if (df2_ && !rows_of_ && !in_step_ && !block_pass_ && il < (int) df2_tap_slot_.size()) {
         const int slot = df2_tap_slot_[(size_t) il];
         if (slot >= 0) record_df2_tap(slot, n);

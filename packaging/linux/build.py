@@ -214,7 +214,7 @@ def build(seed, output, ui_dist, *, unpacked=False):
         poly.chmod(0o755)
         # Apply the placement changes to the verified base engines.
         for target, expected in [
-            (poly, "fbdc182d7a0b9b47923ff61cc58481749ea0eac1f96db2f3dd078e89e8dedb0e"),
+            (poly, "c1a03f976c12cd67a8ee1ad5220bb7b47b56227dff2302e1adff8bba2c0b06d1"),
             (info_path.parent / "strata-flash-next", "a142bb13723c5eec1539820cb1f464831fd6c0d428e375a0103a5cfd91a97dd3"),
             (info_path.parent / "strata", "94ee7df876b0b2ec0b8bd133a439362ecea254c1e5fc09f6ad64ed07b8d9a00f"),
         ]:

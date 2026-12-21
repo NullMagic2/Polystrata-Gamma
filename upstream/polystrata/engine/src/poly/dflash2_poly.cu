@@ -644,10 +644,10 @@ __global__ void __launch_bounds__(1024) conv_rms_quant_kernel(const float* x, co
     const int b = blockIdx.x, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int groups = H / group, nb = H / 32;
     __shared__ float red[32];
-    float v[3];
+    float v[8];
     float ss = 0.0f;
 #pragma unroll
-    for (int j = 0; j < 3; ++j) {
+    for (int j = 0; j < 8; ++j) {
         const int blk = warp + j * 32;
         v[j] = 0.0f;
         if (blk < nb) {
@@ -671,7 +671,7 @@ __global__ void __launch_bounds__(1024) conv_rms_quant_kernel(const float* x, co
     for (int w = 0; w < 32; ++w) tot += red[w];
     const float scale = rsqrtf(tot / (float) H + eps);
 #pragma unroll
-    for (int j = 0; j < 3; ++j) {
+    for (int j = 0; j < 8; ++j) {
         const int blk = warp + j * 32;
         if (blk < nb) {
             const int c = blk * 32 + lane;
@@ -4233,8 +4233,8 @@ bool DFlash2Drafter::load(const std::string& path, int device, std::string& err,
     C.conv_group_size = get_i(dsrc, "conv_group_size", get_i(jcfg, "conv_group_size", 16));
     C.selector_rank = get_i(dsrc, "selector_rank", get_i(jcfg, "selector_rank", 256));
     C.selector_top_k = get_i(dsrc, "selector_top_k", get_i(jcfg, "selector_top_k", 16));
-    C.output_multiplier = get_f(dsrc, "output_multiplier", get_f(jcfg, "output_multiplier", 1.0f));
-    C.logit_softcap = get_f(dsrc, "final_logit_softcapping", get_f(jcfg, "final_logit_softcapping", 0.0f));
+    C.output_multiplier = get_f(dsrc, "output_multiplier", get_f(jcfg, "output_multiplier", opts.default_output_multiplier));
+    C.logit_softcap = get_f(dsrc, "final_logit_softcapping", get_f(jcfg, "final_logit_softcapping", opts.default_logit_softcap));
     const JsonVal* tl = dsrc.get("target_layer_ids");
     if (!tl) tl = dsrc.get("target_taps");
     if (!tl) tl = jcfg.get("target_layer_ids");
