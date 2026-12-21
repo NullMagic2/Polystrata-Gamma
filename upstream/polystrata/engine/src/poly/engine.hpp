@@ -394,7 +394,7 @@ int most_likely(const float* logits, int n);
 /// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
 /// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
 /// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
-constexpr uint32_t kPolyEngineAbiRev = 25;
+constexpr uint32_t kPolyEngineAbiRev = 26;
 
 struct PolyOptionsAbiLayout {
     size_t opt_size;
@@ -1196,6 +1196,8 @@ protected:
     virtual void finish_logits(float* logits, int rows) { (void) logits, (void) rows; }
     /// What a token's embedding is multiplied by on its way in.
     virtual float embed_scale() const { return 1.f; }
+    /// Whether token embeddings pass through a weightless RMSNorm (eps = rms_eps_) before layer 0 (Muse Glimmer).
+    virtual bool embed_rms_norm() const { return false; }
     /// What a sequence has beside its recurrent state and its rows, in bytes: it is saved and brought back with
     /// the state (save_state(), load_state()).  load_extra() gets the position the state is for.
     virtual size_t extra_bytes() const { return 0; }
@@ -2199,7 +2201,8 @@ protected:
     bool eval_wants_logits_ = false;   ///< eval(want_logits) context for gating decode-only deferral on n == 1
 
     // A prompt batch's MoE (moe_rows).  A row is a token and one of the experts it routes to.
-    std::unique_ptr<Mmq> mmq_;   ///< null when the card has no MMQ tile for the experts' types
+    std::unique_ptr<Mmq> mmq_;   ///< null when the card has no MMQ tile for the experts' or dense mats' types
+    bool moe_tiles_ = false;     ///< true only when at least one MoE layer uses MMQ tiles (governs staging/lending)
     float *gu_ = nullptr, *hx_ = nullptr, *dx_ = nullptr;   ///< the rows' gate|up, hidden and down values
     float* hf_ = nullptr;   ///< the power of two a row was divided by for its half sums (guard_half_sums())
     void *mq_ = nullptr, *mq2_ = nullptr;                   ///< the rows quantized for the two products
@@ -2370,7 +2373,7 @@ protected:
     void drop_next_gather() noexcept;
     void free_next_pin() noexcept;
     void next_copy(int il, int j);
-    void* ev_hr_ = nullptr;                       ///< marks the card's last read of h_r_ slot 0 by draft_input()/draft_rows_of()
+    void* ev_hr_ = nullptr;                       ///< marks the card's last read of h_r_/h_at_/h_tok_ids_ slot 0 by run()/draft_input()/draft_rows_of()
     void* ev_hr_alt_ = nullptr;                   ///< marks the card's last read of h_r_ slot 1 by ping-pong draft_rows_of()
     // Adaptive hit-rate-gated batch speculation state (--batch-mtp auto, updated strictly during decode step()/keep_step()).
     double hit_ema_ = 1.0;          ///< decode-only VRAM expert hit rate EMA

@@ -1411,6 +1411,122 @@ __global__ void swiglu_clamp_q8_rows_kernel(const float* __restrict__ gate_up, Q
     if ((idx & 31) == 0) q8[idx >> 5].ds = strata::kernels::q8_1_ds(d, sum);
 }
 
+__device__ __forceinline__ void store_q8_1_warp(float v, Q81Block* __restrict__ q8_row, int b, int lane) {
+    float amax = fabsf(v), sum = v;
+#pragma unroll
+    for (int o = WARP / 2; o > 0; o >>= 1) {
+        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o, WARP));
+        sum += __shfl_xor_sync(0xffffffffu, sum, o, WARP);
+    }
+    const float d = strata::kernels::q8_1_finite(strata::kernels::q81_div(amax, 127.0f));
+    const int8_t q = strata::kernels::q8_1_quant(v, d, amax);
+    q8_row[b].qs[lane] = q;
+    if (lane == 0) q8_row[b].ds = strata::kernels::q8_1_ds(d, sum);
+}
+
+__global__ void rms_norm_q8_kernel(const float* __restrict__ x, const float* __restrict__ w, float* __restrict__ y,
+                                   Q81Block* __restrict__ q8, int n, float eps) {
+    __shared__ float part[32];
+    const float* xr = x + size_t(blockIdx.x) * n;
+    float* yr = y ? y + size_t(blockIdx.x) * n : nullptr;
+    float ss = 0.0f;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) ss += xr[i] * xr[i];
+    ss = block_sum(ss, part);
+    const float scale = 1.0f / sqrtf(ss / float(n) + eps);
+    if (!q8) {
+        if (yr) {
+            for (int i = threadIdx.x; i < n; i += blockDim.x) yr[i] = w ? xr[i] * scale * w[i] : xr[i] * scale;
+        }
+        return;
+    }
+    const int nb = n >> 5;
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    const int n_warps = blockDim.x >> 5;
+    Q81Block* q8_row = q8 + size_t(blockIdx.x) * nb;
+    for (int b = warp; b < nb; b += n_warps) {
+        const int i = (b << 5) + lane;
+        const float v = w ? xr[i] * scale * w[i] : xr[i] * scale;
+        if (yr) yr[i] = v;
+        store_q8_1_warp(v, q8_row, b, lane);
+    }
+}
+
+__global__ void post_rms_add_kernel(const float* __restrict__ x, const float* __restrict__ w_post,
+                                    float* __restrict__ r, int n, float eps) {
+    __shared__ float part[32];
+    const float* xr = x + size_t(blockIdx.x) * n;
+    float* rr = r + size_t(blockIdx.x) * n;
+    float ss = 0.0f;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) ss += xr[i] * xr[i];
+    ss = block_sum(ss, part);
+    const float scale = 1.0f / sqrtf(ss / float(n) + eps);
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        const float v = w_post ? xr[i] * scale * w_post[i] : xr[i] * scale;
+        rr[i] += v;
+    }
+}
+
+__global__ void post_rms_add_rms_q8_kernel(const float* __restrict__ x, const float* __restrict__ w_post,
+                                           float* __restrict__ r, const float* __restrict__ w_next,
+                                           float* __restrict__ y, Q81Block* __restrict__ q8, int n, float post_eps,
+                                           float next_eps) {
+    __shared__ float part[32];
+    const float* xr = x + size_t(blockIdx.x) * n;
+    float* rr = r + size_t(blockIdx.x) * n;
+    float* yr = y ? y + size_t(blockIdx.x) * n : nullptr;
+    float ss1 = 0.0f;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) ss1 += xr[i] * xr[i];
+    ss1 = block_sum(ss1, part);
+    const float s_post = 1.0f / sqrtf(ss1 / float(n) + post_eps);
+    float ss2 = 0.0f;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        const float rn = rr[i] + (w_post ? xr[i] * s_post * w_post[i] : xr[i] * s_post);
+        rr[i] = rn;
+        ss2 += rn * rn;
+    }
+    ss2 = block_sum(ss2, part);
+    const float s_next = 1.0f / sqrtf(ss2 / float(n) + next_eps);
+    if (!q8) {
+        if (yr) {
+            for (int i = threadIdx.x; i < n; i += blockDim.x) {
+                yr[i] = w_next ? rr[i] * s_next * w_next[i] : rr[i] * s_next;
+            }
+        }
+        return;
+    }
+    const int nb = n >> 5;
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    const int n_warps = blockDim.x >> 5;
+    Q81Block* q8_row = q8 + size_t(blockIdx.x) * nb;
+    for (int b = warp; b < nb; b += n_warps) {
+        const int i = (b << 5) + lane;
+        const float v = w_next ? rr[i] * s_next * w_next[i] : rr[i] * s_next;
+        if (yr) yr[i] = v;
+        store_q8_1_warp(v, q8_row, b, lane);
+    }
+}
+
+__global__ void swiglu_q8_kernel(const float* __restrict__ gate, const float* __restrict__ up,
+                                 Q81Block* __restrict__ q8, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const size_t idx = size_t(blockIdx.y) * n + i;
+    const float g = gate[idx];
+    const float h = g / (1.0f + expf(-g)) * up[idx];
+    store_q8_1_warp(h, q8 + size_t(blockIdx.y) * (n >> 5), i >> 5, i & 31);
+}
+
+__global__ void mul_sigmoid_q8_kernel(const float* __restrict__ att, const float* __restrict__ gate,
+                                      Q81Block* __restrict__ q8, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const size_t idx = size_t(blockIdx.y) * n + i;
+    const float v = att[idx] * sigmoid(gate[idx]);
+    store_q8_1_warp(v, q8 + size_t(blockIdx.y) * (n >> 5), i >> 5, i & 31);
+}
+
 // swiglu_clamp_rows_kernel's values quantized where they are made, as gemm_iq_i8_quantize's kernel quantizes them
 // (i8_mma.cuh): a block a row, a warp 32 values at a time.  q: the rows' int8 codes, d: a scale a 32 values,
 // ds: scale * the codes' sum.
@@ -1829,7 +1945,7 @@ __global__ void add_bias_kernel(const float* __restrict__ b, float* __restrict__
 // With `at`, the first token's position is what the card holds there when the launch runs.
 // YARN (head_norm_rope_yarn, laguna's full layers): the angle and the magnitude as ggml's rope_yarn makes them; the
 // other instantiation is the kernel as it was, which every other caller runs.
-template <bool YARN>
+template <bool YARN, bool INTERLEAVED = false>
 __global__ void head_norm_rope_kernel(const float* __restrict__ x, int x_stride, const float* __restrict__ w,
                                       float* __restrict__ y, int dim, int heads, int n_rot, float theta_scale,
                                       const float* __restrict__ freq, long long pos, float eps,
@@ -1849,6 +1965,19 @@ __global__ void head_norm_rope_kernel(const float* __restrict__ x, int x_stride,
     for (int i = threadIdx.x; i < dim; i += blockDim.x) {
         if (i >= n_rot) {
             yr[i] = w ? xr[i] * scale * w[i] : xr[i] * scale;
+            continue;
+        }
+        if constexpr (INTERLEAVED) {
+            const int j = i >> 1;
+            const float p = axes ? float(axes[size_t(tok) * 3 + (j % sections) % 3]) : own;
+            const float turn = p * powf(theta_scale, float(j));
+            const float theta = freq ? turn / freq[j] : turn;
+            const int e0 = j << 1;
+            const float x0 = w ? xr[e0] * scale * w[e0] : xr[e0] * scale;
+            const float x1 = w ? xr[e0 + 1] * scale * w[e0 + 1] : xr[e0 + 1] * scale;
+            const float c = cosf(theta), s = sinf(theta);
+            yr[i] = (i & 1) == 0 ? x0 * c - x1 * s : x0 * s + x1 * c;
+            (void) yarn;
             continue;
         }
         const int j = i < half ? i : i - half;
@@ -4838,6 +4967,47 @@ void swiglu_clamp_q8_rows(const float* gate_up, void* q8, int n, int rows, float
         gate_up, (Q81Block*) q8, n, limit, scales ? *scales : ExpertScales{});
 }
 
+void rms_norm_q8(const float* x, const float* w, float* y, void* q8, int n, int rows, float eps, void* stream) {
+    if (rows <= 0) return;
+    if (q8 && (n % 32) != 0) throw std::invalid_argument("rms_norm_q8: requires n % 32 == 0");
+    rms_norm_q8_kernel<<<rows, sum_threads(n), 0, cs(stream)>>>(x, w, y, (Q81Block*) q8, n, eps);
+    if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
+        throw std::runtime_error(std::string("rms_norm_q8: ") + cudaGetErrorString(e));
+}
+
+void post_rms_add(const float* x, const float* w_post, float* r, int n, int rows, float eps, void* stream) {
+    if (rows <= 0) return;
+    post_rms_add_kernel<<<rows, sum_threads(n), 0, cs(stream)>>>(x, w_post, r, n, eps);
+    if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
+        throw std::runtime_error(std::string("post_rms_add: ") + cudaGetErrorString(e));
+}
+
+void post_rms_add_rms_q8(const float* x, const float* w_post, float* r, const float* w_next, float* y, void* q8,
+                         int n, int rows, float post_eps, float next_eps, void* stream) {
+    if (rows <= 0) return;
+    if (q8 && (n % 32) != 0) throw std::invalid_argument("post_rms_add_rms_q8: requires n % 32 == 0");
+    post_rms_add_rms_q8_kernel<<<rows, sum_threads(n), 0, cs(stream)>>>(x, w_post, r, w_next, y, (Q81Block*) q8, n,
+                                                                        post_eps, next_eps);
+    if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
+        throw std::runtime_error(std::string("post_rms_add_rms_q8: ") + cudaGetErrorString(e));
+}
+
+void swiglu_q8(const float* gate, const float* up, void* q8, int n, int rows, void* stream) {
+    if (rows <= 0) return;
+    if (n % 32 != 0) throw std::invalid_argument("swiglu_q8: requires n % 32 == 0");
+    swiglu_q8_kernel<<<dim3(grid(n, 256), rows), 256, 0, cs(stream)>>>(gate, up, (Q81Block*) q8, n);
+    if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
+        throw std::runtime_error(std::string("swiglu_q8: ") + cudaGetErrorString(e));
+}
+
+void mul_sigmoid_q8(const float* att, const float* gate, void* q8, int n, int rows, void* stream) {
+    if (rows <= 0) return;
+    if (n % 32 != 0) throw std::invalid_argument("mul_sigmoid_q8: requires n % 32 == 0");
+    mul_sigmoid_q8_kernel<<<dim3(grid(n, 256), rows), 256, 0, cs(stream)>>>(att, gate, (Q81Block*) q8, n);
+    if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
+        throw std::runtime_error(std::string("mul_sigmoid_q8: ") + cudaGetErrorString(e));
+}
+
 void swiglu_clamp_i8_rows(const float* gate_up, void* xq, int n, int rows, float limit, void* stream,
                           const ExpertScales* scales) {
     if (rows <= 0) return;
@@ -4915,22 +5085,37 @@ void add_bias(const float* b, float* acc, int n, int rows, void* stream) {
 
 void head_norm_rope(const float* x, int x_stride, const float* w, float* y, int dim, int heads, int n_rot,
                     float theta_scale, int64_t pos, int rows, float eps, void* stream, const float* freq,
-                    const int32_t* axes, int sections, const long long* at) {
-    head_norm_rope_kernel<false><<<rows * heads, dim >= 256 ? 256 : 128, 0, cs(stream)>>>(
-        x, x_stride, w, y, dim, heads, n_rot, theta_scale, freq, (long long) pos, eps, axes, sections, at, 0, RopeYarn{});
+                    const int32_t* axes, int sections, const long long* at, bool interleaved) {
+    if (interleaved) {
+        head_norm_rope_kernel<false, true><<<rows * heads, dim >= 256 ? 256 : 128, 0, cs(stream)>>>(
+            x, x_stride, w, y, dim, heads, n_rot, theta_scale, freq, (long long) pos, eps, axes, sections, at, 0,
+            RopeYarn{});
+    } else {
+        head_norm_rope_kernel<false, false><<<rows * heads, dim >= 256 ? 256 : 128, 0, cs(stream)>>>(
+            x, x_stride, w, y, dim, heads, n_rot, theta_scale, freq, (long long) pos, eps, axes, sections, at, 0,
+            RopeYarn{});
+    }
 }
 
 void head_norm_rope_yarn(const float* x, int x_stride, const float* w, float* y, int dim, int heads, int n_rot,
                          float theta_scale, int64_t pos, int rows, float eps, void* stream, const RopeYarn& yarn,
                          const long long* at) {
-    head_norm_rope_kernel<true><<<rows * heads, dim >= 256 ? 256 : 128, 0, cs(stream)>>>(
+    head_norm_rope_kernel<true, false><<<rows * heads, dim >= 256 ? 256 : 128, 0, cs(stream)>>>(
         x, x_stride, w, y, dim, heads, n_rot, theta_scale, nullptr, (long long) pos, eps, nullptr, 1, at, 0, yarn);
 }
 
 void head_norm_rope_rows(const float* x, int x_stride, const float* w, float* y, int dim, int heads, int n_rot,
-                         float theta_scale, int rows, float eps, void* stream, int sections, const long long* turns) {
-    head_norm_rope_kernel<false><<<rows * heads, dim >= 256 ? 256 : 128, 0, cs(stream)>>>(
-        x, x_stride, w, y, dim, heads, n_rot, theta_scale, nullptr, 0LL, eps, nullptr, sections, turns, 2, RopeYarn{});
+                         float theta_scale, int rows, float eps, void* stream, int sections, const long long* turns,
+                         bool interleaved) {
+    if (interleaved) {
+        head_norm_rope_kernel<false, true><<<rows * heads, dim >= 256 ? 256 : 128, 0, cs(stream)>>>(
+            x, x_stride, w, y, dim, heads, n_rot, theta_scale, nullptr, 0LL, eps, nullptr, sections, turns, 2,
+            RopeYarn{});
+    } else {
+        head_norm_rope_kernel<false, false><<<rows * heads, dim >= 256 ? 256 : 128, 0, cs(stream)>>>(
+            x, x_stride, w, y, dim, heads, n_rot, theta_scale, nullptr, 0LL, eps, nullptr, sections, turns, 2,
+            RopeYarn{});
+    }
 }
 
 void attend(const float* q, const uint16_t* kcache, const uint16_t* vcache, int64_t pos, int rows, float* score,

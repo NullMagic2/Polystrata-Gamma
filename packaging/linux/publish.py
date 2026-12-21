@@ -28,9 +28,9 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
-- Gamma now waits for the local engine during long model loads and pauses between tokens. This removes the five-minute HTTP inactivity limit from native chat and local API requests, including requests from Umbra.
-- Local chat titles and live corrections can also wait for a slow engine. You can still stop a reply manually. Engine failure detection remains active.
-- Restart Gamma after upgrading. For Umbra, use revision 41 to remove the client-side deadline as well.
+- **NemoChonk Nano 95B (`maya-nemochonk` 1.2.35-gamma)**: upgraded the AMD `gfx1100` Maya-L engine from `1.2.23` to `1.2.35` with single-graph CPU-MoE decode, custom HIP RDNA3 BF16 WMMA dense prefill for IQ/K quants (`Q4_K`, `Q6_K`, `Q2_K`, `Q3_K`, `IQ2_*`, `IQ3_*`, `IQ4_XS`), fused multi-matrix FP32 `Q4_K`/`Q6_K` decode, AVX-512 VNNI single-barrier CPU MoE, zero-copy single-socket `mmap` loading, and recovered VRAM hot-expert capacity.
+- **Muse Glimmer 1.5 30B**: added full GGUF engine support in `strata-poly` (including local/Hub/Unsloth Studio discovery, DFlash2 speculative drafting, bundled `strata-vision-muse` vision encoder with load/unload controls, native reasoning/thinking separation, and fused RDNA3 `Q4_K`/`Q6_K` QKV + Gate/Up decode acceleration).
+- **Agent context & stability**: improved agent context-window budgeting to avoid premature compaction, enabled automatic conversation parking and shared prefix caching on Poly engines, added stalled-prompt retry before output, and added IPv4 fallback + SSL handshake retry for model resource downloads.
 
 Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya
 

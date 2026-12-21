@@ -47,6 +47,7 @@ public:
         bool codebook_q4 = false;     ///< quantize selector codebooks to Q4_0 rows (~183 MiB VRAM saved)
         bool head_q4 = false;         ///< opt-in 4-bit (Q4_0) draft LM head copy (CUDA & HIP; target head untouched)
         bool head_screen = false;     ///< opt-in universal 2-bit shortlist + exact rescoring head (STRATA_POLY_DRAFT_SCREEN=1)
+        bool ring_window_fallback = false; ///< clamp use_sliding_window=false configs to bounded (kRing-16) drafter ring
         int target_n_layer = 0;       ///< if > 0, enforces 0 <= tap < target_n_layer for every tap layer
         int target_n_embd = 0;        ///< if > 0, enforces hidden_size == target_n_embd
         int target_n_vocab = 0;       ///< if > 0, enforces draft vocab <= target_n_vocab
@@ -63,7 +64,7 @@ public:
         int block_size = 8;
         int sliding_window = 2048;
         bool use_sliding_window = true;
-        bool is_causal = true;
+        bool is_causal = false;
         bool use_gemma_norm = false;
         float rope_theta = 10000000.0f;
         float rms_norm_eps = 1e-6f;
@@ -125,6 +126,8 @@ public:
     /// Ingest `n` context rows of concatenated tapped features (`taps_dev`: [n][n_taps * N] fp32 on device)
     /// for positions `[pos0, pos0 + n)`. Supports arbitrary `n` (batched in chunks of 64 during prefill).
     bool context(const float* taps_dev, int64_t n, int64_t pos0, std::string& err);
+    // Only a synchronous, single-chunk launch failure before any ring writes can be replayed.
+    bool context_launch_oom = false;
 
     /// Async context ingestion for `n <= kMaxRows` rows; follow with context_wait() (or next draft()/context()).
     bool context_async(const float* taps_dev, int64_t n, int64_t pos0, std::string& err);

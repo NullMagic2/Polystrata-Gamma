@@ -6339,7 +6339,12 @@ class Service:
                 kw = inkling_dialect.template_kwargs(kw)
             elif self.family == "qwen4":                      # (the template itself raises on medium / max and on a conflicting pair: render_prompt's rule)
                 kw = qwen4_dialect.template_kwargs(kw)
-            text = self.template.render(marked, tools=marked_tools, **kw)
+            # The full prompt already rendered. Some templates require a user turn
+            # even when rendering only the system instructions for a cache pin.
+            try:
+                text = self.template.render(marked, tools=marked_tools, **kw)
+            except ValueError:
+                return []
             cut = text.find(self.PREFIX_END)
             if cut >= 0:
                 text = text[:cut]

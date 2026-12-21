@@ -27,6 +27,23 @@ test('Poly uses full GPU VRAM on Slate while preserving the system RAM reserve',
     assert.deepEqual(cfg,saved);
   }
 });
+test('Slate lets the engine size the Qwen4 DFlash2 cache unless a reserve was requested',()=>{
+  for (const drafting of ['auto','dflash2']) {
+    const cfg={...poly,gpu:1,drafting,args:[...poly.args,'--draft-model','qwen4/model.safetensors']};
+    const saved=structuredClone(cfg);
+    const launch=polyResources(cfg,work,hw);
+    assert.equal(flagValue(launch.args,vram),'0');
+    assert.equal(flagValue(launch.args,floor),'24781');
+    assert.equal(flagValue(launch.args,'--draft-model'),'qwen4/model.safetensors');
+    for (const n of [0,512,2048]) {
+      const custom=polyResources(cfg,{values:{vram_reserve_mib:n}},hw);
+      assert.equal(flagValue(custom.args,vram),String(n));
+    }
+    assert.equal(flagValue(polyResources({...cfg,gpu:0},work,hw).args,vram),'4915');
+    assert.deepEqual(cfg,saved);
+  }
+});
+
 test('manual limits win, including zero, and the launch copy has only one value',()=>{
   const cfg={...poly,user_args:[vram,'3011','--other','1']};
   for (const n of [0,6077,undefined]) {

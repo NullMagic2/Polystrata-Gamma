@@ -67,6 +67,22 @@ void rms_norm(const float* x, const float* w, float* y, int n, int rows, float e
 /// launch with the same bits.
 void rms_norm_many(const float* const* x, const float* const* w, float* const* y, int count, int n, int rows, float eps,
                    void* stream);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+/// Fused RMS norm + Q8_1 quantization (requires n % 32 == 0). Writes float output to `y` (if non-null) and bitwise-exact
+/// Q8_1 blocks to `q8` (if non-null).
+void rms_norm_q8(const float* x, const float* w, float* y, void* q8, int n, int rows, float eps, void* stream);
+/// Fused post-block RMS norm + in-place residual add: r[i] += rms_norm(x, w_post, eps)[i].
+void post_rms_add(const float* x, const float* w_post, float* r, int n, int rows, float eps, void* stream);
+/// Fused sandwich norm + residual add + next pre-norm + Q8_1 quantization (requires n % 32 == 0 when q8 != nullptr):
+///   1) r[i] += rms_norm(x, w_post, post_eps)[i]
+///   2) y[i] = rms_norm(r, w_next, next_eps)[i] (and quantizes y into Q8_1 blocks in `q8` when non-null).
+void post_rms_add_rms_q8(const float* x, const float* w_post, float* r, const float* w_next, float* y, void* q8,
+                         int n, int rows, float post_eps, float next_eps, void* stream);
+/// Fused unclamped SwiGLU (split gate, up [rows, n]) + bitwise-exact Q8_1 quantization directly into `q8` (n % 32 == 0).
+void swiglu_q8(const float* gate, const float* up, void* q8, int n, int rows, void* stream);
+/// Fused elementwise attention gate (att * sigmoid(gate), [rows, n]) + bitwise-exact Q8_1 quantization into `q8` (n % 32 == 0).
+void mul_sigmoid_q8(const float* att, const float* gate, void* q8, int n, int rows, void* stream);
+#endif
 /// The threads of a block that sums over n values (rms_norm()'s among them).
 int sum_threads(int n);
 /// y = (x - mean) / sqrt(var + eps) * w + b.
@@ -471,7 +487,8 @@ void add_bias(const float* b, float* acc, int n, int rows, void* stream);
 /// launch recorded once can then be replayed for every position (attend() and store_f16_at() take it too).
 void head_norm_rope(const float* x, int x_stride, const float* w, float* y, int dim, int heads, int n_rot,
                     float theta_scale, int64_t pos, int rows, float eps, void* stream, const float* freq = nullptr,
-                    const int32_t* axes = nullptr, int sections = 1, const long long* at = nullptr);
+                    const int32_t* axes = nullptr, int sections = 1, const long long* at = nullptr,
+                    bool interleaved = false);
 /// attend() for a step's sequences, each its own rows, cache and position: sequence k's queries q[k] (tokens[k]
 /// rows), its caches, its position at[k] on the card and the room keys[k] its call is sized for, its output
 /// out[k].  score[k] holds its scores and wt[k] its weights, apart from every other sequence's.  Each sequence gets
@@ -499,7 +516,8 @@ void attend_seqs(const AttnSeqs& seqs, int dim, int n_head, int kv_heads, float 
 /// head_norm_rope() for rows of different sequences: row r turns by turns[2 * r] (step()'s pairs of position and
 /// turn, from the turn of the first), the bits a call of its own gives the row.  CUDA only.
 void head_norm_rope_rows(const float* x, int x_stride, const float* w, float* y, int dim, int heads, int n_rot,
-                         float theta_scale, int rows, float eps, void* stream, int sections, const long long* turns);
+                         float theta_scale, int rows, float eps, void* stream, int sections, const long long* turns,
+                         bool interleaved = false);
 /// YaRN as ggml's rope_yarn computes it, for head_norm_rope_yarn() (laguna's full layers).  Pair i's angle is the
 /// interpolated one, freq_scale times the angle head_norm_rope() gives it, mixed with that angle itself by the
 /// ramp ext_factor * (1 - clamp((i - corr_low) / max(0.001, corr_high - corr_low), 0, 1)).  mscale multiplies the

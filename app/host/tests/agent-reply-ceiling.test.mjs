@@ -24,7 +24,7 @@ async function localRequestStream(contextWindow) {
 
 test('the local reply ceiling still expands the profile default at 512K', async () => {
   const { maxTokens, request } = await localRequestStream(524288);
-  assert.equal(maxTokens, 32768);
+  assert.equal(maxTokens, 16384);
   assert.equal(request({ maxTokens }).maxTokens, 65536);
   assert.equal(request({}).maxTokens, 65536);
 });

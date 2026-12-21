@@ -96,7 +96,7 @@ def compact(lib, repo):
             shutil.copy2(source, lib / "docs" / name)
     shutil.copy2(repo / "docs/GAMMA_RENDERING.md", lib / "docs/GAMMA_RENDERING.md")
     integrations = lib / "integrations"
-    for name in ("nemochonk.py", "nemochonk.json", "nemo_mtp.py", "gamma_model_resources.py", "model-resources.json", "polystrata_bridge.py", "polystrata-memory-guard.c"):
+    for name in ("muse_glimmer.py", "nemochonk.py", "nemochonk.json", "nemo_mtp.py", "gamma_model_resources.py", "model-resources.json", "polystrata_bridge.py", "polystrata-memory-guard.c"):
         shutil.copy2(HERE / name, integrations / name)
     shutil.copy2(repo / "terminal/tools/qwen4_mtp_rt.py", lib / "control/tools/qwen4_mtp_rt.py")
     shutil.copy2(HERE / "polystrata-launcher.py", lib.parent.parent / "bin/polystrata")
@@ -105,6 +105,19 @@ def compact(lib, repo):
     info = json.loads(build_file.read_text())
     info["model_resources_bundled"] = False
     save_json(build_file, info)
+
+
+def install_control_prefix(server):
+    """Use Gamma's prefix handling in the older Control server. Terminal already has the upstream fix."""
+    source = (HERE.parents[1] / "terminal/serve/server.py").read_text()
+    target = server.read_text()
+    start, end = "    def resolve_prefix(", "    def drop_embeddings("
+    def bounds(text):
+        pos = text.index(start)
+        return pos, text.index(end, pos)
+    a, b = bounds(source)
+    c, d = bounds(target)
+    server.write_text(target[:c] + source[a:b] + target[d:])
 
 
 def build(seed, output, ui_dist, *, unpacked=False):
@@ -150,6 +163,7 @@ def build(seed, output, ui_dist, *, unpacked=False):
             source = source.replace(old, new)
         mcp.write_text(source)
         shutil.copy2(repo / "terminal/serve/frontend.py", lib / "control/serve/frontend.py")
+        install_control_prefix(lib / "control/serve/server.py")
         shutil.copy2(repo / "terminal/strata_control/doctor.py", lib / "control/strata_control/doctor.py")
         shutil.copy2(repo / "README.md", lib / "README.md")
         for name in ("serve/server.py", "strata_control/retired.py"):
@@ -200,7 +214,7 @@ def build(seed, output, ui_dist, *, unpacked=False):
         poly.chmod(0o755)
         # Apply the placement changes to the verified base engines.
         for target, expected in [
-            (poly, "22fb4b4752309c19f2347fc9657bab1a233a203caf87b7612b48c3750c33d63a"),
+            (poly, "fbdc182d7a0b9b47923ff61cc58481749ea0eac1f96db2f3dd078e89e8dedb0e"),
             (info_path.parent / "strata-flash-next", "a142bb13723c5eec1539820cb1f464831fd6c0d428e375a0103a5cfd91a97dd3"),
             (info_path.parent / "strata", "94ee7df876b0b2ec0b8bd133a439362ecea254c1e5fc09f6ad64ed07b8d9a00f"),
         ]:
@@ -218,6 +232,11 @@ def build(seed, output, ui_dist, *, unpacked=False):
         save_json(info_path, info)
         poly_home = terminal / "engine-poly"
         shutil.copy2(poly, poly_home / "strata-poly")
+        vision_muse = poly_home / "strata-vision-muse"
+        subprocess.run(["zstd", "-qd", HERE / "strata-vision-muse.zst", "-o", vision_muse], check=True)
+        if digest(vision_muse) != "d71040858709ad19e80357f5eaf8d5e191ca510ec5c3af2dfed30297aa52fc95":
+            raise ValueError("Muse Glimmer vision encoder checksum mismatch")
+        vision_muse.chmod(0o755)
         source_hash = subprocess.check_output([terminal / "python/bin/python3", "-B", "-c",
             "import setup; print(setup.source_hash(setup.ENGINE_SOURCES))"], cwd=terminal, text=True).strip()
         stamp_file = poly_home / "BUILD.json"
@@ -243,9 +262,9 @@ def build(seed, output, ui_dist, *, unpacked=False):
             raise ValueError("Maya-L engine checksum mismatch")
         binary.chmod(0o755)
         shutil.copy2(release / "LICENSE", app / DOC / "maya-l-LICENSE")
-        provenance["maya_l"] = dict(commit="d69da3495862fa4f7daeac091fc22ed33e37518b",
-                                    version="1.2.23", patch_sha256=digest(release / "gamma.patch"), sha256=digest(binary), arch="gfx1100")
-        provenance.update(package="polystrata-gamma", draft_model_bundled=False, model_resources_bundled=False, gpu_runtime_bundled=False, version=VERSION, desktop_sha256=DESKTOP_SHA, tag=POLY_TAG, commit=POLY_COMMIT, engine_sha256=digest(poly), dflash2=info, seed_package_sha256=SEED)
+        provenance["maya_l"] = dict(commit="48e7fc22b7821641eaef1f323f15aa414a63a418",
+                                    version="1.2.35", patch_sha256=digest(release / "gamma.patch"), sha256=digest(binary), arch="gfx1100")
+        provenance.update(package="polystrata-gamma", draft_model_bundled=False, model_resources_bundled=False, gpu_runtime_bundled=False, version=VERSION, desktop_sha256=DESKTOP_SHA, tag=POLY_TAG, commit=POLY_COMMIT, engine_sha256=digest(poly), vision_muse_sha256=digest(vision_muse), dflash2=info, seed_package_sha256=SEED)
         for path in (app / LIB / "PROVENANCE.json", app / DOC / "provenance.json"):
             save_json(path, provenance)
         (app / LIB / "PACKAGE_VERSION").write_text(VERSION + "\n")

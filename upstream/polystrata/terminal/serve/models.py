@@ -32,6 +32,8 @@ BACKENDS = {
     "gemma4": "gemma4",
     "deepseek4": "deepseek4",
     "lfm2moe": "lfm2moe",
+    "muse-glimmer": "muse-glimmer",
+    "muse_glimmer": "muse-glimmer",
     "flint": "flint",
     "kolibri1": "kolibri1",
     "laguna": "laguna",

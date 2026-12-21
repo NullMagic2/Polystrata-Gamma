@@ -31,6 +31,7 @@ export async function prepareModelResources(config, values, {signal, progress = 
   const draft = values?.drafting ?? config.drafting ?? 'auto';
   const kinds = ['gpu'];
   if (nemoK(config) && !config.studio_mtp && (draft === 'mtp' || (draft === 'auto' && nemoHeadReady()))) kinds.push('nemoMtp');
+  if ((config.arch === 'muse-glimmer' || config.arch === 'muse_glimmer') && (draft === 'dflash2' || (draft === 'auto' && museDflashReady()))) kinds.push('museDflash2');
   if (/^qwen4-35b-a3b-/i.test(name) && /(?:UD-|ud-|sc117)/i.test(name)) {
     const loop = values?.q4_loop ?? (config.qwen4_loop ? 'on' : 'off');
     if (loop !== 'off') kinds.push('q4loop');
@@ -62,9 +63,10 @@ async function fetchResources(root,kinds,signal,progress) {
   });
 }
 
-// Maya-L has an embedded encoder. Supported Qwen4 builds use the separate CPU reader.
+// Maya-L has an embedded encoder. Muse Glimmer uses bundled strata-vision-muse (GPU/CPU + elastic). Supported Qwen4 builds use the separate CPU reader.
 export function polyReaderKind(config) {
   if (nemoK(config)) return 'nemoVision';
+  if (config.arch === 'muse-glimmer' || config.arch === 'muse_glimmer') return 'museVision';
   if (config.backend !== 'hip' || config.arch !== 'qwen4exp') return;
   if (/^thinkingcap-qwen4-35b-a3b-/i.test(config.model_name)) return 'thinkingcapVision';
   if (/^qwen4-35b-a3b-gsq-rco-/i.test(config.model_name)) return 'gsqVision';
@@ -86,10 +88,11 @@ async function matchesReader(path, pin, signal) {
 export async function preparePolyReader(config,kind,engineDir,{signal,progress=()=>{}}={}) {
   const root=process.env.POLYSTRATA_QWEN4_DFLASH2_DIR;
   const index=config.args?.indexOf('--model') ?? -1;
-  if (!root || (!engineDir && kind!=='nemoVision') || index<0 || !config.args[index+1] || kind!==polyReaderKind(config) || !kind)
+  if (!root || (!engineDir && kind!=='nemoVision' && kind!=='museVision') || index<0 || !config.args[index+1] || kind!==polyReaderKind(config) || !kind)
     throw new Error('This engine has no picture reader.');
   const embedded=kind==='nemoVision';
-  const exe=embedded ? nemoEngine(config) : join(engineDir,'strata-vision');
+  const muse=kind==='museVision';
+  const exe=embedded ? nemoEngine(config) : muse ? join(dirname(config.exe),'strata-vision-muse') : join(engineDir,'strata-vision');
   await access(exe,constants.X_OK);
   const model=config.args[index+1];
   const manifest=JSON.parse(await readFile(join(packageRoot,'integrations/model-resources.json'),'utf8'));
@@ -97,10 +100,10 @@ export async function preparePolyReader(config,kind,engineDir,{signal,progress=(
   let mmproj=join(root,prefix,pin.name);
   const local=join(dirname(model),pin.name);
   // Studio snapshots symlink to a Hub blob, often one level above the shards.
-  // Verify its contents against the model pin before handing the path to Maya.
-  const candidates=embedded ? [local,join(dirname(dirname(model)),pin.name)] : [local];
+  // Verify its contents against the model pin before handing the path to the reader.
+  const candidates=(embedded || muse) ? [local,join(dirname(dirname(model)),pin.name)] : [local];
   for (const path of candidates) {
-    const target=embedded ? await realpath(path).catch(()=>null) : path;
+    const target=(embedded || muse) ? await realpath(path).catch(()=>null) : path;
     if (target && await matchesReader(target,pin,signal)) {
       mmproj=target;
       break;
@@ -111,6 +114,7 @@ export async function preparePolyReader(config,kind,engineDir,{signal,progress=(
     if (!await matchesReader(mmproj,pin,signal)) throw new Error('File integrity check failed.');
   }
   if (embedded) return {exe,model,mmproj,gpu:true,embedded:true};
+  if (muse) return {exe,model,mmproj,gpu:true,threads:8,max_tokens:config.vision?.max_tokens ?? 1024,elastic:true,elastic_idle_s:120};
   return {exe,model,mmproj,gpu:false,threads:4,max_tokens:config.vision?.max_tokens ?? 300,elastic:true};
 }
 
@@ -150,5 +154,45 @@ export function configureNemoK(cfg) {
   if (cfg.drafting === 'mtp' || (cfg.drafting === 'auto' && nemoHeadReady(cfg))) {
     if (!nemoHeadReady(cfg)) throw new Error('NemoChonk MTP download is incomplete.');
     cfg.nemo_mtp = nemoHead(cfg);
+  }
+}
+
+export function museDflashPath() {
+  const root = process.env.POLYSTRATA_QWEN4_DFLASH2_DIR;
+  return root && join(root, 'muse-glimmer-dflash2', 'model.safetensors');
+}
+
+export function museDflashReady() {
+  const path = museDflashPath();
+  return !!path && existsSync(path) && existsSync(join(dirname(path), 'config.json'));
+}
+
+export function configureMuseDflash(cfg) {
+  if (cfg.arch !== 'muse-glimmer' && cfg.arch !== 'muse_glimmer') return;
+  const stripDraft = list => {
+    if (!Array.isArray(list)) return list;
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] === '--draft-model') { i++; continue; }
+      if (list[i] === '--no-draft') continue;
+      out.push(list[i]);
+    }
+    return out;
+  };
+  cfg.args = stripDraft(cfg.args ?? []);
+  if (cfg.vram_elastic === undefined) cfg.vram_elastic = true;
+  if (cfg.backend === 'hip') {
+    const env = {...(cfg.env ?? {})};
+    if (env.STRATA_HIP_FAST_DEC === undefined && process.env.STRATA_HIP_FAST_DEC === undefined) env.STRATA_HIP_FAST_DEC = '1';
+    if (env.STRATA_RDNA_KQ_ALL === undefined && process.env.STRATA_RDNA_KQ_ALL === undefined) env.STRATA_RDNA_KQ_ALL = '1';
+    cfg.env = env;
+  }
+  if (cfg.drafting === 'dflash2' || (cfg.drafting === 'auto' && museDflashReady())) {
+    if (!museDflashReady()) throw new Error('Muse Glimmer DFlash2 drafter download is incomplete.');
+    cfg.args.push('--draft-model', museDflashPath());
+    cfg.mtp = true;
+  } else {
+    cfg.args.push('--no-draft');
+    cfg.mtp = false;
   }
 }

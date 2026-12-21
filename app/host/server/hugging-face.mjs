@@ -167,6 +167,7 @@ async function requestFile(url, fetcher, signal, token, range) {
 
 const archFamilies = {
   nemochonk:['nemochonk'],
+  'muse-glimmer':['muse-glimmer'], muse_glimmer:['muse-glimmer'],
   qwen4exp:['qwen4-35b-a3b','qwen','unsloth','swift','gyro','coder'],
   qwen35moe:['qwen36','ornith'], inkling2:['inkling-2-mini'], inkling2_loop:['inkling-2-mini'],
   hy_v4_flash:['hy4-flash'], qwen3vl_moe:[], qwen3moe:[], bailing_moe_v3:['ling-3.2-air']
@@ -284,6 +285,8 @@ export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSigna
         if (arch) {
           const candidates=archFamilies[arch];
           family=candidates.find(id=>available.some(f=>f.family===id));
+          const polyEngineReady=!catalog || available.some(f=>f.sizes?.some(s=>s.polyEngine));
+          if ((arch==='muse-glimmer' || arch==='muse_glimmer') && !family && polyEngineReady) family='muse-glimmer';
           status=family || !catalog ? 'likely' : candidates.length ? 'unsupported' : 'unknown';
           if (layout && candidates.includes(layout.family)) {
             ({family,model,extra}=layout);
@@ -303,6 +306,10 @@ export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSigna
   if (arch==='nemochonk') {
     if (!family) status='unsupported';
     return {file:{...file,arch}, info:{status,family,arch,extra:0}, restricted:listing.restricted};
+  }
+  if (arch==='muse-glimmer' || arch==='muse_glimmer') {
+    if (!family) status='unsupported';
+    return {file:{...file,arch:'muse-glimmer'}, info:{status,family,arch:'muse-glimmer',extra:0}, restricted:listing.restricted};
   }
   const version=available.find(f=>f.family===family)?.sizes.find(v=>v.model===model);
   const compatible=pin ? [pin] : pins.filter(row=>row.family===family && (!model || row.model===model));
@@ -473,6 +480,11 @@ export async function hubSelection(control, download, signal, catalog) {
     // Each conversion needs its own config and tokenizer, even at the same bit depth.
     const id=createHash('sha256').update(file.parts.map(p=>p.hash).join('')).digest('hex').slice(0,16);
     return {...options,family:'nemochonk',model:'hf-'+id,context:32768,gguf_dir:dir,
+      custom_label:customLabel(basename(file.name).replace(/\.gguf$/i,''))};
+  }
+  if (file?.arch==='muse-glimmer' || file?.arch==='muse_glimmer') {
+    const id=createHash('sha256').update(file.parts.map(p=>p.hash).join('')).digest('hex').slice(0,16);
+    return {...options,family:'muse-glimmer',model:'hf-'+id,context:32768,kv:'int8',gguf_dir:dir,
       custom_label:customLabel(basename(file.name).replace(/\.gguf$/i,''))};
   }
   const flash=file && pinFor(file);

@@ -101,8 +101,14 @@ export function projectTools(options) {
   const direct = name => shell.has(name) || name === open;
   const selected = new Set();
   const calls = new Map();
-  for (let i = start + 1; i < messages.length; i++) {
+  // Keep tool exposure monotonic across active turns so follow-up prompts do not
+  // revert the system prompt or tool schema at token 0 and bust the KV/SSM prefix cache.
+  let hadToolsTurn = false;
+  for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
+    if (m.role === 'user' && m.source?.kind === 'user' && m.source.rpcId?.startsWith('req-tools-')) {
+      hadToolsTurn = true;
+    }
     if (m.role === 'assistant' && Array.isArray(m.content)) {
       for (const part of m.content) {
         if (part.type !== 'tool-call') continue;
@@ -111,9 +117,12 @@ export function projectTools(options) {
         try { calls.set(part.id, JSON.parse(part.arguments).group); } catch { /* malformed call */ }
       }
     }
-    if (m.role === 'tool' && !m.isError && available.has(calls.get(m.toolCallId))) selected.add(calls.get(m.toolCallId));
+    if (m.role === 'tool' && !m.isError) {
+      const loaded = calls.get(m.toolCallId ?? m.source?.callId);
+      if (available.has(loaded)) selected.add(loaded);
+    }
   }
-  const light = id.startsWith('req-light-') && !selected.size;
+  const light = !hadToolsTurn && id.startsWith('req-light-') && !selected.size;
   if (!light) selected.add('workspace');
   const remaining = groups.filter(g => available.has(g) && !selected.has(g));
   const visible = enabled.filter(t => selected.has(group(t.name)) || direct(t.name))

@@ -6734,8 +6734,28 @@ void Qwen4::flush_df2_pending() {
     if (!df2_ || df2_pending_n_ <= 0) return;
     ck(cudaStreamWaitEvent(cs(df2_->stream()), (cudaEvent_t) ev_df2_tap_, 0), "df2 wait tap");
     std::string err;
-    if (!df2_->context(df2_->landing(), df2_pending_n_, df2_pending_pos0_, err))
-        throw std::runtime_error("DFlash2 context flush failed: " + err);
+    const auto flush = [&] { return df2_->context(df2_->landing(), df2_pending_n_, df2_pending_pos0_, err); };
+    bool ok = flush();
+#if defined(STRATA_USE_HIP)
+    if (!ok && df2_->context_launch_oom && !recording_) {
+        // Drain the metadata copy before reusing its mapped host buffer. Keep the
+        // pending taps and positions intact and never retry a partial KV update.
+        ck(cudaStreamSynchronize(cs(df2_->stream())), "DFlash2 context recovery");
+        // Lend one piece to the drafter. Leave the normal growth threshold unchanged
+        // so mind_vram() can refill the cache between requests.
+        const size_t before = arena_.mapped;
+        if (exp_ && vmm_ && !pool_on_ && !freeze_experts_ && cached_ > 0) {
+            shrink_cache(kArenaPiece);
+            held_is_budget();
+        }
+        const size_t released = before - arena_.mapped;
+        if (!released) drop_recordings();
+        std::fprintf(stderr, "strata-poly: retrying DFlash2 context at %lld (expert cache released %zu MiB, %lld MiB free)\n",
+                     (long long) df2_pending_pos0_, released >> 20, (long long) vram_free_mib());
+        ok = flush();
+    }
+#endif
+    if (!ok) throw std::runtime_error("DFlash2 context flush failed: " + err);
     df2_pending_n_ = 0;
 }
 
@@ -8093,7 +8113,8 @@ void Qwen4::draft_input_q4(const int32_t* tokens, int64_t row, const float* h, i
         } else {
             ck(cudaEventSynchronize((cudaEvent_t) ev_hr_), "embed");
         }
-        if (ev_hr_alt_ && (size_t) n > ((size_t) rows_ * (size_t) streams()) / 2) {
+        const size_t half_hr_rows = ((size_t) rows_ * (size_t) streams()) / 2;
+        if (ev_hr_alt_ && (size_t) n > half_hr_rows) {
             ck(cudaEventSynchronize((cudaEvent_t) ev_hr_alt_), "embed");
         }
         const auto one = [&](int t) { input(tokens[t], row + t, h_r_ + (size_t) t * e); };
@@ -8108,6 +8129,7 @@ void Qwen4::draft_input_q4(const int32_t* tokens, int64_t row, const float* h, i
         if (n < kStageRows) copy2(h_r_, cur_, n * n_embd_, nullptr, nullptr, 0, st_);
         else ck(cudaMemcpyAsync(cur_, h_r_, (size_t) n * e * sizeof(float), cudaMemcpyHostToDevice, cs(st_)), "embed");
         ck(cudaEventRecord((cudaEvent_t) ev_hr_, cs(st_)), "embed");
+        if ((size_t) n > half_hr_rows) hr_slot_ = 0;
     }
 #if defined(STRATA_GPU_METAL)
     }
@@ -8511,7 +8533,7 @@ void Qwen4::draft_rows_of(const Row* rows, const int32_t* tokens, int n, Likelie
         // waiting on ev_hr_ for keep_step()'s K/V work before writing the next embeddings.
         const bool can_pp = !gpu_emb_ok && half_hr_rows >= (size_t) m && h_at_stride_ >= (size_t) m * 2;
         const int slot = can_pp ? (hr_slot_ & 1) : 0;
-        if (can_pp) hr_slot_ = slot ^ 1;
+        hr_slot_ = can_pp ? (slot ^ 1) : 0;
         void*& ev_slot = (slot == 0) ? ev_hr_ : ev_hr_alt_;
         if (!ev_slot) {
             cudaEvent_t ev = nullptr;

@@ -60,7 +60,11 @@ namespace strata::kernels {
 
 bool rdna_q6k_enabled();
 bool rdna_q6k_mmvq(const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream);
+bool rdna_q6k_mmvq2(const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream,
+                    const void* w2, float* y2, int n_out2);
 bool rdna_kq_mmvq(int type, const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream);
+bool rdna_kq_mmvq2(int type, const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream,
+                   const void* w2, float* y2, int n_out2);
 bool rdna_q80_wmma_mmvq(const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream);
 
 namespace {
@@ -4326,6 +4330,19 @@ void q8_0_pair_launch(const Q80Block* w1, const Q80Block* w2, const Q81Block* x,
 bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
                       int n_in, int n_out, int ncols, void* stream, int n_out2) {
     if (n_out2 <= 0) n_out2 = n_out;
+#if defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_HIP_GFX906)
+    if (rdna_q6k_enabled() && w1 && w2 && x_q8_1 && y1 && y2 && stream && n_in > 0 && n_out > 0 && n_out2 > 0) {
+        if (ggml_type == 14 && rdna_q6k_mmvq2(w1, x_q8_1, y1, n_in, n_out, ncols, stream, w2, y2, n_out2)) {
+            launch_check();
+            return true;
+        }
+        if ((ggml_type == 12 || ggml_type == 13 || ggml_type == 21 || ggml_type == 23) &&
+            rdna_kq_mmvq2(ggml_type, w1, x_q8_1, y1, n_in, n_out, ncols, stream, w2, y2, n_out2)) {
+            launch_check();
+            return true;
+        }
+    }
+#endif
     using F = SmallTraits<Q80Block, 8>;
     // only where both calls would run native_mmvq_multi_kernel<F, ncols, WARPS, 1> (exact layout, not packed)
     if (ggml_type != 8 || !g_multi_exact || ncols < 2 || ncols > 8 || n_out <= 0 || n_in <= 0 || n_in % 32 != 0 ||

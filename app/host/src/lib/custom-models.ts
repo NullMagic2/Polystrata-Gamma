@@ -21,12 +21,13 @@ export interface CustomRow {
 }
 
 /** The display groups the Models screen shows (native-catalog.ts), by the id of the group. */
-export type CustomGroup = 'nemochonk' | 'qwen4-35b-a3b' | 'ling-3.2-air' | 'qwen3.8' | 'qwen3.6' | 'ornith' | 'hy4-flash' | 'inkling-2-mini';
+export type CustomGroup = 'nemochonk' | 'muse-glimmer' | 'qwen4-35b-a3b' | 'ling-3.2-air' | 'qwen3.8' | 'qwen3.6' | 'ornith' | 'hy4-flash' | 'inkling-2-mini';
 
 /** Which display group a setup family belongs to; undefined for a family PolyStrata does not run as a custom build. */
 export function customGroupOf(baseFamily: string | undefined | null): CustomGroup | undefined {
   const f = String(baseFamily ?? '').toLowerCase();
   if (!f) return undefined;
+  if (f === 'muse-glimmer' || f === 'muse_glimmer') return 'muse-glimmer';
   if (f === 'nemochonk' || f === 'qwen4-35b-a3b' || f === 'ling-3.2-air') return f;
   if (f === 'hy4-flash') return 'hy4-flash';
   if (f === 'inkling-2-mini') return 'inkling-2-mini';
@@ -37,7 +38,7 @@ export function customGroupOf(baseFamily: string | undefined | null): CustomGrou
 
 /** The file types each display group's engine reads as a custom build. HY-4 Flash has no GGUF loader. */
 export const CUSTOM_FILE_TYPES: Record<CustomGroup, readonly ('gguf' | 'strata')[]> = {
-  nemochonk: ['gguf'], 'qwen4-35b-a3b': ['gguf','strata'], 'ling-3.2-air': ['strata'], 'qwen3.8': ['gguf'], 'qwen3.6': ['gguf'], ornith: ['gguf'], 'hy4-flash': ['strata'], 'inkling-2-mini': ['strata', 'gguf'],
+  nemochonk: ['gguf'], 'muse-glimmer': ['gguf'], 'qwen4-35b-a3b': ['gguf','strata'], 'ling-3.2-air': ['strata'], 'qwen3.8': ['gguf'], 'qwen3.6': ['gguf'], ornith: ['gguf'], 'hy4-flash': ['strata'], 'inkling-2-mini': ['strata', 'gguf'],
 };
 
 /** A name for the person to read: printable characters only, no path separators, one line, at most `max` characters. */
@@ -78,6 +79,7 @@ export function customVersion<T extends NativeSize & { sourceFamily?: string }>(
   return {
     about: '', on_this_pc: null, ...profile,
     ...(group === 'nemochonk' ? {polyEngine: true, polyDraft: row.nemoK ? 'mtp' : undefined, imagesCapable: !!row.nemoK} : {}),
+    ...(group === 'muse-glimmer' ? {polyEngine: true, polyDraft: 'dflash2', imagesCapable: true} : {}),
     id: row.model, model: String(row.base_model ?? profile.model ?? ''),
     download_gb: gb, ram_needed_gb: base ? shift(profile.ram_needed_gb) : gb, experts_gb: base ? shift(profile.experts_gb) : gb,
     ...(finite(profile.fit_gb) ? { fit_gb: shift(profile.fit_gb) } : {}),
@@ -86,7 +88,7 @@ export function customVersion<T extends NativeSize & { sourceFamily?: string }>(
     installed: true, offered: true, needsNewerEngine: false, update_available: false,
     custom: true, displayName: name, customBytes: bytes,
     sourceFamily: String(row.base_family ?? (base as { sourceFamily?: string } | undefined)?.sourceFamily ?? ''), edition: 'Custom',
-    images: group === 'nemochonk' ? !!row.nemoK : !!(base as { images?: boolean } | undefined)?.images || group === 'hy4-flash' || group === 'inkling-2-mini',
+    images: group === 'nemochonk' ? !!row.nemoK : group === 'muse-glimmer' ? true : !!(base as { images?: boolean } | undefined)?.images || group === 'hy4-flash' || group === 'inkling-2-mini',
   } as unknown as T & { custom: true; displayName: string; customBytes: number; sourceFamily: string; edition: string; images: boolean };
 }
 
@@ -98,7 +100,7 @@ export function withCustomBuilds<S extends NativeSize & { sourceFamily?: string 
   const custom = (rows ?? []).filter(r => r?.custom === true && typeof r.model === 'string' && r.model);
   if (!custom.length) return groups;
   const out = groups.map(g => ({ ...g, sizes: [...g.sizes] }));
-  const TITLES: Record<CustomGroup, string> = { nemochonk:'NemoChonk', 'qwen4-35b-a3b':'Qwen4-35B-A3B', 'ling-3.2-air':'Ling-3.2-Air', 'qwen3.8': 'Qwen3.8-Flash-Next', 'qwen3.6': 'Qwen3.6-35B-A3B', ornith: 'Ornith-1.5-35B-A3B', 'hy4-flash': 'HY-4 Flash', 'inkling-2-mini': 'Inkling-2-Mini' };
+  const TITLES: Record<CustomGroup, string> = { nemochonk:'NemoChonk', 'muse-glimmer':'Muse Glimmer 1.5', 'qwen4-35b-a3b':'Qwen4-35B-A3B', 'ling-3.2-air':'Ling-3.2-Air', 'qwen3.8': 'Qwen3.8-Flash-Next', 'qwen3.6': 'Qwen3.6-35B-A3B', ornith: 'Ornith-1.5-35B-A3B', 'hy4-flash': 'HY-4 Flash', 'inkling-2-mini': 'Inkling-2-Mini' };
   for (const row of custom) {
     const group = customGroupOf(row.base_family);
     if (!group || out.some(g => g.sizes.some(s => s.id === row.model))) continue;

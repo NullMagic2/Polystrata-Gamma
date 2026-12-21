@@ -338,7 +338,7 @@ from serve.server_parts.openai_api import (  # noqa: F401  (moved unchanged, fil
     openai_collect,
 )
 from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_END, ChatTemplate, Event, OutputParser,  # noqa: E402
-                            InklingOutputParser, INK_END, INK_MSG, INK_TEXT_OPEN, inkling_forced_call,
+                            InklingOutputParser, MuseOutputParser, INK_END, INK_MSG, INK_TEXT_OPEN, inkling_forced_call,
                             parser_for_template, anthropic_to_messages, anthropic_tools, _filter_empty_turns, _text_of,
                             forced_call, gemma_model_turn, images_of, literal_tags, mark_think_literals, openai_to_messages, require_messages,
                             tool_choice_of, unmark_think_literals)
@@ -507,7 +507,8 @@ QUEUE_BEAT_S = 10.0         # a request waiting for the single turn sends a keep
 TURN_OPENERS = {"function": ("<|im_start|>",), "gemma": ("<|turn>",),
                 "glm": ("<|system|>", "<|developer|>", "<|user|>", "<|assistant|>", "<|observation|>"),
                 "dsml": ("<｜User｜>", "<｜Assistant｜>"), "lfm2": ("<|im_start|>",),
-                "inkling": ("<|message_system|>", "<|message_user|>", "<|message_tool|>", "<|message_model|>")}
+                "inkling": ("<|message_system|>", "<|message_user|>", "<|message_tool|>", "<|message_model|>"),
+                "muse": ("<|start|>",)}
 # A model whose turns are not its call format's: Laguna writes GLM's calls, and of its turn tags only <assistant> is
 # one token (<system>, <user> and <tool_response> are text)
 TURN_OPENERS_OF_PRE = {"laguna": ("<assistant>",)}
@@ -5675,7 +5676,7 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
             if "--draft-model" in args and args.index("--draft-model") + 1 < len(args):
                 dm = str(args[args.index("--draft-model") + 1])
             if dm and (dm.lower().endswith(".safetensors")
-                       or (cfg.get("arch") == "qwen4exp" and not dm.lower().endswith(".gguf"))):
+                       or (cfg.get("arch") in ("qwen4exp", "muse-glimmer", "muse_glimmer") and not dm.lower().endswith(".gguf"))):
                 args = drafting.strip_draft_flags(args)
             args = [x for x in args if x != "--no-draft"]
             decision = drafting.Decision(asked, "mtp")
@@ -6876,7 +6877,10 @@ class Service:
         pre = getattr(tokenizer, "pre", "")
         self.compact_think = bool(getattr(self.template, "compact_think", False))
         self.qwen4 = (pre == "qwen4") or bool(getattr(self.template, "_is_qwen4", False))
-        self.call_format = "glm" if pre in ("glm4", "glm5", "flint", "laguna") else "gemma" if pre == "gemma4" else \
+        tpl_src = getattr(self.template, "source", "") or ""
+        is_muse = (self.model_arch in ("muse-glimmer", "muse_glimmer") or pre in ("muse-glimmer", "muse_glimmer")
+                   or ("<|start|>" in tpl_src and "<|message|>" in tpl_src and "<|eot|>" in tpl_src))
+        self.call_format = "muse" if is_muse else "glm" if pre in ("glm4", "glm5", "flint", "laguna") else "gemma" if pre == "gemma4" else \
             "dsml" if pre in ("joyai-llm", "deepseek-v3") else "lfm2" if pre == "lfm2" else \
             "inkling" if pre == "inkling2" else "function"
         self.text_open_ids = []
@@ -6884,12 +6888,18 @@ class Service:
             self.parser_cls = InklingOutputParser
             self.text_open_ids = tokenizer.encode(INK_TEXT_OPEN, parse_special=True)
             self._force_text = inkling_forced_call
+        elif self.call_format == "muse":
+            self.parser_cls = MuseOutputParser
+            for end in ("<|eot|>", "<|end_of_text|>"):
+                ids = tokenizer.encode(end, parse_special=True)
+                self.stop_ids |= set(ids if len(ids) == 1 else [])
         self.set_family("hy4" if self.hy4 else "inkling" if self.call_format == "inkling"
+                        else "muse" if self.call_format == "muse"
                         else "qwen4" if self.qwen4 else None)
         openers = TURN_OPENERS_OF_PRE.get(pre) or TURN_OPENERS[self.call_format]
-        # templates that read a tool as OpenAI sends it, {"type": "function", "function": {...}}: Gemma's and DeepSeek's
-        # look inside it, and Laguna's prints it whole (vLLM and llama.cpp give it the request's tools as they are)
-        self.openai_tools = self.call_format in ("gemma", "dsml") or pre in ("laguna", "tekken-num3")
+        # templates that read a tool as OpenAI sends it, {"type": "function", "function": {...}}: Gemma's, DeepSeek's,
+        # and Muse Glimmer's look inside it, and Laguna's prints it whole (vLLM and llama.cpp give it the request's tools as they are)
+        self.openai_tools = self.call_format in ("gemma", "dsml", "muse") or pre in ("laguna", "tekken-num3")
         if pre == "tekken-num3":
             openers = ("[INST]",)
         self.turn_ids = frozenset(t[0] for t in (tokenizer.encode(s, parse_special=True)
@@ -6924,6 +6934,7 @@ class Service:
         # Inkling 2's template writes <|content_image|><|unused_200054|> in a block of its own: the rows take the second's place
         self.image_marks = ("<|image|>", None, ("<|image>", "<image|>")) if self.call_format == "gemma" else \
             ("<|unused_200054|>", "<|content_image|>", None) if self.call_format == "inkling" else \
+            ("<|patch|>", None, ("<|image_start|>", "<|image_end|>")) if self.call_format == "muse" else \
             (IMAGE_PAD, VISION_START if VISION_START in getattr(self.template, "source", VISION_START) else None, None)
         # #567: a prompt re-encodes only what follows the last special token it shares with a recent prompt (the
         # same ids as a full encode: tools/strata_tokenizer.py PromptEncoder).  Tokenizers without resume points

@@ -62,9 +62,10 @@ struct OnDevice {
     }
 };
 
-inline void check_kernel(const char* what) {
+inline void check_kernel(const char* what, bool* launch_oom = nullptr) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
+        if (launch_oom) *launch_oom = e == cudaErrorMemoryAllocation;
         std::fprintf(stderr, "dflash2_poly kernel %s: %s\n", what, cudaGetErrorString(e));
         throw std::runtime_error(std::string("dflash2_poly kernel ") + what + ": " + cudaGetErrorString(e));
     }
@@ -3656,20 +3657,21 @@ struct DFlash2Drafter::Impl {
     }
 
     bool record_context(const float* taps, int n, cudaStream_t st, std::string& err, bool do_rope,
-                        const int32_t* meta_dev = nullptr, bool allow_fork_ev = true) {
+                        const int32_t* meta_dev = nullptr, bool allow_fork_ev = true, bool* launch_oom = nullptr) {
         try {
             const int32_t* md = meta_dev ? meta_dev : d_meta;
             const int tap_n = (int) cfg.tap_layers.size() * cfg.hidden_size;
             const bool bf16 = (wquant == WeightQuant::kBF16);
             if (do_rope) {
+                if (launch_oom) check_kernel("copy_meta_ctx", launch_oom);
                 poly_launch_pdl(rope_table_inv_kernel, dim3((unsigned) n), dim3(64), 0, st, md + 0, n, rope_inv,
                                 rt_ctx);
-                check_kernel("rope_table_ctx");
+                check_kernel("rope_table_ctx", launch_oom);
             }
             if (!bf16) {
                 poly_launch_pdl(quant_rows_kernel, dim3((unsigned) ((tap_n / 32 + 7) / 8), (unsigned) n), dim3(256), 0,
                                 st, taps, tap_n, reinterpret_cast<int8_t*>(xqc), xdc);
-                check_kernel("quant_rows_ctx");
+                check_kernel("quant_rows_ctx", launch_oom);
             }
             const MatSlot* fcm[1] = {&fc_w};
             float* fco[1] = {fcy};
@@ -3678,7 +3680,7 @@ struct DFlash2Drafter::Impl {
                             bf16 ? hctx : (float*) nullptr, cfg.hidden_size, cfg.rms_norm_eps,
                             bf16 ? (int8_t*) nullptr : reinterpret_cast<int8_t*>(xqc),
                             bf16 ? (float*) nullptr : xdc);
-            check_kernel("rms_quant_ctx");
+            check_kernel("rms_quant_ctx", launch_oom);
             return record_context_kv(n, hctx, xqc, xdc, md + 0, rt_ctx, kc, vc, st, err, md + 18, allow_fork_ev);
         } catch (const std::exception& e) {
             err = e.what();
@@ -3845,7 +3847,11 @@ struct DFlash2Drafter::Impl {
                 kernels::native_quantize_q8_1(mask_rows, xq_head, N, ndraft, st);
                 draft_head_screen_topk(screen_table, head_w, head_type, xq_head, mask_rows, N, n_dvocab, ndraft, kTopK,
                                        head_scale, dvocab, screen_scratch, topval, toptok, st);
-            } else if (q4_head != nullptr && fused_topk && N <= 2048 && ndraft <= 8) {
+            } else if (q4_head != nullptr && fused_topk &&
+#if defined(__HIP_PLATFORM_AMD__)
+                       N <= 2048 &&
+#endif
+                       ndraft <= 8) {
                 const int max_b = std::min<int>(kMaxTopBlocks, std::max<int>(1, (int) ((n_dvocab + 255) / 256)));
                 int n_blocks = max_b;
                 if (sm_count > 0 && sm_count <= max_b) {
@@ -4203,27 +4209,37 @@ bool DFlash2Drafter::load(const std::string& path, int device, std::string& err,
     C.block_size = get_i(jcfg, "block_size", 8);
     C.sliding_window = get_i(jcfg, "sliding_window", 2048);
     C.use_sliding_window = get_b(jcfg, "use_sliding_window", true);
-    C.is_causal = get_b(jcfg, "is_causal", true);
+    C.is_causal = get_b(jcfg, "is_causal", false);
     C.use_gemma_norm = get_b(jcfg, "use_gemma_norm", false);
     C.rms_norm_eps = get_f(jcfg, "rms_norm_eps", 1e-6f);
     C.rope_theta = get_f(jcfg, "rope_theta", 10000.0f);
     if (const JsonVal* rs = jcfg.get("rope_scaling")) C.rope_theta = get_f(*rs, "rope_theta", C.rope_theta);
     if (const JsonVal* rp = jcfg.get("rope_parameters")) C.rope_theta = get_f(*rp, "rope_theta", C.rope_theta);
 
-    const JsonVal* dc = jcfg.get("dflash_config");
-    if (!dc || dc->type != JsonVal::kObj) {
-        err = "dflash2_poly: config.json missing dflash_config object";
-        return false;
+    if (opts.ring_window_fallback && !C.use_sliding_window) {
+        C.use_sliding_window = true;
+        C.sliding_window = kRing - 16;
+        std::fprintf(stderr,
+                     "strata-poly: dflash2_poly: config has use_sliding_window=false; enabling bounded %d-token "
+                     "drafter ring fallback (target remains full-context lossless)\n",
+                     C.sliding_window);
     }
-    C.block_size = get_i(*dc, "block_size", C.block_size);
-    C.mask_token_id = get_i(*dc, "mask_token_id", -1);
-    C.conv_kernel_size = get_i(*dc, "conv_kernel_size", 2);
-    C.conv_group_size = get_i(*dc, "conv_group_size", 16);
-    C.selector_rank = get_i(*dc, "selector_rank", 256);
-    C.selector_top_k = get_i(*dc, "selector_top_k", 16);
-    C.output_multiplier = get_f(*dc, "output_multiplier", 1.0f);
-    C.logit_softcap = get_f(*dc, "final_logit_softcapping", 0.0f);
-    if (const JsonVal* tl = dc->get("target_layer_ids"); tl && tl->type == JsonVal::kArr) {
+
+    const JsonVal* dc = jcfg.get("dflash_config");
+    const JsonVal& dsrc = (dc && dc->type == JsonVal::kObj) ? *dc : jcfg;
+    C.block_size = get_i(dsrc, "block_size", C.block_size);
+    C.mask_token_id = get_i(dsrc, "mask_token_id", get_i(jcfg, "mask_token_id", get_i(jcfg, "pad_token_id", -1)));
+    C.conv_kernel_size = get_i(dsrc, "conv_kernel_size", get_i(jcfg, "conv_kernel_size", 2));
+    C.conv_group_size = get_i(dsrc, "conv_group_size", get_i(jcfg, "conv_group_size", 16));
+    C.selector_rank = get_i(dsrc, "selector_rank", get_i(jcfg, "selector_rank", 256));
+    C.selector_top_k = get_i(dsrc, "selector_top_k", get_i(jcfg, "selector_top_k", 16));
+    C.output_multiplier = get_f(dsrc, "output_multiplier", get_f(jcfg, "output_multiplier", 1.0f));
+    C.logit_softcap = get_f(dsrc, "final_logit_softcapping", get_f(jcfg, "final_logit_softcapping", 0.0f));
+    const JsonVal* tl = dsrc.get("target_layer_ids");
+    if (!tl) tl = dsrc.get("target_taps");
+    if (!tl) tl = jcfg.get("target_layer_ids");
+    if (!tl) tl = jcfg.get("target_taps");
+    if (tl && tl->type == JsonVal::kArr) {
         for (const auto& x : tl->arr) {
             if (x.type != JsonVal::kNum) {
                 err = "dflash2_poly: non-numeric entry in target_layer_ids";
@@ -4231,6 +4247,12 @@ bool DFlash2Drafter::load(const std::string& path, int device, std::string& err,
             }
             C.tap_layers.push_back((int) x.i64);
         }
+    }
+    if (C.block_size > kMaxRows) {
+        std::fprintf(stderr,
+                     "strata-poly: dflash2_poly: clamping config block_size %d to engine max %d\n",
+                     C.block_size, kMaxRows);
+        C.block_size = kMaxRows;
     }
 
     // Strict config & tap bounds validation
@@ -4245,7 +4267,7 @@ bool DFlash2Drafter::load(const std::string& path, int device, std::string& err,
               std::to_string(opts.target_n_vocab);
         return false;
     }
-    if (C.hidden_size <= 0 || C.hidden_size % 512 != 0 || C.hidden_size > 3072 ||
+    if (C.hidden_size <= 0 || C.hidden_size % 512 != 0 || C.hidden_size > 8192 ||
         C.intermediate_size <= 0 || C.intermediate_size % 512 != 0 ||
         C.num_layers < 1 || C.num_layers > 8 || C.head_dim != kHd ||
         C.num_kv_heads < 1 || C.num_kv_heads > 16 || C.num_heads < C.num_kv_heads ||
@@ -5108,7 +5130,12 @@ bool DFlash2Drafter::bind_head(const void* head_w_dev, uint32_t head_type, int64
         active_head = impl_->dhead;
     }
 
-    const bool skip_logits = (impl_->head_q4 && impl_->fused_topk && N <= 2048) || used_screen;
+    const bool skip_logits =
+        (impl_->head_q4 && impl_->fused_topk
+#if defined(__HIP_PLATFORM_AMD__)
+         && N <= 2048
+#endif
+        ) || used_screen;
     if (!skip_logits) {
         const size_t logits_bytes = (size_t) kMaxDrafts * (size_t) active_rows * sizeof(float);
         if (cudaMalloc((void**) &impl_->logits, logits_bytes) != cudaSuccess) {
@@ -5326,6 +5353,7 @@ bool DFlash2Drafter::context_async(const float* taps_dev, int64_t n, int64_t pos
 }
 
 bool DFlash2Drafter::context(const float* taps_dev, int64_t n, int64_t pos0, std::string& err) {
+    context_launch_oom = false;
     if (!impl_->loaded) {
         err = "dflash2_poly: not loaded";
         return false;
@@ -5356,10 +5384,9 @@ bool DFlash2Drafter::context(const float* taps_dev, int64_t n, int64_t pos0, std
         n -= skip;
     }
 
-    impl_->h_meta[18] = impl_->epoch;
-    copy_i32_kernel<<<1, 32, 0, impl_->cs>>>(impl_->d_meta, impl_->m_meta, 32);
-
     if (n > kMaxRows && impl_->ensure_ctx_batch()) {
+        impl_->h_meta[18] = impl_->epoch;
+        copy_i32_kernel<<<1, 32, 0, impl_->cs>>>(impl_->d_meta, impl_->m_meta, 32);
         auto* cb = impl_->ctx_batch;
         constexpr int kB = Impl::CtxBatch::kB;
         int64_t off = 0;
@@ -5391,7 +5418,8 @@ bool DFlash2Drafter::context(const float* taps_dev, int64_t n, int64_t pos0, std
             for (int i = 0; i < m; ++i) impl_->h_meta[i] = (int32_t) (pos0 + off + i);
             impl_->h_meta[18] = impl_->epoch;
             copy_i32_kernel<<<1, 32, 0, impl_->cs>>>(impl_->d_meta, impl_->m_meta, 32);
-            if (!impl_->record_context(taps_dev + off * (int64_t) tap_n, m, impl_->cs, err, true)) return false;
+            if (!impl_->record_context(taps_dev + off * (int64_t) tap_n, m, impl_->cs, err, true, nullptr, true,
+                                       n <= kMaxRows ? &context_launch_oom : nullptr)) return false;
             if (cudaStreamSynchronize(impl_->cs) != cudaSuccess) {
                 err = std::string("dflash2_poly: context sync: ") + cudaGetErrorString(cudaGetLastError());
                 return false;

@@ -54,9 +54,13 @@ test('Auto loads schemas on successful requests only and preserves instructions'
   assert.deepEqual(names([initial, call, { ...result, isError: true }]), starters);
   assert.deepEqual(names([initial, call, { ...result, toolCallId: 'other' }]), starters);
   assert.deepEqual(names([initial, call, result]), ['read', 'write', open, click, 'load_tools']);
-  assert.deepEqual(names([initial, call, result, initial]), starters);
+  // Once a turn loads a tool group or runs in tools mode, follow-up turns keep the same
+  // tool schema and system prompt so token 0 stays byte-identical for KV/SSM prefix reuse.
+  assert.deepEqual(names([initial, call, result, initial]), ['read', 'write', open, click, 'load_tools']);
+  assert.deepEqual(names([initial, initial]), starters);
   const manual = { ...initial, source: { kind: 'user', rpcId: 'req-tools-2' } };
   assert.deepEqual(names([manual]), ['read', 'write', ...starters]);
+  assert.deepEqual(names([manual, initial]), ['read', 'write', ...starters]);
   assert.equal(manualDecision({ name: 'load_tools' }), null);
   assert.equal(manualDecision({ name: 'write', arguments: { file_path: 'test' } }).kind, 'ask');
   for (const context of [{ provider: 'api-external' }, { purpose: 'compaction' }, { messages: [system] }]) {

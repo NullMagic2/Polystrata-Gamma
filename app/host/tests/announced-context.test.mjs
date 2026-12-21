@@ -66,7 +66,7 @@ test('a Load whose engine announces what was asked for, or nothing, is left as i
 });
 
 test('with the announced window the compaction limit is the small window\'s, not the asked-for one\'s', () => {
-  assert.equal(compactionThreshold(131072, localOutputBudget(131072)), 86016);
+  assert.equal(compactionThreshold(131072, localOutputBudget(131072)), 104857);
   assert.equal(compactionThreshold(6656, localOutputBudget(6656)), compactionThreshold(6656, 4096));
   assert.ok(compactionThreshold(6656, localOutputBudget(6656)) < 5000);
 });

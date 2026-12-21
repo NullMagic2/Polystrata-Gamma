@@ -85,7 +85,7 @@ test('only runtime notices are removed, including on resume and compaction', () 
   }
 });
 
-test('calibration is cleared when the session selects another model', () => {
+test('calibration is cleared when the session selects another model or finishes compaction', () => {
   const session = { id: 'calibration', requestHeader: () => ({ tools: [] }) };
   const meter = { measure: () => ({ surfaceTokens: 500, totalTokens: 500, nodes: [{ seq: 1, heuristicTokens: 500, tokens: 500 }] }) };
   let onEvent;
@@ -94,6 +94,17 @@ test('calibration is cleared when the session selects another model', () => {
   assert.equal(meter.measure(session).totalTokens, 1500);
   onEvent(session, { type: 'model/selection' });
   assert.equal(meter.measure(session).totalTokens, 500);
+  onEvent(session, { type: 'assistant/message', seq: 3, data: { usage: { inputTokens: 1800 } } });
+  assert.equal(meter.measure(session).totalTokens, 1800);
+  onEvent(session, { type: 'compaction/end', data: { error: 'failed' } });
+  assert.equal(meter.measure(session).totalTokens, 1800, 'failed compaction preserves calibration');
+  onEvent(session, { type: 'compaction/end', data: { compactionId: 'c1' } });
+  assert.equal(meter.measure(session).totalTokens, 500, 'successful compaction clears stale pre-compaction calibration');
+});
+
+test('image blocks carry realistic vision token estimates so screenshots do not spike density', () => {
+  const shot = estimateMessage({ role: 'user', content: [{ type: 'text', text: 'Look' }, { type: 'image', attachment: { id: 'img1' } }] });
+  assert.ok(shot >= 1024, `expected image estimate >= 1024, got ${shot}`);
 });
 
 test('only the default agent request gets the raised reply ceiling at 512K', async () => {
@@ -553,7 +564,7 @@ test('the summary request asks for the language of the conversation and leaves t
   assert.deepEqual(withSummaryLanguage([]), []);
 });
 
-test('only live steps of the current answer retain native reasoning', async () => {
+test('live local turns pin reasoning cutoff for prefix reuse while pruning cold resumes, large bursts, compaction and foreign models', async () => {
   const provider = 'strata-local~s0', model = 'thinkingcap';
   const adapter = { modelOf: () => ({}), streamWithSnapshot: options => options };
   const llm = { adapters: new Map([[provider, { adapter }]]), prepareCall: () => {} };
@@ -569,29 +580,39 @@ test('only live steps of the current answer retain native reasoning', async () =
     content: [{ type: 'reasoning', text: 'x'.repeat(100000) }, { type: 'text', text: 'visible' },
       { type: 'tool-call', id: 't1', name: 'read', arguments: '{}' }],
   };
+  const smallAnswer = {
+    role: 'assistant', source: { provider, model, replayState: { blocks: [] } },
+    content: [{ type: 'reasoning', text: 'short thought' }, { type: 'text', text: 'visible' }],
+  };
   const result = { role: 'tool', toolCallId: 't1', content: [{ type: 'text', text: 'file' }] };
   const past = [user('a'), answer, result, user('b')];
   const snapshot = structuredClone(past);
+  // Compaction always strips all reasoning.
   assert.deepEqual(request([...past, answer], { purpose: 'compaction' })[4].content, answer.content.slice(1));
+  // Cold resume with large completed reasoning (>= 4K chars) prunes immediately.
   const cold = request(past);
   assert.deepEqual(cold[1].content, answer.content.slice(1));
   assert.equal(cold[1].source.replayState, undefined);
   for (const i of [0, 2, 3]) assert.equal(cold[i], past[i]);
+  // A subsequent turn with a huge reasoning burst (>= 32K chars) advances the pinned cutoff once.
   const follow = request([...past, answer, result, user('c')]);
   assert.deepEqual(follow.slice(0, past.length), cold);
   assert.deepEqual(follow[4], cold[1]);
+  // Steer messages and active tool steps never advance the cutoff.
   const steer = { ...user('extra'), source: { kind: 'user', rpcId: 'steer-1' } };
   assert.equal(request([...past, answer, result, steer])[4], answer);
   assert.equal(request([...past, answer, result])[4], answer);
   assert.deepEqual(past, snapshot);
+  // A warm live session keeps moderate completed reasoning (< 32K chars) append-only to preserve KV/SSM cache.
   const fresh = [user('a')];
-  assert.equal(request(fresh, { sessionId: 'warm' }), fresh);
-  assert.deepEqual(request(past, { sessionId: 'warm' }), cold);
-  const small = [user('a'), { ...answer, content: [{ type: 'reasoning', text: 'short' }] }, user('b')];
-  assert.deepEqual(request(small, { sessionId: 'small' }), [small[0], small[2]]);
-  const plain = {role: 'assistant', content: answer.content.slice(1), source: answer.source};
-  assert.deepEqual(request([plain, user('b')])[0], cold[1]);
-  assert.deepEqual(request([{ ...answer, source: undefined }, user('b')])[0].content, cold[1].content);
+  assert.equal(request(fresh, { sessionId: 'warm-small' }), fresh);
+  const warmTurn2 = [user('a'), smallAnswer, user('b')];
+  assert.equal(request(warmTurn2, { sessionId: 'warm-small' }), warmTurn2, 'moderate reasoning stays intact across warm follow-up turns');
+  const warmTurn3 = [...warmTurn2, smallAnswer, user('c')];
+  assert.equal(request(warmTurn3, { sessionId: 'warm-small' }), warmTurn3, 'pinned cutoff does not shift on moderate follow-ups');
+  // Once accumulated reasoning crosses the 32K batch threshold, the cutoff advances in a single batch.
+  assert.deepEqual(request([user('a'), answer, result, user('b')], { sessionId: 'warm-small' })[1].content, answer.content.slice(1));
+  // Foreign models and remote routes always strip foreign/completed reasoning.
   const remote = past.map(m => m === answer ? { ...answer, source: { provider: 'remote', model } } : m);
   assert.deepEqual(request(remote, { provider: 'remote' })[1].content, cold[1].content);
 });

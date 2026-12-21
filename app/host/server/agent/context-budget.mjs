@@ -11,6 +11,8 @@
 export const CHARS_PER_TOKEN = 4;
 const BLOCK_OVERHEAD = 4;
 const MESSAGE_OVERHEAD = 4;
+/** Typical vision token cost of an attached image block so screenshots do not inflate text density calibration. */
+export const IMAGE_TOKENS = 1024;
 /** The most a real token can be worth in the Harness's units (one character per token is the worst a tokenizer does). */
 export const MAX_DENSITY = 6;
 /** Room kept free in a window for the engine's own framing and the chat template (the engine keeps 64 tokens of slack itself). */
@@ -29,6 +31,7 @@ export function estimateMessage(message) {
   for (const block of content) {
     if (block?.type === 'text' || block?.type === 'reasoning') tokens += Math.ceil(String(block.text ?? '').length / CHARS_PER_TOKEN) + BLOCK_OVERHEAD;
     else if (block?.type === 'tool-call') tokens += Math.ceil(String(block.name ?? '').length / CHARS_PER_TOKEN) + Math.ceil(String(block.arguments ?? '').length / CHARS_PER_TOKEN) + BLOCK_OVERHEAD;
+    else if (block && /^(?:image|image_url|input_image)$/i.test(String(block.type ?? ''))) tokens += IMAGE_TOKENS + BLOCK_OVERHEAD;
     else tokens += BLOCK_OVERHEAD + Math.ceil(JSON.stringify(block ?? {}).length / CHARS_PER_TOKEN);
   }
   return tokens;

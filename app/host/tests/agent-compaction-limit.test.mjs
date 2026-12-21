@@ -21,16 +21,16 @@ function scripted({ total, nodes, provider = 'strata-local', model = 'inkling', 
   return { agent, meter, compaction, attempts, compact: trigger => compaction.compactIfNeeded(agent, trigger, new AbortController().signal) };
 }
 
-test('the limits the profile writes: 16K starts below the fixed part, 32K and 128K leave room', () => {
-  assert.equal(limitOf(16384), 10036);
-  assert.equal(limitOf(32768), 20071);
-  assert.equal(limitOf(131072), 86016);
+test('the limits the profile writes: 16K stays tight, 32K and 128K hit 80% with room to work', () => {
+  assert.equal(limitOf(16384), 11674);
+  assert.equal(limitOf(32768), 26214);
+  assert.equal(limitOf(131072), 104857);
 });
 
 test('pressure compaction is left alone when the fixed part (instructions and tools) alone reaches the limit', async () => {
   const limits = { 'strata-local': { inkling: limitOf(16384) } };
-  // 12,000 tokens in all: 1,500 in the conversation, 10,500 of instructions and tools (the limit is 10,036)
-  const s = scripted({ total: () => 12000, nodes: [{ seq: 1, tokens: 600 }, { seq: 2, tokens: 900 }] });
+  // 13,200 tokens in all: 1,500 in the conversation, 11,700 of instructions and tools (the limit is 11,674)
+  const s = scripted({ total: () => 13200, nodes: [{ seq: 1, tokens: 600 }, { seq: 2, tokens: 900 }] });
   guardPressureCompaction(s.compaction, s.meter, () => {}, limits);
   assert.equal(await s.compact('pressure'), null);
   assert.equal(await s.compact('pressure'), null, 'and the next step does not start another one');

@@ -130,6 +130,11 @@ if(STRATA_VISION_ORACLES)
   if(STRATA_VISION_ORACLES_CUDA)
     set(GGML_CUDA ON CACHE BOOL "" FORCE)
   endif()
+  option(STRATA_VISION_ORACLES_HIP "the mtmd reader with ggml's HIP backend (RDNA3/AMD)" OFF)
+  if(STRATA_VISION_ORACLES_HIP)
+    set(GGML_HIP ON CACHE BOOL "" FORCE)
+    set(GGML_HIP_NO_VMM ON CACHE BOOL "" FORCE)
+  endif()
   # STRATA_VISION_ORACLES_METAL=ON (a Mac): the same with ggml's Metal backend, poly.10's Metal reader (strata-vision-mtmd-oracle --gpu).  Without it
   # --gpu finds no GPU backend and mtmd runs on the CPU.
   option(STRATA_VISION_ORACLES_METAL "the test oracles with ggml's Metal backend (a Mac)" OFF)

@@ -3,15 +3,20 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import tarfile
+import time
+import urllib.error
 import urllib.request
 
 
@@ -44,23 +49,130 @@ def resource_home(package):
     return root
 
 
-def fetch(row, dest):
-    print(json.dumps({'file': row['name'], 'bytes': row['bytes'], 'done': 0}), flush=True)
+RETRYABLE_HTTP = {408, 429, 500, 502, 503, 504}
+FETCH_ATTEMPTS = 6
+FETCH_BACKOFF_S = (1, 2, 4, 8, 12)
+
+
+@contextlib.contextmanager
+def _prefer_ipv4(enabled):
+    """Avoid broken IPv6 TLS routes on dual-stack hosts after a handshake/connect timeout."""
+    if not enabled:
+        yield
+        return
+    orig = socket.getaddrinfo
+
+    def ipv4_first(host, port, family=0, type=0, proto=0, flags=0):
+        if family in (0, socket.AF_UNSPEC):
+            try:
+                rows = orig(host, port, socket.AF_INET, type, proto, flags)
+                if rows:
+                    return rows
+            except OSError:
+                pass
+        return orig(host, port, family, type, proto, flags)
+
+    socket.getaddrinfo = ipv4_first
+    try:
+        yield
+    finally:
+        socket.getaddrinfo = orig
+
+
+def _file_digest(path, row):
     digest = hashlib.sha256() if "sha256" in row else hashlib.sha1()
     if "git_sha1" in row:
         digest.update(f"blob {row['bytes']}\0".encode())
-    done = 0
-    reported = 0
-    step = 8 * 1024 * 1024
-    with urllib.request.urlopen(row['url'], timeout=60) as response, dest.open('wb') as output:
-        for chunk in iter(lambda: response.read(1024 * 1024), b''):
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             digest.update(chunk)
-            output.write(chunk)
-            done += len(chunk)
-            if done - reported >= step or done == row['bytes']:
+    return digest.hexdigest()
+
+
+def _is_retryable(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in RETRYABLE_HTTP
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        if isinstance(reason, (FileNotFoundError, IsADirectoryError, PermissionError)):
+            return False
+        return True
+    return isinstance(exc, (TimeoutError, socket.timeout, ssl.SSLError, ConnectionError, http.client.HTTPException))
+
+
+def _is_timeout(exc):
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return True
+    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, (TimeoutError, socket.timeout)):
+        return True
+    return 'timed out' in str(exc).lower()
+
+
+def fetch(row, dest):
+    expected_bytes = row['bytes']
+    expected_hash = row.get('sha256', row.get('git_sha1'))
+    is_http = str(row['url']).lower().startswith(('http://', 'https://'))
+    step = 8 * 1024 * 1024
+
+    if dest.is_file():
+        size = dest.stat().st_size
+        if size == expected_bytes and _file_digest(dest, row) == expected_hash:
+            print(json.dumps({'file': row['name'], 'bytes': expected_bytes, 'done': expected_bytes}), flush=True)
+            return
+        if size > expected_bytes or not is_http:
+            dest.unlink(missing_ok=True)
+
+    done = dest.stat().st_size if dest.is_file() else 0
+    print(json.dumps({'file': row['name'], 'bytes': expected_bytes, 'done': done}), flush=True)
+    use_ipv4 = False
+    last_err = None
+    for attempt in range(FETCH_ATTEMPTS):
+        done = dest.stat().st_size if dest.is_file() else 0
+        if done >= expected_bytes:
+            break
+        headers = {'User-Agent': 'Polystrata-Gamma/1.0'}
+        if is_http and done > 0:
+            headers['Range'] = f'bytes={done}-'
+        req = urllib.request.Request(row['url'], headers=headers)
+        timeout = 30 if attempt == 0 else 60
+        try:
+            with _prefer_ipv4(use_ipv4), urllib.request.urlopen(req, timeout=timeout) as response:
+                status = getattr(response, 'status', 200)
+                if is_http and done > 0:
+                    cr = response.headers.get('Content-Range', '') if hasattr(response, 'headers') else ''
+                    if status == 206 and cr.startswith(f'bytes {done}-'):
+                        mode = 'ab'
+                    else:
+                        done = 0
+                        mode = 'wb'
+                else:
+                    done = 0
+                    mode = 'wb'
                 reported = done
-                print(json.dumps({'file': row['name'], 'bytes': row['bytes'], 'done': done}), flush=True)
-    if dest.stat().st_size != row['bytes'] or digest.hexdigest() != row.get('sha256', row.get('git_sha1')):
+                with dest.open(mode) as output:
+                    for chunk in iter(lambda: response.read(1024 * 1024), b''):
+                        output.write(chunk)
+                        done += len(chunk)
+                        if done - reported >= step or done >= expected_bytes:
+                            reported = done
+                            print(json.dumps({'file': row['name'], 'bytes': expected_bytes, 'done': min(done, expected_bytes)}), flush=True)
+            if done == expected_bytes:
+                break
+            raise http.client.IncompleteRead(b'', max(0, expected_bytes - done))
+        except Exception as exc:
+            last_err = exc
+            if not _is_retryable(exc) or attempt + 1 >= FETCH_ATTEMPTS:
+                raise
+            if _is_timeout(exc):
+                use_ipv4 = True
+            wait = FETCH_BACKOFF_S[min(attempt, len(FETCH_BACKOFF_S) - 1)]
+            print(f"[gamma_model_resources] retry {attempt + 1}/{FETCH_ATTEMPTS - 1} for {row['name']} after {exc} (ipv4={use_ipv4}, wait={wait}s)", file=sys.stderr, flush=True)
+            time.sleep(wait)
+
+    if not dest.is_file() or dest.stat().st_size != expected_bytes or _file_digest(dest, row) != expected_hash:
+        dest.unlink(missing_ok=True)
+        if last_err is not None and not dest.exists():
+            raise ValueError('Downloaded resource checksum mismatch: ' + row['name']) from last_err
         raise ValueError('Downloaded resource checksum mismatch: ' + row['name'])
 
 
@@ -116,11 +228,10 @@ def ensure(package, root, kind):
     if os.environ.get('STRATA_OFFLINE') == '1':
         raise RuntimeError('The selected feature needs model resources. Disable offline mode to download them.')
     marker.unlink(missing_ok=True)
+    raw = root / ('.partial-' + kind)
+    raw.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=root) as folder:
-        work = Path(folder)
-        raw = work / 'raw'
-        out = work / 'out'
-        raw.mkdir()
+        out = Path(folder) / 'out'
         out.mkdir()
         for row in recipe['files']:
             fetch(row, raw / row['name'])
@@ -157,6 +268,7 @@ def ensure(package, root, kind):
         pending = marker.with_suffix('.tmp')
         pending.write_text(json.dumps({'recipe': recipe, 'files': files}))
         pending.replace(marker)
+    shutil.rmtree(raw, ignore_errors=True)
 
 
 def gpu_environment(config, env):

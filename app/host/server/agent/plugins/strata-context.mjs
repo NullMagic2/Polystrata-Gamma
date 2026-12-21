@@ -41,14 +41,73 @@ const startsAnswer = m => m?.role === 'user' && (!m.source?.kind || m.source.kin
 // and the actual permission checks intact, including on resumed sessions.
 const internalNotice = m => m?.role === 'user' && ['time-context', 'user-approval'].includes(m.source?.kind);
 
-// The Harness prices the saved transcript. Discount only completed reasoning,
-// keeping every seq in place so tool pairs and compaction ranges stay aligned.
-function visibleMeasurement(session, measured, header) {
+/** Completed same-model reasoning pruned immediately on a cold session resume (chars, ~1K tokens). */
+export const COLD_RESUME_REASONING_CHARS = 4_096;
+/** Completed same-model reasoning accumulated during a live session before advancing the pinned cutoff (chars, ~8K tokens). */
+export const REASONING_BATCH_CHARS = 32_768;
+
+function sameModelMessage(message, provider, model) {
+  const source = message?.source;
+  return Boolean(source?.provider && source.provider === provider && source.model && source.model === model);
+}
+
+function completedReasoningChars(messages, fromIndex, toIndex, provider, model) {
+  let chars = 0;
+  for (let i = Math.max(0, fromIndex); i < toIndex; i++) {
+    const m = messages[i];
+    if (m?.role !== 'assistant' || !Array.isArray(m.content)) continue;
+    if (provider && model && !sameModelMessage(m, provider, model)) continue;
+    for (const block of m.content) if (block?.type === 'reasoning') chars += String(block.text ?? '').length;
+  }
+  return chars;
+}
+
+/**
+ * Pin the reasoning-pruning cutoff per live local session so back-to-back user turns stay
+ * append-only for KV/SSM prefix reuse, while cold resumes and large reasoning bursts still prune.
+ * Returns an index into `options.messages` before which same-model reasoning is stripped.
+ */
+function reasoningBoundary(options, cutoffs) {
+  const { sessionId, messages, provider, model, purpose } = options ?? {};
+  if (purpose !== undefined) return Array.isArray(messages) ? messages.length : 0;
+  if (!Array.isArray(messages)) return 0;
+  const lastUser = messages.findLastIndex(startsAnswer);
+  if (!sessionId || !isLocalRoute(provider)) return lastUser >= 0 ? lastUser : 0;
+  if (lastUser <= 0) return 0;
+  const key = JSON.stringify([String(sessionId), provider, model]);
+  const remember = id => {
+    if (!cutoffs.has(key) && cutoffs.size >= 512) cutoffs.delete(cutoffs.keys().next().value);
+    cutoffs.set(key, id);
+  };
+  if (!cutoffs.has(key)) {
+    const chars = completedReasoningChars(messages, 0, lastUser, provider, model);
+    if (chars >= COLD_RESUME_REASONING_CHARS) {
+      remember(messages[lastUser].id ?? null);
+      return lastUser;
+    }
+    remember(null);
+    return 0;
+  }
+  const pinnedId = cutoffs.get(key);
+  let pinIdx = pinnedId ? messages.findIndex(m => m?.role === 'user' && m.id === pinnedId) : 0;
+  if (pinIdx < 0) pinIdx = 0;
+  const recentChars = completedReasoningChars(messages, pinIdx, lastUser, provider, model);
+  if (recentChars >= REASONING_BATCH_CHARS) {
+    remember(messages[lastUser].id ?? null);
+    return lastUser;
+  }
+  return pinIdx;
+}
+
+// The Harness prices the saved transcript. Discount only reasoning that is actually
+// stripped from outgoing requests, keeping every seq in place so tool pairs and compaction ranges stay aligned.
+function visibleMeasurement(session, measured, header, cutoffs = null) {
   if (!session.eventAt || !session.deriveEventMessage) return measured;
   const active = [];
-  let past = false, removed = 0;
+  const entries = [];
+  let removed = 0;
   const nodes = measured.nodes.slice();
-  for (let i = nodes.length - 1; i >= 0; i--) {
+  for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
     const event = session.eventAt(node.seq);
     if (event.type === 'user/message' && internalNotice(event.data)) {
@@ -56,27 +115,44 @@ function visibleMeasurement(session, measured, header) {
       nodes[i] = { ...node, tokens: 0, heuristicTokens: 0 };
       continue;
     }
-    if (!past) {
-      if (['user/message', 'assistant/message', 'tool/result'].includes(event.type)) {
-        const current = session.deriveEventMessage(event);
-        if (current) active.push(current);
-        if (event.type === 'user/message') past = startsAnswer(current);
+    if (['user/message', 'assistant/message', 'tool/result'].includes(event.type)) {
+      const message = session.deriveEventMessage(event);
+      if (message) {
+        active.push(message);
+        entries.push({ nodeIndex: i, event, message, activeIndex: active.length - 1 });
       }
-      continue;
     }
+  }
+  const provider = header?.config?.provider;
+  const model = header?.config?.model;
+  const lastUser = active.findLastIndex(startsAnswer);
+  let cutoff = lastUser >= 0 ? lastUser : 0;
+  if (cutoffs && session.id && isLocalRoute(provider)) {
+    const key = JSON.stringify([String(session.id), provider, model]);
+    if (cutoffs.has(key)) {
+      const pinnedId = cutoffs.get(key);
+      cutoff = pinnedId ? Math.max(0, active.findIndex(m => m?.role === 'user' && m.id === pinnedId)) : 0;
+    } else if (lastUser > 0) {
+      const chars = completedReasoningChars(active, 0, lastUser, provider, model);
+      cutoff = chars >= COLD_RESUME_REASONING_CHARS ? lastUser : 0;
+    }
+  }
+  for (const { nodeIndex, event, message, activeIndex } of entries) {
     if (event.type !== 'assistant/message') continue;
-    const message = session.deriveEventMessage(event);
-    const hidden = message?.content.filter(b => b.type === 'reasoning');
-    if (!hidden?.length) continue;
+    const isSame = !provider || !model || sameModelMessage(message, provider, model);
+    if (isSame && activeIndex >= cutoff) continue;
+    const hidden = Array.isArray(message.content) ? message.content.filter(b => b.type === 'reasoning') : [];
+    if (!hidden.length) continue;
+    const node = nodes[nodeIndex];
     const cost = estimateMessage({ role: 'assistant', content: hidden }) -
       (hidden.length === message.content.length ? 0 : estimateMessage({ role: 'assistant', content: [] }));
     const delta = Math.min(cost, node.heuristicTokens, node.tokens);
     removed += delta;
-    nodes[i] = { ...node, tokens: node.tokens - delta, heuristicTokens: node.heuristicTokens - delta };
+    nodes[nodeIndex] = { ...node, tokens: node.tokens - delta, heuristicTokens: node.heuristicTokens - delta };
   }
   // Price only the tools actually offered. The persisted header must keep
   // the complete registry so the next step can enable another group.
-  const view = projectTools({ ...header?.config, messages: active.reverse(), tools: header?.tools });
+  const view = projectTools({ ...header?.config, messages: active, tools: header?.tools });
   if (!removed && view.tools === header?.tools) return measured;
   const toolTokens = estimateTools(view);
   // Earlier server usage may already exclude past thinking. Rebuild the estimate
@@ -85,18 +161,21 @@ function visibleMeasurement(session, measured, header) {
   return { ...measured, nodes, surfaceTokens, toolTokens, totalTokens: surfaceTokens + toolTokens };
 }
 
-// Keep the live model's tool loop intact. A new user request ends that loop.
+// Keep the live model's warm prefix intact across back-to-back turns when a pinned cutoff is supplied,
+// while always removing foreign-model reasoning, runtime notices, and compaction reasoning.
 // Project a copy only at request time so saved chats still show their thinking.
-export function projectForeignReasoning(options) {
+export function projectForeignReasoning(options, cutoffIndex = null) {
   if (!Array.isArray(options?.messages)) return options;
-  const start = options.purpose === undefined ? options.messages.findLastIndex(startsAnswer) : -1;
+  const start = options.purpose !== undefined
+    ? options.messages.length
+    : (cutoffIndex !== null ? cutoffIndex : options.messages.findLastIndex(startsAnswer));
   let changed = false;
   const messages = options.messages.flatMap((message, index) => {
     if (internalNotice(message)) { changed = true; return []; }
     if (message.role !== 'assistant') return [message];
     const { source, content } = message;
-    if (start >= 0 && index > start && source?.provider && source.provider === options.provider &&
-        source.model && source.model === options.model) return [message];
+    if (options.purpose === undefined && start >= 0 && index >= start &&
+        sameModelMessage(message, options.provider, options.model)) return [message];
     const visible = Array.isArray(content) ? content.filter(block => block.type !== 'reasoning') : content;
     if (visible?.length === content?.length && source?.replayState === undefined) return [message];
     changed = true;
@@ -120,16 +199,22 @@ export function apply(ctx, config = {}) {
   const meter = ctx.tokenMeter;
   const llm = ctx.llm;
   const optimizer = savedContextOptimizer(config.contextOptimizer);
+  const reasoningCutoffs = new Map();
   let optimizing = false;
   let lastOptimization = null;
   const log = (level, text) => { try { ctx.logger?.[level]?.(`strata-context: ${text}`); } catch { /* logging never blocks */ } };
+  const clearCutoffs = sessionId => {
+    if (!sessionId) return;
+    const prefix = JSON.stringify([String(sessionId)]).slice(0, -1) + ',';
+    for (const key of reasoningCutoffs.keys()) if (key.startsWith(prefix)) reasoningCutoffs.delete(key);
+  };
 
   // 1. The measured size of the prompt, from the model server's own report for each answer.
   if (meter && typeof meter.measure === 'function' && !wrapped.has(meter)) {
     wrapped.add(meter);
     const original = meter.measure;
     meter.measure = function measure(session, requestHeader) {
-      const m = visibleMeasurement(session, original.call(this, session, requestHeader), requestHeader ?? session.requestHeader?.());
+      const m = visibleMeasurement(session, original.call(this, session, requestHeader), requestHeader ?? session.requestHeader?.(), reasoningCutoffs);
       const sample = samples.get(session);
       if (!sample) return m;
       const now = m.surfaceTokens + (m.toolTokens ?? estimateTools(requestHeader ?? session.requestHeader?.()));
@@ -139,12 +224,13 @@ export function apply(ctx, config = {}) {
       return { ...m, totalTokens: total, nodes: m.nodes.map(n => ({ ...n, tokens: Math.ceil(n.tokens * density) })) };
     };
     ctx.on('session/event', (session, event) => {
-      if (event.type === 'model/selection') {
-        // The previous prompt was rendered for a different model or adapter.
+      if (event.type === 'model/selection' || (event.type === 'compaction/end' && !event.data?.error)) {
+        // The previous prompt was rendered for a different model/adapter or replaced by a compaction summary.
         samples.delete(session);
         if (session.id) {
           bySessionId.delete(String(session.id));
           careful.delete(String(session.id));
+          clearCutoffs(session.id);
         }
         return;
       }
@@ -153,7 +239,7 @@ export function apply(ctx, config = {}) {
       if (!(real > 0)) return;
       try {
         // The request that was just answered saw the conversation without this answer: its price is the surface before the answer's node.
-        const m = visibleMeasurement(session, original.call(meter, session), session.requestHeader?.());
+        const m = visibleMeasurement(session, original.call(meter, session), session.requestHeader?.(), reasoningCutoffs);
         const heuristic = m.nodes.reduce((n, x) => n + (x.seq === event.seq ? 0 : x.heuristicTokens), 0);
         const estimated = heuristic + (m.toolTokens ?? estimateTools(session.requestHeader?.()));
         if (!(estimated > 0)) return;
@@ -201,7 +287,7 @@ export function apply(ctx, config = {}) {
     const stream = adapter.streamWithSnapshot;
     adapter.streamWithSnapshot = function streamWithSnapshot(options, snapshot) {
       if (paused()) throw new Error(pauseReason);
-      let next = projectTools(projectForeignReasoning(options));
+      let next = projectTools(projectForeignReasoning(options, reasoningBoundary(options, reasoningCutoffs)));
       try {
         if (isLocalRoute(options?.provider) && options.purpose === undefined) {
           const model = this.modelOf(snapshot, options.provider, options.model);

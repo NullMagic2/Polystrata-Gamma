@@ -157,10 +157,8 @@ export function polyResources(cfg, request, hardware, sharedRam) {
   const ownFloor = flagValue(mine,ramFlag) ?? flagValue(cfg.args,ramFlag);
   const floor = ram != null ? Math.round(Number(ram)*1024) :
     ownFloor ?? (profile==='work' ? Math.max(2560,Math.round((hardware?.ram_gb||0)*1024*.2)) : 2560);
-  const target = asked ?? defaults[profile];
-  // On Slate, allocate the full GPU VRAM (the driver handles GPU/desktop
-  // memory protection) while keeping the host system RAM reserve intact.
-  out.args = setFlag(cfg.args,flag,slate ? 0 : target);
+  // Slate protects the desktop. Leave cache sizing to Poly unless the user set a reserve.
+  out.args = setFlag(cfg.args,flag,asked ?? (slate ? 0 : defaults[profile]));
   if (cfg.arch === 'nemochonk') {
     if (!card || !/^gfx1100(?:$|:)/.test(card.arch) || (Array.isArray(cfg.gpu) && cfg.gpu.length !== 1))
       throw new Error('NemoChonk requires one AMD gfx1100 GPU.');

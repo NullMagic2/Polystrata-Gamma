@@ -1859,6 +1859,26 @@ class SharedPrefix(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 self.svc.prepare(self.MSGS, None, {}, 16, req={"strata_prefix": bad})
 
+    def test_template_requires_user_only_for_full_prompt(self):
+        with tempfile.TemporaryDirectory() as d:
+            tpl = Path(d) / "chat_template.jinja"
+            tpl.write_text("{% if not messages | selectattr('role', 'equalto', 'user') | list %}"
+                           "{{ raise_exception('No user query found in messages.') }}{% endif %}"
+                           "{% for m in messages %}{{ m.role }}:{{ m.content }}\n{% endfor %}", encoding="utf-8")
+            svc = Service(MockEngine(self.tok, "ok", max_context=CTX), self.tok, ChatTemplate(tpl))
+            messages = self.MSGS[:2]
+            tools = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]
+            expected = svc.prepare(messages, tools, {}, 16)[0]
+            for spec in ({"messages": 1}, {"message": 0, "chars": 3}):
+                req = {"strata_prefix": spec}
+                self.assertEqual(svc.prepare(messages, tools, {}, 16, req=req)[0], expected)
+                self.assertEqual(req["strata_prefix"], {})
+            req = {"strata_prefix": {"messages": 2}}
+            svc.prepare(self.MSGS, tools, {}, 16, req=req)
+            self.assertGreater(req["strata_prefix"]["tokens"], 0)
+            with self.assertRaisesRegex(ValueError, "No user query"):
+                svc.prepare(messages[:1], tools, {}, 16, req={"strata_prefix": {"messages": 1}})
+
     def test_chars_end_inside_a_message(self):
         # a document and its question in ONE message: the prefix is the first 160 characters of it
         text = "DOC " * 40 + "Which word repeats?"

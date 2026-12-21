@@ -82,6 +82,7 @@ export async function studioSelection(id, control, options) {
   if (expected!=null && tensors!==expected) throw new Error('Some parts of this model are missing.');
   const args={gguf_dir:paths[0],custom_label:customLabel(name),context:32768,kv:'int8',vision:'no',loadAfter:false};
   if (arch==='nemochonk') return {...args,family:'nemochonk',model:'studio-'+id};
+  if (arch==='muse-glimmer' || arch==='muse_glimmer') return {...args,family:'muse-glimmer',model:'studio-'+id};
   const pick=await compatiblePick(path=>control.importPlan(path),paths[0]);
   return {...args,family:pick.family,model:pick.model};
 }
@@ -100,7 +101,9 @@ export async function studioLibrary(preview, options) {
   const rows=[];
   for (const {id,arch,name,bytes,paths} of await studioModels(options)) {
     const nemo=arch==='nemochonk';
+    const muse=arch==='muse-glimmer' || arch==='muse_glimmer';
     const pick=nemo ? {family:arch,model:'studio-'+id} :
+      muse ? {family:'muse-glimmer',model:'studio-'+id} :
       await compatiblePick(preview,paths[0]).catch(()=>null);
     if (!pick) continue;
     const nemoK=nemo && nemoKFile(name);

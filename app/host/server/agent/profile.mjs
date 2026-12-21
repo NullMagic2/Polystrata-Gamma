@@ -158,11 +158,12 @@ function fingerprint(provider, secret) {
  */
 export function localOutputBudget(context) {
   const c = Number.isFinite(context) && context > 0 ? context : 32768;
-  // 30 percent of the window, at most 32K (9,830 tokens at 32K, 19,660 at 64K): far more than the old 8192 that cut big answers off, and it leaves
-  // the rest for the conversation. The Harness's automatic compaction reads this number as the room the reply reserves: with nearly the whole
-  // window reserved it had no room left to measure pressure in and never compacted; with half of it reserved a 32K window compacted every few
-  // steps (the system prompt and tool list alone are about 7K tokens), which slowed a long task to a crawl.
-  return Math.max(4096, Math.min(32768, Math.floor(c * 0.3)));
+  // 15 percent of the window, clamped to 4K..16K (4,915 at 32K, 9,830 at 64K, 16,384 at 128K+): this is the room
+  // the Harness reserves for compaction budgeting. Outgoing local agent requests still get up to half the window
+  // (capped at 64K) via replyCap() in strata-context.mjs, clamped to the remaining context by fit_max_tokens.
+  // Reserving 30 percent plus 12.5 percent headroom forced compaction at ~61 percent on 32K-64K windows; 15 percent
+  // with 5 percent headroom lets DEFAULT_THRESHOLD_RATIO (0.80) actually bind while keeping generous reply room.
+  return Math.max(4096, Math.min(16384, Math.floor(c * 0.15)));
 }
 
 /**
@@ -222,8 +223,8 @@ export function thresholdRatio(env = process.env) {
   return Number.isFinite(v) && v >= 0.1 && v <= 0.99 ? v : DEFAULT_THRESHOLD_RATIO;
 }
 
-/** The fraction of the room left after the reply that compaction keeps free; `STRATA_COMPACTION_HEADROOM_FRACTION` (0..0.5) moves it from the default 0.125. */
-export const DEFAULT_HEADROOM_FRACTION = 0.125;
+/** The fraction of the room left after the reply that compaction keeps free; `STRATA_COMPACTION_HEADROOM_FRACTION` (0..0.5) moves it from the default 0.05. */
+export const DEFAULT_HEADROOM_FRACTION = 0.05;
 export function headroomFraction(env = process.env) {
   if (chosen.headroomFraction !== null) return chosen.headroomFraction;
   const v = Number.parseFloat(env?.STRATA_COMPACTION_HEADROOM_FRACTION);

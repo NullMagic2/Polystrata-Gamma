@@ -50,9 +50,9 @@ inline bool draft_head_screen_type_supported(uint32_t gguf_type) noexcept {
     }
 }
 
-/// Supported hidden widths (`n_in` must be a multiple of 256, NB = n_in / 32 <= 96).
+/// Supported hidden widths (`n_in` must be a multiple of 256, NB = n_in / 32 <= 256).
 inline bool draft_head_screen_width_supported(int n_in) noexcept {
-    return n_in == 512 || n_in == 1024 || n_in == 2048 || n_in == 3072;
+    return n_in == 512 || n_in == 1024 || n_in == 2048 || n_in == 3072 || n_in == 6656;
 }
 
 /// Combined support check for type and width.

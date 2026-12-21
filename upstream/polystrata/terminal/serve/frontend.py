@@ -100,6 +100,7 @@ class ChatTemplate:
         env.globals["raise_exception"] = raise_exception
         self.source = Path(path).read_text(encoding="utf-8")
         self.nemochonk = "[MODEL_SETTINGS]" in self.source and "[INST]" in self.source
+        self.muse = "<atem:function_calls>" in self.source and "<|start|>" in self.source
         self._is_hy4 = "<tool_calls{}>" in self.source or "<\uff5creasoning_mode" in self.source
         self._has_last_query = "last_query_index" in self.source
         self._has_emit_effort = "emit_thinking_effort" in self.source
@@ -216,6 +217,24 @@ class ChatTemplate:
                     "supports_system_role": "strata_caps_system" in render([{"role": "system", "content": "strata_caps_system"}, user]),
                     "supports_parallel_tool_calls": hy4_calls(2),
                     "supports_preserve_reasoning": "strata_caps_reasoning" in render(history, tools)}
+        if self.muse:
+            def muse_calls(count):
+                calls = [{"name": f"strata_caps_call_{i}", "arguments": {"arg": f"strata_caps_arg_{i}"}}
+                         for i in range(count)]
+                messages = [user, {"role": "assistant", "content": "",
+                                   "tool_calls": [{"id": f"c{i}", "function": call} for i, call in enumerate(calls)]}]
+                replies = [f"strata_caps_result_{i}" for i in range(count)]
+                messages += [{"role": "tool", "name": f"strata_caps_call_{i}", "tool_call_id": f"c{i}", "content": reply}
+                             for i, reply in enumerate(replies)] + [user]
+                prompt = render(messages, tools)
+                return all(f'<atem:invoke name="strata_caps_call_{i}">' in prompt
+                           and f"strata_caps_arg_{i}" in prompt and reply in prompt
+                           for i, reply in enumerate(replies))
+            return {"supports_tools": all(s in tool_prompt for s in ("strata_caps_call_0", "strata_caps_description", "<atem:function_calls>")),
+                    "supports_tool_calls": muse_calls(1),
+                    "supports_system_role": "strata_caps_system" in render([{"role": "system", "content": "strata_caps_system"}, user]),
+                    "supports_parallel_tool_calls": muse_calls(2),
+                    "supports_preserve_reasoning": "strata_caps_reasoning" in render(history, tools)}
         markers = ("[AVAILABLE_TOOLS]", "[/AVAILABLE_TOOLS]") if self.nemochonk else ("<tool_call>", "<function=")
         return {"supports_tools": all(s in tool_prompt for s in
                                       ("strata_caps_call_0", "strata_caps_description", *markers)),
@@ -262,6 +281,10 @@ _EFFORT_NEMO = {"none": "low", "off": "low", "minimal": "low", "disabled": "low"
 _EFFORT_INKLING = {"none": None, "off": None, "disabled": None, "false": None,
                    "minimal": "minimal", "low": "low", "medium": 0.4, "high": "high",
                    "xhigh": "xhigh", "max": "max", "maximum": "max"}
+# Meta Muse Glimmer 1.5 (chat_template.jinja): reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512}.
+_EFFORT_MUSE = {"none": "low", "off": "low", "minimal": "low", "disabled": "low", "false": "low",
+                "low": "low", "medium": "medium", "high": "high",
+                "xhigh": "xhigh", "max": "xhigh", "maximum": "xhigh"}
 _FAMILY: str | None = None
 
 
@@ -281,6 +304,9 @@ def use_family(family: str | None) -> None:
         return
     if family == "qwen4":
         EFFORT.update(_EFFORT_QWEN4)
+        return
+    if family == "muse":
+        EFFORT.update(_EFFORT_MUSE)
         return
     EFFORT.update(_EFFORT_NEMO if family == "nemochonk" else _EFFORT_QWEN)
 
@@ -4001,6 +4027,228 @@ class InklingOutputParser(OutputParser):
                     self.ink = "" if final else s[len(text):]
                     return out
             self.ink, self.mode = s[end[0] + end[1]:] if end is not None else "", "between"
+            if end is None:
+                return out
+
+
+MUSE_START = "<|start|>"
+MUSE_MSG = "<|message|>"
+MUSE_EOM = "<|eom|>"
+MUSE_EOT = "<|eot|>"
+MUSE_EOS = "<|end_of_text|>"
+MUSE_HEADER_MAX = 256
+_MUSE_TO_RE = re.compile(r"\bto=([^\s<>]+)")
+_ATEM_INVOKE_RE = re.compile(r'<atem:invoke\s+name="([^"]+)"\s*>(.*?)</atem:invoke>', re.S)
+_ATEM_PARAM_RE = re.compile(r'<atem:parameter\s+name="([^"]+)"\s*>(.*?)</atem:parameter>', re.S)
+
+
+def _muse_coerce_param(raw: str):
+    """Parse structured ATEM parameter values (JSON scalars/objects/arrays) while preserving plain strings."""
+    s = raw.strip()
+    if not s:
+        return raw
+    if s[0] in '{["' or s in ("true", "false", "null") or (s[0] in "-0123456789" and s[-1].isdigit()):
+        try:
+            return json.loads(s)
+        except ValueError:
+            pass
+    return raw
+
+
+class MuseOutputParser(OutputParser):
+    """Streaming parser for Meta Muse Glimmer (1.0 / 1.5) recipient-channel and ATEM tool-call output.
+
+    Each segment has the form:
+      <|start|>assistant to=self<|message|>...<|eom|>
+      <|start|>assistant to=<tool><|message|><atem:function_calls>...</atem:function_calls><|eot|>
+      <|start|>assistant to=user<|message|>...<|eot|>
+    """
+
+    STATES = {"between": "content", "header": "header", "reasoning": "reasoning", "content": "text", "call": "call"}
+
+    def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
+                 recover: bool = False, declared_only: bool = False, deferred: bool = False,
+                 call_format: str = "muse", opened: bool = False, compact_think: bool = False):
+        super().__init__(thinking=thinking, tools=tools, stream_tools=stream_tools, recover=False,
+                         declared_only=declared_only, deferred=deferred, call_format="function", opened=False)
+        self.buf = ""
+        # Muse Glimmer's chat_template ends the generation prompt with `<|start|>assistant` (no `to=...<|message|>`),
+        # so the very first generated tokens are typically ` to=self<|message|>` or ` to=user<|message|>`.
+        # Start in `"header"` so leading `to=<recipient><|message|>` is parsed without leaking into content.
+        self.mode = "content" if opened else "header"
+        self.recipient = ""
+
+    @property
+    def state(self) -> str:
+        mode = getattr(self, "mode", None)
+        return self.STATES[mode] if mode is not None else self._state
+
+    @state.setter
+    def state(self, value: str):
+        self._state = value
+
+    @property
+    def clean(self) -> bool:
+        return not self.buf
+
+    def feed(self, delta: str) -> list[Event]:
+        if not self.buf and delta and self.mode in ("reasoning", "content") and "<" not in delta:
+            return [Event(self.mode, delta)]
+        self.buf += delta
+        return self._read(False)
+
+    def finish(self, reason: str | None = None) -> list[Event]:
+        return self._read(True)
+
+    def _resolve_tool(self, name: str) -> str | None:
+        n = self.aliases.get(name, name)
+        if self._callable(n):
+            return n
+        if "." in name:
+            short = name.rsplit(".", 1)[-1]
+            short = self.aliases.get(short, short)
+            if self._callable(short):
+                return short
+        return None
+
+    def _emit_call(self, name: str, args: dict) -> list[Event]:
+        call = ToolCall(name, args)
+        out: list[Event] = []
+        if self.stream_tools:
+            if self.scall is not None and self.scall.name == name:
+                call.id = self.scall.id
+                self.scall = None
+            else:
+                out.append(Event("tool_start", call=call))
+            out.append(Event("tool_args", json.dumps(args, ensure_ascii=False), call=call))
+        out.append(Event("tool_call", call=call))
+        return out
+
+    def _parse_call_block(self, body: str) -> list[Event]:
+        out: list[Event] = []
+        invokes = list(_ATEM_INVOKE_RE.finditer(body))
+        if invokes:
+            for m in invokes:
+                raw_name = m.group(1).strip()
+                resolved = self._resolve_tool(raw_name)
+                if not resolved:
+                    out.append(Event("content", m.group(0)))
+                    continue
+                args: dict = {}
+                for pm in _ATEM_PARAM_RE.finditer(m.group(2)):
+                    args[pm.group(1).strip()] = _muse_coerce_param(pm.group(2))
+                out.extend(self._emit_call(resolved, args))
+            self.scall = None
+            return out
+        # Fallback: JSON payload addressed to a declared tool recipient
+        stripped = body.strip()
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            raw_name = obj.get("name") if isinstance(obj.get("name"), str) else self.recipient
+            resolved = self._resolve_tool(raw_name)
+            args = obj.get("arguments", obj.get("args", obj if "name" not in obj else None))
+            if resolved and isinstance(args, dict):
+                out.extend(self._emit_call(resolved, args))
+                self.scall = None
+                return out
+        self.scall = None
+        return [Event("content", body)] if body else []
+
+    def _read(self, final: bool) -> list[Event]:
+        out: list[Event] = []
+        stops = (MUSE_EOM, MUSE_EOT, MUSE_EOS)
+        while True:
+            s = self.buf
+            if not s:
+                return out
+            if self.mode == "between":
+                skipped = False
+                for tok in stops:
+                    if s.startswith(tok):
+                        self.buf = s[len(tok):]
+                        skipped = True
+                        break
+                if skipped:
+                    continue
+                if s.startswith(MUSE_START):
+                    self.buf, self.mode, self.recipient = s[len(MUSE_START):], "header", ""
+                    continue
+                s_l = s.lstrip()
+                if s_l.startswith("to="):
+                    self.buf, self.mode, self.recipient = s_l, "header", ""
+                    continue
+                if s_l and ("to=".startswith(s_l) or MUSE_START.startswith(s_l)) and not final:
+                    return out
+                at = min((i for i in (s.find(MUSE_START), *(s.find(t) for t in stops)) if i >= 0), default=-1)
+                text = s if at < 0 else s[:at]
+                hold = 0 if final or at >= 0 else _held_tail(text, (MUSE_START, *stops))
+                text = text[:len(text) - hold]
+                if text.strip():
+                    out.append(Event("content", text))
+                self.buf = s[len(text):]
+                if at < 0:
+                    if final:
+                        self.buf = ""
+                    return out
+                continue
+            if self.mode == "header":
+                s_l = s.lstrip()
+                if s_l.startswith(MUSE_START):
+                    self.buf = s_l[len(MUSE_START):]
+                    continue
+                at = s.find(MUSE_MSG)
+                if at < 0:
+                    # Bail out immediately if the leading tokens cannot possibly be a Muse header
+                    # (`assistant`, `to=...`, `<|start|>`, or `<|message|>`), so plain prose streams without delay.
+                    if s_l:
+                        prefixes = ("to=", "assistant", MUSE_START, MUSE_MSG)
+                        plausible = any(s_l.startswith(p) or p.startswith(s_l) for p in prefixes)
+                        if not plausible:
+                            self.mode, self.recipient = "content", ""
+                            continue
+                    if final or len(s) > MUSE_HEADER_MAX:
+                        self.mode, self.recipient = "content", ""
+                        continue
+                    return out
+                hdr = s[:at]
+                self.buf = s[at + len(MUSE_MSG):]
+                m = _MUSE_TO_RE.search(hdr)
+                rec = m.group(1).strip() if m else ""
+                self.recipient = rec
+                if rec == "self":
+                    self.mode = "reasoning"
+                elif not rec or rec in ("user", "commentary"):
+                    self.mode = "content"
+                else:
+                    self.mode = "call"
+                    if self.stream_tools:
+                        resolved = self._resolve_tool(rec)
+                        if resolved:
+                            self.scall = ToolCall(resolved, {})
+                            out.append(Event("tool_start", call=self.scall))
+                continue
+            ends = [(s.find(t), len(t)) for t in (*stops, MUSE_START) if s.find(t) >= 0]
+            end = min(ends) if ends else None
+            if end is not None and s[end[0]:end[0] + len(MUSE_START)] == MUSE_START:
+                end = (end[0], 0)
+            if self.mode == "call":
+                if end is None and not final:
+                    return out
+                body = s if end is None else s[:end[0]]
+                out.extend(self._parse_call_block(body))
+            else:
+                text = s if end is None else s[:end[0]]
+                hold = 0 if final or end is not None else _held_tail(text, (*stops, MUSE_START))
+                text = text[:len(text) - hold]
+                if text:
+                    out.append(Event(self.mode, text))
+                if end is None:
+                    self.buf = "" if final else s[len(text):]
+                    return out
+            self.buf, self.mode = s[end[0] + end[1]:] if end is not None else "", "between"
             if end is None:
                 return out
 

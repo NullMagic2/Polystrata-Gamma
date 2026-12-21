@@ -514,23 +514,6 @@ __global__ void __launch_bounds__(256) dhq4_gemv_topk_nc_kernel(const uint4* __r
     poly_pdl_trigger();
     poly_pdl_wait();
 
-    const int tot_words = NC * nb * 8;
-    for (int i = tid; i < tot_words; i += 256) {
-        const int w = i & 7;
-        const int rem = i >> 3;
-        const int tb = rem % nb;
-        const int c = rem / nb;
-        smem.act.xq[c][w][tb] = xq_i32[(size_t) c * n_in_i32 + (size_t) tb * 8 + w];
-    }
-    const int tot_blks = NC * nb;
-    for (int i = tid; i < tot_blks; i += 256) {
-        const int tb = i % nb;
-        const int c = i / nb;
-        smem.act.xd[c][tb] = xd[(size_t) c * nb + tb];
-        smem.act.xs[c][tb] = xsum_neg8[(size_t) c * nb + tb];
-    }
-    __syncthreads();
-
     float top_v[NC];
     int32_t top_i[NC];
     float min_v[NC];
@@ -545,38 +528,7 @@ __global__ void __launch_bounds__(256) dhq4_gemv_topk_nc_kernel(const uint4* __r
     const int64_t r_begin = (int64_t) blockIdx.x * chunk;
     const int64_t r_end = min(r_begin + chunk, n_rows);
 
-    for (int64_t r = r_begin + (int64_t) warp; r < r_end; r += 8) {
-        float acc[NC];
-#pragma unroll
-        for (int c = 0; c < NC; ++c) acc[c] = 0.0f;
-
-        for (int tb = lane; tb < nb; tb += 32) {
-            const size_t idx = (size_t) r * nb + (size_t) tb;
-            const uint4 w = dhq4_ldg(codes_u4 + idx);
-            const float dw = __half2float(__ushort_as_half(dhq4_ldg(scales + idx)));
-            const int lo0 = (int) (w.x & 0x0F0F0F0Fu);
-            const int lo1 = (int) (w.y & 0x0F0F0F0Fu);
-            const int lo2 = (int) (w.z & 0x0F0F0F0Fu);
-            const int lo3 = (int) (w.w & 0x0F0F0F0Fu);
-            const int hi0 = (int) ((w.x >> 4) & 0x0F0F0F0Fu);
-            const int hi1 = (int) ((w.y >> 4) & 0x0F0F0F0Fu);
-            const int hi2 = (int) ((w.z >> 4) & 0x0F0F0F0Fu);
-            const int hi3 = (int) ((w.w >> 4) & 0x0F0F0F0Fu);
-#pragma unroll
-            for (int c = 0; c < NC; ++c) {
-                int s = smem.act.xs[c][tb];
-                s = STRATA_DP4A(lo0, smem.act.xq[c][0][tb], s);
-                s = STRATA_DP4A(lo1, smem.act.xq[c][1][tb], s);
-                s = STRATA_DP4A(lo2, smem.act.xq[c][2][tb], s);
-                s = STRATA_DP4A(lo3, smem.act.xq[c][3][tb], s);
-                s = STRATA_DP4A(hi0, smem.act.xq[c][4][tb], s);
-                s = STRATA_DP4A(hi1, smem.act.xq[c][5][tb], s);
-                s = STRATA_DP4A(hi2, smem.act.xq[c][6][tb], s);
-                s = STRATA_DP4A(hi3, smem.act.xq[c][7][tb], s);
-                acc[c] = fmaf(dw * smem.act.xd[c][tb], (float) s, acc[c]);
-            }
-        }
-
+    auto push_top = [&](int64_t r, float (&acc)[NC]) {
         const int32_t ri = (int32_t) r;
 #pragma unroll
         for (int c = 0; c < NC; ++c) {
@@ -597,6 +549,134 @@ __global__ void __launch_bounds__(256) dhq4_gemv_topk_nc_kernel(const uint4* __r
                         top_i[c] = prev_i;
                     }
                     min_v[c] = __shfl_sync(0xffffffffu, top_v[c], 15, 32);
+                }
+            }
+        }
+    };
+
+    if (nb <= kTileBlks) {
+        const int tot_words = NC * nb * 8;
+        for (int i = tid; i < tot_words; i += 256) {
+            const int w = i & 7;
+            const int rem = i >> 3;
+            const int tb = rem % nb;
+            const int c = rem / nb;
+            smem.act.xq[c][w][tb] = xq_i32[(size_t) c * n_in_i32 + (size_t) tb * 8 + w];
+        }
+        const int tot_blks = NC * nb;
+        for (int i = tid; i < tot_blks; i += 256) {
+            const int tb = i % nb;
+            const int c = i / nb;
+            smem.act.xd[c][tb] = xd[(size_t) c * nb + tb];
+            smem.act.xs[c][tb] = xsum_neg8[(size_t) c * nb + tb];
+        }
+        __syncthreads();
+
+        for (int64_t r = r_begin + (int64_t) warp; r < r_end; r += 8) {
+            float acc[NC];
+#pragma unroll
+            for (int c = 0; c < NC; ++c) acc[c] = 0.0f;
+
+            for (int tb = lane; tb < nb; tb += 32) {
+                const size_t idx = (size_t) r * nb + (size_t) tb;
+                const uint4 w = dhq4_ldg(codes_u4 + idx);
+                const float dw = __half2float(__ushort_as_half(dhq4_ldg(scales + idx)));
+                const int lo0 = (int) (w.x & 0x0F0F0F0Fu);
+                const int lo1 = (int) (w.y & 0x0F0F0F0Fu);
+                const int lo2 = (int) (w.z & 0x0F0F0F0Fu);
+                const int lo3 = (int) (w.w & 0x0F0F0F0Fu);
+                const int hi0 = (int) ((w.x >> 4) & 0x0F0F0F0Fu);
+                const int hi1 = (int) ((w.y >> 4) & 0x0F0F0F0Fu);
+                const int hi2 = (int) ((w.z >> 4) & 0x0F0F0F0Fu);
+                const int hi3 = (int) ((w.w >> 4) & 0x0F0F0F0Fu);
+#pragma unroll
+                for (int c = 0; c < NC; ++c) {
+                    int s = smem.act.xs[c][tb];
+                    s = STRATA_DP4A(lo0, smem.act.xq[c][0][tb], s);
+                    s = STRATA_DP4A(lo1, smem.act.xq[c][1][tb], s);
+                    s = STRATA_DP4A(lo2, smem.act.xq[c][2][tb], s);
+                    s = STRATA_DP4A(lo3, smem.act.xq[c][3][tb], s);
+                    s = STRATA_DP4A(hi0, smem.act.xq[c][4][tb], s);
+                    s = STRATA_DP4A(hi1, smem.act.xq[c][5][tb], s);
+                    s = STRATA_DP4A(hi2, smem.act.xq[c][6][tb], s);
+                    s = STRATA_DP4A(hi3, smem.act.xq[c][7][tb], s);
+                    acc[c] = fmaf(dw * smem.act.xd[c][tb], (float) s, acc[c]);
+                }
+            }
+            push_top(r, acc);
+        }
+    } else {
+        // Tiled K > 2048 path: amortize smem activation tile staging across 32 rows (4 rows/warp * 8 warps).
+        constexpr int kRowsPerWarp = 4;
+        for (int64_t rb = r_begin; rb < r_end; rb += 32) {
+            float acc[kRowsPerWarp][NC];
+#pragma unroll
+            for (int u = 0; u < kRowsPerWarp; ++u)
+#pragma unroll
+                for (int c = 0; c < NC; ++c) acc[u][c] = 0.0f;
+
+            const int64_t row0 = rb + (int64_t) warp * kRowsPerWarp;
+            for (int b0 = 0; b0 < nb; b0 += kTileBlks) {
+                const int tile_nb = min(kTileBlks, nb - b0);
+                const int tot_words = NC * tile_nb * 8;
+                for (int i = tid; i < tot_words; i += 256) {
+                    const int w = i & 7;
+                    const int rem = i >> 3;
+                    const int tb = rem % tile_nb;
+                    const int c = rem / tile_nb;
+                    smem.act.xq[c][w][tb] = xq_i32[(size_t) c * n_in_i32 + (size_t) (b0 + tb) * 8 + w];
+                }
+                const int tot_blks = NC * tile_nb;
+                for (int i = tid; i < tot_blks; i += 256) {
+                    const int tb = i % tile_nb;
+                    const int c = i / tile_nb;
+                    smem.act.xd[c][tb] = xd[(size_t) c * nb + (b0 + tb)];
+                    smem.act.xs[c][tb] = xsum_neg8[(size_t) c * nb + (b0 + tb)];
+                }
+                __syncthreads();
+
+                if (row0 < r_end) {
+#pragma unroll
+                    for (int u = 0; u < kRowsPerWarp; ++u) {
+                        const int64_t r = row0 + u;
+                        if (r >= r_end) break;
+                        for (int tb = lane; tb < tile_nb; tb += 32) {
+                            const size_t idx = (size_t) r * nb + (size_t) (b0 + tb);
+                            const uint4 w = dhq4_ldg(codes_u4 + idx);
+                            const float dw = __half2float(__ushort_as_half(dhq4_ldg(scales + idx)));
+                            const int lo0 = (int) (w.x & 0x0F0F0F0Fu);
+                            const int lo1 = (int) (w.y & 0x0F0F0F0Fu);
+                            const int lo2 = (int) (w.z & 0x0F0F0F0Fu);
+                            const int lo3 = (int) (w.w & 0x0F0F0F0Fu);
+                            const int hi0 = (int) ((w.x >> 4) & 0x0F0F0F0Fu);
+                            const int hi1 = (int) ((w.y >> 4) & 0x0F0F0F0Fu);
+                            const int hi2 = (int) ((w.z >> 4) & 0x0F0F0F0Fu);
+                            const int hi3 = (int) ((w.w >> 4) & 0x0F0F0F0Fu);
+#pragma unroll
+                            for (int c = 0; c < NC; ++c) {
+                                int s = smem.act.xs[c][tb];
+                                s = STRATA_DP4A(lo0, smem.act.xq[c][0][tb], s);
+                                s = STRATA_DP4A(lo1, smem.act.xq[c][1][tb], s);
+                                s = STRATA_DP4A(lo2, smem.act.xq[c][2][tb], s);
+                                s = STRATA_DP4A(lo3, smem.act.xq[c][3][tb], s);
+                                s = STRATA_DP4A(hi0, smem.act.xq[c][4][tb], s);
+                                s = STRATA_DP4A(hi1, smem.act.xq[c][5][tb], s);
+                                s = STRATA_DP4A(hi2, smem.act.xq[c][6][tb], s);
+                                s = STRATA_DP4A(hi3, smem.act.xq[c][7][tb], s);
+                                acc[u][c] = fmaf(dw * smem.act.xd[c][tb], (float) s, acc[u][c]);
+                            }
+                        }
+                    }
+                }
+                __syncthreads();
+            }
+
+            if (row0 < r_end) {
+#pragma unroll
+                for (int u = 0; u < kRowsPerWarp; ++u) {
+                    const int64_t r = row0 + u;
+                    if (r >= r_end) break;
+                    push_top(r, acc[u]);
                 }
             }
         }
@@ -836,7 +916,7 @@ void q4_draft_head_gemv(const void* q4_head, const float* x, void* act_buf, floa
 
 void q4_draft_head_gemv_topk(const void* q4_head, const float* x, void* act_buf, float* cval, int32_t* cidx, int n_in,
                              int64_t n_rows, int ncols, int n_blocks, float scale, void* stream) {
-    if (!q4_head || !x || !act_buf || !cval || !cidx || n_in <= 0 || (n_in % 32) != 0 || n_in > 2048 || n_rows <= 0 ||
+    if (!q4_head || !x || !act_buf || !cval || !cidx || n_in <= 0 || (n_in % 32) != 0 || n_rows <= 0 ||
         ncols <= 0 || ncols > 8 || n_blocks <= 0)
         throw std::invalid_argument("q4_draft_head_gemv_topk: invalid pointer or shape");
 

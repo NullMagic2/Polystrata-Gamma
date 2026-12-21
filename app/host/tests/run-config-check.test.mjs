@@ -43,6 +43,27 @@ test('state_epoch, the generation of defaults setup stamps on every run config, 
   assert.deepEqual(checkRunConfig(text), { ok: true, issues: [] });
 });
 
+test('a NemoChonk run config with family, nemochonk_plan, nemochonk_vision_ram_gib, nemochonk_tier, vision_device, nemo_k, and nemo_mtp shows no warning (#10326)', () => {
+  for (const key of ['family', 'nemochonk_plan', 'nemochonk_vision_ram_gib', 'nemochonk_tier', 'vision_device', 'nemochonk_dmtp5', 'nemochonk_vision', 'nemochonk_vision_device', 'nemo_k', 'nemo_mtp']) {
+    assert.ok(KNOWN_KEYS.has(key), key);
+  }
+  const text = JSON.stringify({
+    family: 'nemochonk',
+    nemochonk_plan: { tier: 'hybrid', tier_mode: 'B' },
+    nemochonk_vision_ram_gib: 1.62,
+    nemochonk_tier: 'hybrid',
+    vision_device: 'gpu',
+    nemo_k: true,
+    nemo_mtp: '/m/mtp.gguf',
+    exe: 'component:strata-nemochonk',
+    arch: 'nemochonk',
+    args: ['--model', 'NemoChonk-Nano-95B-A7B-Compact.strata', '--ctx', '131072'],
+    port: 8080,
+  }, null, 2);
+  assert.deepEqual(checkRunConfig(text), { ok: true, issues: [] });
+  assert.equal(checkRunConfig(JSON.stringify({ exe: 'e', args: ['--model', 'm.strata'], vision_device: 'auto' })).ok, false);
+});
+
 test('every key the app edits is a known key', () => {
   for (const field of NATIVE_FIELDS) assert.ok(KNOWN_KEYS.has(field.id), field.id);
 });

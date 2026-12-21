@@ -6,9 +6,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { AGENT_FIXED_TOKENS, AGENT_MIN_WORK_TOKENS, agentMinWindow, agentWindowNote, agentWindowVerdict } from '../server/agent/agent-window.mjs';
 
-test('the floor leaves room for the fixed part and two or three tool results: about 22K, 24K as a window', () => {
+test('the floor leaves room for the fixed part and two or three tool results: about 20K as a window', () => {
   const min = agentMinWindow({});
-  assert.ok(min > 20480 && min <= 24576, `floor ${min}`);
+  assert.ok(min >= 18432 && min <= 24576, `floor ${min}`);
   const at = agentWindowVerdict(min, {});
   assert.ok(at.room >= AGENT_MIN_WORK_TOKENS, `room at the floor ${at.room}`);
   assert.ok(agentWindowVerdict(min - 1024, {}).room < AGENT_MIN_WORK_TOKENS);
@@ -16,11 +16,11 @@ test('the floor leaves room for the fixed part and two or three tool results: ab
 
 test('windows by the table of the reproc measurement', () => {
   const ok = w => agentWindowVerdict(w, {}).ok;
-  for (const w of [8192, 12288, 16384, 20480]) assert.equal(ok(w), false, `${w} leaves no room`);
-  for (const w of [24576, 32768, 65536, 131072, 262144]) assert.equal(ok(w), true, `${w} works`);
-  assert.equal(agentWindowVerdict(16384, {}).threshold, 10036);
-  assert.ok(agentWindowVerdict(16384, {}).room < 0, 'at 16K the fixed part alone is over the compaction limit');
-  assert.equal(agentWindowVerdict(32768, {}).room, 20071 - AGENT_FIXED_TOKENS);
+  for (const w of [8192, 12288, 16384]) assert.equal(ok(w), false, `${w} leaves no room`);
+  for (const w of [20480, 24576, 32768, 65536, 131072, 262144]) assert.equal(ok(w), true, `${w} works`);
+  assert.equal(agentWindowVerdict(16384, {}).threshold, 11674);
+  assert.ok(agentWindowVerdict(16384, {}).room < AGENT_MIN_WORK_TOKENS, 'at 16K there is not enough working room beyond the fixed part');
+  assert.equal(agentWindowVerdict(32768, {}).room, 26214 - AGENT_FIXED_TOKENS);
 });
 
 test('an unknown window is not refused', () => {

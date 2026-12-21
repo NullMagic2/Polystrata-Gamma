@@ -82,7 +82,7 @@ test('token targets fit each window and reach both the agent and preflight', () 
   const large = 393216;
   const plan = w => compactionPlan(w, localOutputBudget(w), {});
   try {
-    assert.equal(plan(large).retainTokens, 57671);
+    assert.equal(plan(large).retainTokens, 60293);
     assert.equal(plan(large).thresholdTokens, 314572);
     for (const key of ['thresholdTokens', 'retainTokens']) {
       assert.equal(tokenChoice(key, large, large), large);

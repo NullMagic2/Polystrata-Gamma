@@ -122,6 +122,53 @@ class ResourceTests(unittest.TestCase):
                     proc.kill()
                     proc.wait()
 
+    def test_fetch_retries_ssl_handshake_timeout_and_resumes_range(self):
+        import io
+        import urllib.error
+
+        payload = b'0123456789abcdef' * 4
+        calls = []
+
+        class FakeResp:
+            def __init__(self, data, status=200, content_range=''):
+                self._buf = io.BytesIO(data)
+                self.status = status
+                self.headers = {'Content-Range': content_range} if content_range else {}
+
+            def read(self, n=-1):
+                return self._buf.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=60):
+            calls.append((req.get_header('Range'), timeout))
+            if len(calls) == 1:
+                raise urllib.error.URLError(TimeoutError('_ssl.c:993: The handshake operation timed out'))
+            if len(calls) == 2:
+                # Truncated mid-stream transfer
+                return FakeResp(payload[:20], status=200)
+            # Resumed via Range: bytes=20-
+            self.assertEqual(req.get_header('Range'), 'bytes=20-')
+            return FakeResp(payload[20:], status=206, content_range=f'bytes 20-{len(payload)-1}/{len(payload)}')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / 'model.safetensors'
+            row = {
+                'name': 'model.safetensors',
+                'url': 'https://huggingface.co/example/model.safetensors',
+                'bytes': len(payload),
+                'sha256': hashlib.sha256(payload).hexdigest(),
+            }
+            with patch.object(resources.urllib.request, 'urlopen', side_effect=fake_urlopen), \
+                 patch.object(resources.time, 'sleep'):
+                resources.fetch(row, dest)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(dest.read_bytes(), payload)
+
 
 if __name__ == '__main__':
     unittest.main()

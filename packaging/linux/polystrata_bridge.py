@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 from urllib.parse import urlsplit
 
+import muse_glimmer
 import nemochonk
 
 root, install = Path(sys.argv[1]), Path(sys.argv[2])
@@ -53,11 +54,15 @@ try:
             request = json.loads(line)
             with contextlib.redirect_stdout(io.StringIO()):
                 allowed = next(d for d in tools.defs() if d['name'] == request['name'])['inputSchema']['properties']
-                args = {key: value for key, value in (request.get('args') or {}).items() if key in allowed}
+                raw_args = request.get('args') or {}
+                args = {key: value for key, value in raw_args.items() if key in allowed}
+                if request['name'] == 'strata_install' and raw_args.get('family') in muse_glimmer.FAMILIES and raw_args.get('custom_label'):
+                    args['custom_label'] = raw_args['custom_label']
+                direct_family = args.get("family") in nemochonk.FAMILIES or args.get("family") in muse_glimmer.FAMILIES
                 if os.environ.get('POLYSTRATA_LOCAL_PACKAGE') and request['name'] == 'strata_install' and args.get('confirm') is True:
                     setup = s.setup_module()
-                    hip = args.get("family") in nemochonk.FAMILIES or args.get('backend') == 'hip' or (args.get('backend') is None and s.hardware().get('engine_vendor') == 'amd')
-                    if hip and (setup or args.get('family') in nemochonk.FAMILIES):
+                    hip = direct_family or args.get('backend') == 'hip' or (args.get('backend') is None and s.hardware().get('engine_vendor') == 'amd')
+                    if hip and (setup or direct_family):
                         integrations = str(root.parent / 'integrations')
                         if integrations not in sys.path:
                             sys.path.insert(0, integrations)
@@ -68,6 +73,11 @@ try:
                 if request['name'] == 'strata_install' and args.get("family") in nemochonk.FAMILIES:
                     runtime = os.getenv("POLYSTRATA_GPU_RUNTIME_DIR", "")
                     result = nemochonk.prepare(root, install, s.hardware(), args, runtime)
+                    if args.get("confirm"):
+                        nemo_result = result
+                elif request['name'] == 'strata_install' and args.get("family") in muse_glimmer.FAMILIES:
+                    runtime = os.getenv("POLYSTRATA_GPU_RUNTIME_DIR", "")
+                    result = muse_glimmer.prepare(root, install, s.hardware(), args, runtime)
                     if args.get("confirm"):
                         nemo_result = result
                 elif request['name'] == 'strata_install' and not args and nemo_result:
