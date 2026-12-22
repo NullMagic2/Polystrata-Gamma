@@ -51,12 +51,74 @@ export interface BrowserViewState {
   frame?: string | null;
 }
 
+export type BrowserInteractInput =
+  | {
+      type: 'click' | 'mousedown' | 'mouseup' | 'mousemove';
+      x: number;
+      y: number;
+      button?: 'left' | 'middle' | 'right';
+      buttons?: number;
+      clickCount?: number;
+      modifiers?: number;
+    }
+  | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number; modifiers?: number }
+  | { type: 'text'; text: string }
+  | { type: 'key'; key: string; code?: string; keyCode?: number; modifiers?: number }
+  | { type: 'back' | 'reload' };
+
 const views = new Map<string, BrowserViewState>();
 const fetched = new Set<string>();
 const listeners = new Set<() => void>();
+const interactQueues = new Map<string, { items: BrowserInteractInput[]; running: boolean }>();
 
 function notify() {
   for (const fn of listeners) fn();
+}
+
+async function drainInteractQueue(sessionId: string): Promise<void> {
+  const q = interactQueues.get(sessionId);
+  if (!q || q.running) return;
+  q.running = true;
+  try {
+    while (q.items.length > 0) {
+      const next = q.items.shift()!;
+      try {
+        const res = await api.post<{ state: BrowserViewState | null }>('/api/visual-browser/interact', {
+          sessionId,
+          ...next,
+        });
+        if (res?.state) applyBrowserViewEvent(res.state);
+      } catch {
+        /* ignore transient interaction errors if browser closed */
+      }
+    }
+  } finally {
+    q.running = false;
+    if (q.items.length === 0) interactQueues.delete(sessionId);
+  }
+}
+
+export function interactBrowser(sessionId: string, input: BrowserInteractInput): void {
+  if (!sessionId) return;
+  let q = interactQueues.get(sessionId);
+  if (!q) {
+    q = { items: [], running: false };
+    interactQueues.set(sessionId, q);
+  }
+  const prev = q.items.at(-1);
+  if (prev && prev.type === 'text' && input.type === 'text') {
+    prev.text += input.text;
+  } else if (prev && prev.type === 'mousemove' && input.type === 'mousemove') {
+    q.items[q.items.length - 1] = input;
+  } else if (prev && prev.type === 'wheel' && input.type === 'wheel') {
+    prev.deltaX += input.deltaX;
+    prev.deltaY += input.deltaY;
+    prev.x = input.x;
+    prev.y = input.y;
+  } else {
+    q.items.push(input);
+  }
+  void drainInteractQueue(sessionId);
 }
 
 export function browserTabId(sessionId: string): string {
@@ -122,6 +184,7 @@ export function hasActiveBrowserView(sessionId: string): boolean {
 export function forgetBrowserView(sessionId: string): void {
   const had = views.delete(sessionId);
   fetched.delete(sessionId);
+  interactQueues.delete(sessionId);
   if (had) notify();
 }
 

@@ -5234,6 +5234,18 @@ html[data-motion='reduced'] .chat-preview-toggle[data-unseen='true'] {
   border: 1px solid var(--st-glass-rim);
   background: var(--st-surface);
   box-shadow: var(--st-sh-card);
+  outline: none;
+  transition: border-color var(--st-t-control) var(--st-ease), box-shadow var(--st-t-control) var(--st-ease);
+}
+.vb-viewport[data-interactive='true'] {
+  cursor: default;
+}
+.vb-viewport[data-interactive='true']:hover {
+  border-color: color-mix(in srgb, var(--st-info) 45%, var(--st-glass-rim));
+}
+.vb-viewport[data-interactive='true'][data-focused='true'] {
+  border-color: var(--st-info);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-info) 22%, transparent), var(--st-sh-card);
 }
 .vb-viewport[data-mobile='true'] {
   border-radius: 20px;

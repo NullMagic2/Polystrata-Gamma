@@ -313,13 +313,15 @@ class CdpConnection {
   }
 }
 
-function keySpec(key) {
+function keySpec(key, code = '', keyCode = 0) {
   const map = {
     Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' },
     Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
     Escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
     Backspace: { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 },
     Delete: { key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 },
+    Home: { key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 },
+    End: { key: 'End', code: 'End', windowsVirtualKeyCode: 35 },
     ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 },
     ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 },
     ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 },
@@ -327,8 +329,31 @@ function keySpec(key) {
     PageDown: { key: 'PageDown', code: 'PageDown', windowsVirtualKeyCode: 34 },
     PageUp: { key: 'PageUp', code: 'PageUp', windowsVirtualKeyCode: 33 },
     Space: { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' },
+    ' ': { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' },
   };
-  return map[key] ?? { key: String(key), code: String(key), windowsVirtualKeyCode: String(key).toUpperCase().charCodeAt(0) || 0 };
+  const k = String(key ?? '');
+  if (map[k]) return map[k];
+  const vk = Number.isInteger(keyCode) && keyCode > 0 ? keyCode : (k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0);
+  const resolvedCode = code ? String(code) : (k.length === 1 && /[a-z]/i.test(k) ? `Key${k.toUpperCase()}` : k);
+  return {
+    key: k,
+    code: resolvedCode,
+    windowsVirtualKeyCode: vk,
+    ...(k.length === 1 ? { text: k } : {}),
+  };
+}
+
+function editingCommandsForKey(key, modifiers) {
+  const hasAccel = (modifiers & (2 | 4)) !== 0; // Ctrl or Meta
+  if (!hasAccel) return null;
+  const k = String(key ?? '').toLowerCase();
+  const shift = (modifiers & 8) !== 0;
+  if (k === 'a') return ['selectAll'];
+  if (k === 'c') return ['copy'];
+  if (k === 'x') return ['cut'];
+  if (k === 'z') return [shift ? 'redo' : 'undo'];
+  if (k === 'y') return ['redo'];
+  return null;
 }
 
 export function createVisualBrowserManager({
@@ -525,6 +550,31 @@ export function createVisualBrowserManager({
         }
       }
     });
+    cdp.on('Page.frameNavigated', params => {
+      const frame = params?.frame;
+      if (!frame || frame.parentId || !frame.url || sess.isLocalStage) return;
+      if (frame.url === 'about:blank' || frame.url.includes('/api/visual-browser/stage/')) return;
+      if (sess.url !== frame.url) {
+        sess.url = frame.url;
+        sess.displayUrl = frame.url;
+        emit(sess, false);
+      }
+    });
+    cdp.on('Page.loadEventFired', () => {
+      if (!sess.active || !sess.cdp || sess.cdp.closed || sess.isLocalStage) return;
+      void (async () => {
+        try {
+          const meta = await evaluate(sess, '({ url: location.href, title: document.title })');
+          if (meta?.url && !meta.url.includes('/api/visual-browser/stage/')) {
+            sess.url = meta.url;
+            sess.displayUrl = meta.url;
+          }
+          if (meta?.title) sess.title = meta.title;
+          await captureFrame(sess);
+          emit(sess, true);
+        } catch { /* ignore transient navigation errors */ }
+      })();
+    });
 
     await ensureScreencast(sess);
   }
@@ -563,6 +613,7 @@ export function createVisualBrowserManager({
         idleTimer: null,
         screencastTimer: null,
         screencastActive: false,
+        inputChain: Promise.resolve(),
         starting: null,
       };
       sessions.set(id, sess);
@@ -824,6 +875,147 @@ export function createVisualBrowserManager({
     async close(sessionId) {
       if (sessionId) await closeSession(sessionId);
       else await Promise.allSettled([...sessions.keys()].map(id => closeSession(id)));
+    },
+
+    async interact(sessionId, input = {}) {
+      const sess = sessions.get(String(sessionId));
+      if (!sess || !sess.active || !sess.cdp || sess.cdp.closed) {
+        throw new Error('No active browser session to interact with.');
+      }
+      const run = async () => {
+        if (!sess.active || !sess.cdp || sess.cdp.closed) {
+          throw new Error('No active browser session to interact with.');
+        }
+        touchIdle(sess);
+        await ensureScreencast(sess);
+
+        const type = String(input.type ?? '').trim();
+        const vw = Math.max(1, sess.viewport?.width || 1280);
+        const vh = Math.max(1, sess.viewport?.height || 800);
+        const clampX = v => Math.max(0, Math.min(vw, Math.round(Number(v) || 0)));
+        const clampY = v => Math.max(0, Math.min(vh, Math.round(Number(v) || 0)));
+        const modifiers = Math.max(0, Math.min(15, Number(input.modifiers) || 0));
+        const button = ['left', 'middle', 'right'].includes(input.button) ? input.button : 'left';
+        const buttons = Number.isFinite(Number(input.buttons)) ? Number(input.buttons) : (button === 'left' ? 1 : button === 'right' ? 2 : 4);
+        const clickCount = Math.max(1, Math.min(3, Number(input.clickCount) || 1));
+
+        // Clear the AI pointer/highlight overlay as soon as the user interacts directly.
+        let clearedOverlay = false;
+        if (type !== 'mousemove' && (sess.highlight || sess.cursor.visible)) {
+          sess.highlight = null;
+          sess.cursor = { ...sess.cursor, visible: false, clicking: false, label: null };
+          clearedOverlay = true;
+        }
+
+        let shouldCapture = true;
+        let settleMs = 45;
+
+        if (type === 'click') {
+          const x = clampX(input.x);
+          const y = clampY(input.y);
+          await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', modifiers });
+          await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount, modifiers });
+          await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount, modifiers });
+          settleMs = 80;
+        } else if (type === 'mousedown') {
+          const x = clampX(input.x);
+          const y = clampY(input.y);
+          await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', modifiers });
+          await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount, modifiers });
+          shouldCapture = false;
+          if (clearedOverlay) emit(sess, false);
+        } else if (type === 'mouseup') {
+          const x = clampX(input.x);
+          const y = clampY(input.y);
+          await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount, modifiers });
+          settleMs = 70;
+        } else if (type === 'mousemove') {
+          const x = clampX(input.x);
+          const y = clampY(input.y);
+          await sess.cdp.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x,
+            y,
+            button: buttons ? button : 'none',
+            buttons,
+            modifiers,
+          });
+          shouldCapture = false;
+        } else if (type === 'wheel') {
+          const x = clampX(input.x);
+          const y = clampY(input.y);
+          const deltaX = Math.max(-2400, Math.min(2400, Number(input.deltaX) || 0));
+          const deltaY = Math.max(-2400, Math.min(2400, Number(input.deltaY) || 0));
+          await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY, modifiers });
+          settleMs = 45;
+        } else if (type === 'text') {
+          const text = String(input.text ?? '');
+          if (text) {
+            await sess.cdp.send('Input.insertText', { text });
+          }
+          settleMs = 30;
+        } else if (type === 'key') {
+          const spec = keySpec(input.key, input.code, Number(input.keyCode) || 0);
+          const commands = editingCommandsForKey(input.key, modifiers);
+          const hasAccel = (modifiers & (1 | 2 | 4)) !== 0;
+          const downType = spec.text && !hasAccel ? 'keyDown' : 'rawKeyDown';
+          await sess.cdp.send('Input.dispatchKeyEvent', {
+            type: downType,
+            key: spec.key,
+            code: spec.code,
+            windowsVirtualKeyCode: spec.windowsVirtualKeyCode,
+            nativeVirtualKeyCode: spec.windowsVirtualKeyCode,
+            modifiers,
+            ...(spec.text && !hasAccel ? { text: spec.text, unmodifiedText: spec.text } : {}),
+            ...(commands ? { commands } : {}),
+          });
+          await sess.cdp.send('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: spec.key,
+            code: spec.code,
+            windowsVirtualKeyCode: spec.windowsVirtualKeyCode,
+            nativeVirtualKeyCode: spec.windowsVirtualKeyCode,
+            modifiers,
+          });
+          settleMs = spec.key === 'Enter' ? 140 : 35;
+        } else if (type === 'reload') {
+          await sess.cdp.send('Page.reload', {});
+          await waitForLoad(sess, 5000);
+          settleMs = 80;
+        } else if (type === 'back') {
+          const hist = await sess.cdp.send('Page.getNavigationHistory', {});
+          const idx = Number(hist?.currentIndex ?? 0);
+          const entry = Array.isArray(hist?.entries) && idx > 0 ? hist.entries[idx - 1] : null;
+          if (entry?.id !== undefined) {
+            await sess.cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+            await waitForLoad(sess, 5000);
+          }
+          settleMs = 80;
+        } else {
+          throw new Error(`Unsupported browser interaction type: "${type}".`);
+        }
+
+        if (shouldCapture) {
+          if (settleMs > 0) await sleep(settleMs);
+          if (!sess.isLocalStage) {
+            try {
+              const meta = await evaluate(sess, '({ url: location.href, title: document.title })');
+              if (meta?.url && !meta.url.includes('/api/visual-browser/stage/')) {
+                sess.url = meta.url;
+                sess.displayUrl = meta.url;
+              }
+              if (meta?.title) sess.title = meta.title;
+            } catch { /* navigation in flight */ }
+          }
+          await captureFrame(sess);
+          emit(sess, true);
+        }
+        return publicView(sess, true);
+      };
+
+      const next = (sess.inputChain ?? Promise.resolve()).then(run, run);
+      sess.inputChain = next.catch(() => {});
+      return next;
     },
 
     async search(sessionId, { query, maxResults = 8 }, signal) {

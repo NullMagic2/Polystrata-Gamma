@@ -1,8 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { tr } from '../lib/i18n';
 import type { PreviewArtifact } from '../lib/artifacts';
-import { setBrowserViewport, type BrowserViewState } from '../lib/browser-view';
+import { interactBrowser, setBrowserViewport, type BrowserViewState } from '../lib/browser-view';
 import { Dialog, Icon, IconBtn } from './ui';
+
+const IGNORED_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock', 'AltGraph', 'Dead', 'Process']);
+const SPECIAL_KEYS = new Set([
+  'Enter', 'Tab', 'Escape', 'Backspace', 'Delete',
+  'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+  'PageUp', 'PageDown', ' ',
+]);
+const ACCEL_KEYS = new Set(['a', 'c', 'x', 'z', 'y']);
+
+function eventModifiers(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): number {
+  return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+}
+
+function pointerButton(button: number): 'left' | 'middle' | 'right' {
+  if (button === 2) return 'right';
+  if (button === 1) return 'middle';
+  return 'left';
+}
 
 function formatAddress(view: BrowserViewState): { icon: 'search' | 'file' | 'shield'; text: string } {
   const raw = view.displayUrl || view.url || '';
@@ -34,9 +52,13 @@ export function LiveBrowserPanel({
   onClose: () => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const lastMoveAtRef = useRef(0);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [stepsOpen, setStepsOpen] = useState(false);
   const [switchingVp, setSwitchingVp] = useState(false);
+  const [focused, setFocused] = useState(false);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -158,6 +180,130 @@ export function LiveBrowserPanel({
   }, [cursorX, cursorY, view.cursor.visible, geometry.rw, geometry.rh]);
 
   const latestStep = view.steps.at(-1) ?? null;
+  const interactive = Boolean(view.active && view.frame);
+
+  const toViewportPoint = useCallback((clientX: number, clientY: number) => {
+    const el = imgRef.current ?? viewportRef.current;
+    const vw = Math.max(1, view.viewport.width || 1280);
+    const vh = Math.max(1, view.viewport.height || 800);
+    if (!el) return { x: 0, y: 0 };
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return { x: 0, y: 0 };
+    return {
+      x: Math.max(0, Math.min(vw, Math.round(((clientX - rect.left) / rect.width) * vw))),
+      y: Math.max(0, Math.min(vh, Math.round(((clientY - rect.top) / rect.height) * vh))),
+    };
+  }, [view.viewport.width, view.viewport.height]);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !interactive) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const pt = toViewportPoint(e.clientX, e.clientY);
+      interactBrowser(view.sessionId, {
+        type: 'wheel',
+        x: pt.x,
+        y: pt.y,
+        deltaX: Math.round(e.deltaX),
+        deltaY: Math.round(e.deltaY),
+        modifiers: eventModifiers(e),
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [interactive, view.sessionId, toViewportPoint]);
+
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (!interactive) return;
+    e.currentTarget.focus({ preventScroll: true });
+    if (e.button === 0 || e.button === 1 || e.button === 2) {
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    }
+    const pt = toViewportPoint(e.clientX, e.clientY);
+    interactBrowser(view.sessionId, {
+      type: 'mousedown',
+      x: pt.x,
+      y: pt.y,
+      button: pointerButton(e.button),
+      buttons: e.buttons || 1,
+      clickCount: Math.max(1, Math.min(3, e.detail || 1)),
+      modifiers: eventModifiers(e),
+    });
+  };
+
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (!interactive || e.buttons === 0) return;
+    const now = performance.now();
+    if (now - lastMoveAtRef.current < 36) return;
+    lastMoveAtRef.current = now;
+    const pt = toViewportPoint(e.clientX, e.clientY);
+    interactBrowser(view.sessionId, {
+      type: 'mousemove',
+      x: pt.x,
+      y: pt.y,
+      button: (e.buttons & 1) ? 'left' : (e.buttons & 2) ? 'right' : 'middle',
+      buttons: e.buttons,
+      modifiers: eventModifiers(e),
+    });
+  };
+
+  const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    if (!interactive) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch { /* ignore */ }
+    const pt = toViewportPoint(e.clientX, e.clientY);
+    interactBrowser(view.sessionId, {
+      type: 'mouseup',
+      x: pt.x,
+      y: pt.y,
+      button: pointerButton(e.button),
+      clickCount: Math.max(1, Math.min(3, e.detail || 1)),
+      modifiers: eventModifiers(e),
+    });
+  };
+
+  const handleContextMenu = (e: MouseEvent<HTMLDivElement>) => {
+    if (interactive) e.preventDefault();
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!interactive) return;
+    if (e.nativeEvent.isComposing || IGNORED_KEYS.has(e.key)) return;
+    const hasAccel = (e.ctrlKey || e.metaKey) && !e.altKey;
+    // Let native paste fire so onPaste sends clipboard text via CDP Input.insertText.
+    if (hasAccel && e.key.toLowerCase() === 'v') return;
+    const modifiers = eventModifiers(e);
+    if (SPECIAL_KEYS.has(e.key) || (hasAccel && ACCEL_KEYS.has(e.key.toLowerCase()))) {
+      e.preventDefault();
+      e.stopPropagation();
+      interactBrowser(view.sessionId, {
+        type: 'key',
+        key: e.key === ' ' ? 'Space' : e.key,
+        code: e.code,
+        keyCode: e.keyCode,
+        modifiers,
+      });
+      return;
+    }
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      interactBrowser(view.sessionId, { type: 'text', text: e.key });
+    }
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLDivElement>) => {
+    if (!interactive) return;
+    const text = e.clipboardData?.getData('text') ?? '';
+    if (!text) return;
+    e.preventDefault();
+    e.stopPropagation();
+    interactBrowser(view.sessionId, { type: 'text', text });
+  };
 
   const switchPreset = async (preset: 'desktop' | 'mobile') => {
     if (switchingVp || view.viewport.preset === preset) return;
@@ -191,6 +337,9 @@ export function LiveBrowserPanel({
           <span>{addr.text}</span>
         </div>
         <div className="vb-controls">
+          {!view.isLocalStage && interactive ? (
+            <IconBtn name="refresh" size={14} title={tr('Refresh')} onClick={() => interactBrowser(view.sessionId, { type: 'reload' })}/>
+          ) : null}
           <div className="vb-vp-seg" role="group" aria-label={tr('Browser')}>
             <button
               type="button"
@@ -225,12 +374,26 @@ export function LiveBrowserPanel({
 
       <div className="vb-stage" ref={stageRef}>
         <div
+          ref={viewportRef}
           className="vb-viewport"
+          tabIndex={interactive ? 0 : -1}
+          role={interactive ? 'application' : undefined}
+          aria-label={interactive ? tr('Live Browser') : undefined}
           data-mobile={view.viewport.preset === 'mobile' || undefined}
+          data-interactive={interactive || undefined}
+          data-focused={focused || undefined}
           style={{ width: geometry.rw, height: geometry.rh, left: geometry.ox, top: geometry.oy }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onContextMenu={handleContextMenu}
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
         >
           {view.frame ? (
-            <img className="vb-frame" src={view.frame} alt={view.title} draggable={false}/>
+            <img ref={imgRef} className="vb-frame" src={view.frame} alt={view.title} draggable={false}/>
           ) : (
             <div className="vb-empty">
               <Icon name="computer" size={22}/>

@@ -28,14 +28,13 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
-- **NemoChonk Nano 95B (`maya-nemochonk` 1.2.35-gamma)**:
-  - Restored parallel `MADV_HUGEPAGE` RAM loading for off-VRAM experts on systems with sufficient RAM (opt-in `MAYA_NC_CPU_MMAP=1` for low-RAM mmap), eliminating Turn-1 4 KiB page-fault stalls (measured on RX 7900 XTX + Ryzen 7 8700G, `UD-Q4_K_XL` at 204.8K context: 471-token prompt prefill improved from `15.0 s / 31.9 tok/s` to `0.91–1.01 s / 465–518 tok/s`).
-  - Added two-shot cold-session hot-expert VRAM rebalancing (when no `.nc_eprof` exists yet) plus periodic `.nc_eprof` saving, lifting even a cold first session from `24.4%` to `82.0%` VRAM expert hits and `59.1–73.3 tok/s` decode (up from `27.9–34.8 tok/s`).
-  - Automatically passes `--kv q8` to `maya-nemochonk` above 32K context, halving KV VRAM (`2.20 → 1.17 GiB` at 204.8K) to keep ~350 additional hot experts resident in VRAM.
-- **Muse Glimmer 1.5 30B (`strata-poly` DFlash2 + RDNA3 `Q4_K` verify)**:
-  - Fixed three DFlash2 bugs on `hidden_size=6656`: lifted `conv_rms_quant_kernel`'s 3072-channel cap to 8192, fixed `MuseGlimmer` DFlash2 KV-cache population/multi-turn lifecycle callbacks (`record_df2_tap`, `on_read_done`, `on_eval_done`, `on_keep`, `begin_step`), and forwarded `logit_scale` + `final_logit_softcapping` into the candidate selector.
-  - Switched Muse Glimmer DFlash2 selector codebooks to BF16 (`2.2×` higher acceptance), auto-enabled the `Q4_0` draft head on 24 GiB GPUs, lowered the dense-GPU verify slope floor in `Guesses`, and optimized RDNA3 `Q4_K`/`Q5_K` multi-column verification (`rdna_mmvq.cu`) with LDS activation staging and `Q81.ds` sum reuse (measured on RX 7900 XTX, `UD-Q4_K_XL`: `46.6–50.4 tok/s` with `68–73%` draft acceptance across prose and multi-turn code, up from `28–36 tok/s`).
-- **Agent context & stability**: includes all Revision 82 upgrades (bundled `strata-vision-muse`, Muse Glimmer thinking/vision support, improved context-window budgeting, automatic conversation parking, and IPv4/SSL retry for model resource downloads).
+- **Interactive Live Sidebar Visual Browser**:
+  - Made pages opened by the AI in the right-hand Live Browser panel directly interactive: click buttons/links/form fields, drag/select text, type Unicode/accented characters, paste (`Ctrl+V`), press navigation and editing shortcuts (`Tab`, `Enter`, `Backspace`, `Delete`, `Escape`, arrows, `Ctrl+A`/`C`/`X`/`Z`/`Y`), scroll with the mouse wheel, and refresh the page.
+  - Clicking directly inside the browser stage clears the AI cursor/highlight overlay immediately, wakes an idle CDP screencast, allows typing into password fields without logging typed text into step history, and syncs the address bar and frame on page navigation.
+- **Includes all Revision 83 engine upgrades**:
+  - **NemoChonk Nano 95B (`maya-nemochonk` 1.2.35-gamma)**: parallel `MADV_HUGEPAGE` RAM loading, two-shot cold-session hot-expert VRAM rebalancing + periodic `.nc_eprof` saving (`59.1–73.3 tok/s` decode and `465–518 tok/s` prefill on RX 7900 XTX + Ryzen 7 8700G, `UD-Q4_K_XL` at 204.8K context), and automatic `--kv q8` above 32K context.
+  - **Muse Glimmer 1.5 30B (`strata-poly` DFlash2 + RDNA3 `Q4_K` verify)**: `hidden_size=6656` DFlash2 fixes, BF16 selector codebooks, auto `Q4_0` draft head, dense-GPU verify slope tuning, and RDNA3 LDS-staged `Q4_K`/`Q5_K` verification (`46.6–50.4 tok/s` with `68–73%` draft acceptance on RX 7900 XTX).
+  - **Agent context & stability**: bundled `strata-vision-muse`, Muse Glimmer thinking/vision support, improved context-window budgeting, automatic conversation parking, and IPv4/SSL retry for model resource downloads.
 
 Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya
 

@@ -1315,6 +1315,17 @@ async function api(req, res, path, method, url) {
       const out = await visualBrowser.setViewport(sid, { preset: body.preset ?? 'desktop' });
       return json(res, 200, { state: visualBrowser.getState(sid), snapshot: out.snapshot });
     }
+    if (path === '/api/visual-browser/interact' && method === 'POST') {
+      const body = await readBody(req);
+      const sid = String(body.sessionId ?? '').trim();
+      if (!sid) return error(res, 400, 'Missing sessionId.');
+      try {
+        const state = await visualBrowser.interact(sid, body);
+        return json(res, 200, { state });
+      } catch (e) {
+        return error(res, 400, e.message ?? 'Browser interaction failed.');
+      }
+    }
     if (path === '/api/visual-browser/close' && method === 'POST') {
       const body = await readBody(req);
       const sid = String(body.sessionId ?? '').trim();

@@ -131,6 +131,37 @@ test('headless CDP visual browser opens staged HTML, snapshots @eN refs, glides 
     });
     assert.match(clicked.text, /Clicked!/, 'DOM updated after CDP mouse click on @e1');
     assert.ok(events.some(e => e.cursor?.visible === true && e.cursor?.label?.includes('@e1')));
+
+    // Direct user interaction on forms (including password fields) without leaking typed text to steps
+    const loginHtml = `<!doctype html>
+<html>
+<head><title>Login Form</title></head>
+<body style="margin:0;padding:24px;font-family:sans-serif">
+  <form onsubmit="event.preventDefault();document.getElementById('status').textContent=document.getElementById('user').value+':'+document.getElementById('pass').value.length;">
+    <input id="user" type="text" style="position:absolute;left:40px;top:40px;width:240px;height:36px"/>
+    <input id="pass" type="password" style="position:absolute;left:40px;top:96px;width:240px;height:36px"/>
+    <button id="go" type="submit" style="position:absolute;left:40px;top:152px;width:120px;height:36px">Log in</button>
+  </form>
+  <div id="status" style="position:absolute;left:40px;top:210px">waiting</div>
+</body>
+</html>`;
+    await executeVisualBrowserTool(manager, {
+      sessionId: 's_test_vb',
+      name: 'browser_open',
+      args: { html: loginHtml, title: 'Login Form' },
+    });
+
+    const afterFocus = await manager.interact('s_test_vb', { type: 'click', x: 120, y: 58 });
+    assert.equal(afterFocus.cursor.visible, false, 'direct user click clears the AI cursor overlay');
+    await manager.interact('s_test_vb', { type: 'text', text: 'alice' });
+    await manager.interact('s_test_vb', { type: 'key', key: 'Tab', code: 'Tab' });
+    await manager.interact('s_test_vb', { type: 'text', text: 's3cr3t!' });
+    await manager.interact('s_test_vb', { type: 'click', x: 90, y: 170 });
+
+    const snapAfter = await manager.snapshot('s_test_vb');
+    assert.match(snapAfter.text, /alice:7/, 'user can click, type into text + password fields, and submit form');
+    const st = manager.getState('s_test_vb');
+    assert.equal(JSON.stringify(st.steps).includes('s3cr3t!'), false, 'typed form text is never logged into browser steps');
   } finally {
     await manager.close();
     await new Promise(r => server.close(r));
