@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { tr } from '../lib/i18n';
 import type { PreviewArtifact } from '../lib/artifacts';
-import { interactBrowser, setBrowserViewport, type BrowserViewState } from '../lib/browser-view';
+import { interactBrowser, setBrowserViewport, subscribeBrowserFrame, type BrowserViewState } from '../lib/browser-view';
 import { Dialog, Icon, IconBtn } from './ui';
 
 const IGNORED_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock', 'AltGraph', 'Dead', 'Process']);
@@ -181,6 +181,15 @@ export function LiveBrowserPanel({
 
   const latestStep = view.steps.at(-1) ?? null;
   const interactive = Boolean(view.active && view.frame);
+  const tabs = view.tabs ?? [];
+
+  // Direct DOM frame updates bypass React reconciliation so live 30-40fps streaming never re-renders Chat.
+  useEffect(() => {
+    if (!view.sessionId) return;
+    return subscribeBrowserFrame(view.sessionId, frame => {
+      if (imgRef.current) imgRef.current.src = frame;
+    });
+  }, [view.sessionId]);
 
   const toViewportPoint = useCallback((clientX: number, clientY: number) => {
     const el = imgRef.current ?? viewportRef.current;
@@ -338,7 +347,18 @@ export function LiveBrowserPanel({
         </div>
         <div className="vb-controls">
           {!view.isLocalStage && interactive ? (
-            <IconBtn name="refresh" size={14} title={tr('Refresh')} onClick={() => interactBrowser(view.sessionId, { type: 'reload' })}/>
+            <>
+              <button
+                type="button"
+                className="st-btn st-btn--icon vb-nav-btn"
+                title={tr('Back')}
+                aria-label={tr('Back')}
+                onClick={() => interactBrowser(view.sessionId, { type: 'back' })}
+              >
+                <Icon name="chevron" size={14} className="vb-nav-back"/>
+              </button>
+              <IconBtn name="refresh" size={14} title={tr('Refresh')} onClick={() => interactBrowser(view.sessionId, { type: 'reload' })}/>
+            </>
           ) : null}
           <div className="vb-vp-seg" role="group" aria-label={tr('Browser')}>
             <button
@@ -371,6 +391,48 @@ export function LiveBrowserPanel({
           {!inline ? <IconBtn name="x" size={16} title={tr('Close browser')} onClick={onClose}/> : null}
         </div>
       </div>
+
+      {tabs.length > 1 ? (
+        <div className="vb-tabs" role="tablist" aria-label={tr('Browser')}>
+          {tabs.map((tab, idx) => {
+            const activeTab = tab.id === view.activeTabId;
+            let label = tab.title;
+            if (!label || label === 'about:blank') {
+              try {
+                label = tab.url && tab.url !== 'about:blank' ? new URL(tab.url).hostname.replace(/^www\./, '') : `${tr('Browser')} ${idx + 1}`;
+              } catch {
+                label = `${tr('Browser')} ${idx + 1}`;
+              }
+            }
+            return (
+              <div key={tab.id} className="vb-tab" data-active={activeTab || undefined}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab}
+                  className="vb-tab__btn"
+                  title={tab.url || label}
+                  onClick={() => interactBrowser(view.sessionId, { type: 'switchTab', targetId: tab.id })}
+                >
+                  <span>{label}</span>
+                </button>
+                <button
+                  type="button"
+                  className="vb-tab__close"
+                  title={tr('Close')}
+                  aria-label={tr('Close')}
+                  onClick={e => {
+                    e.stopPropagation();
+                    interactBrowser(view.sessionId, { type: 'closeTab', targetId: tab.id });
+                  }}
+                >
+                  <Icon name="x" size={11}/>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
 
       <div className="vb-stage" ref={stageRef}>
         <div

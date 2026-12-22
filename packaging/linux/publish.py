@@ -28,10 +28,11 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
-- **Interactive Live Sidebar Visual Browser**:
-  - Made pages opened by the AI in the right-hand Live Browser panel directly interactive: click buttons/links/form fields, drag/select text, type Unicode/accented characters, paste (`Ctrl+V`), press navigation and editing shortcuts (`Tab`, `Enter`, `Backspace`, `Delete`, `Escape`, arrows, `Ctrl+A`/`C`/`X`/`Z`/`Y`), scroll with the mouse wheel, and refresh the page.
-  - Clicking directly inside the browser stage clears the AI cursor/highlight overlay immediately, wakes an idle CDP screencast, allows typing into password fields without logging typed text into step history, and syncs the address bar and frame on page navigation.
-- **Includes all Revision 83 engine upgrades**:
+- **Faster Live Sidebar Visual Browser & Multi-Window / Popup Support**:
+  - Added browser-level CDP target tracking (`Target.setDiscoverTargets`) so clicking `window.open(...)` or `target="_blank"` controls (such as file manager popups) automatically attaches and switches to the new window while keeping the parent window (`window.opener`) alive, with a compact tab strip for switching/closing tabs and a Back navigation button.
+  - Eliminated per-input `Page.captureScreenshot` compositor stalls in `interact()`, moved live screencast updates to a dedicated `browser-frame` SSE channel (~42 FPS cap with trailing-edge flush) that updates the viewport `<img>` directly without re-rendering the chat tree, and added Chromium non-throttling flags with viewport-matched JPEG streaming.
+- **Includes all Revision 83–84 upgrades**:
+  - Direct pointer, keyboard, paste, wheel scroll, and password-safe form interaction inside the Live Sidebar Visual Browser.
   - **NemoChonk Nano 95B (`maya-nemochonk` 1.2.35-gamma)**: parallel `MADV_HUGEPAGE` RAM loading, two-shot cold-session hot-expert VRAM rebalancing + periodic `.nc_eprof` saving (`59.1–73.3 tok/s` decode and `465–518 tok/s` prefill on RX 7900 XTX + Ryzen 7 8700G, `UD-Q4_K_XL` at 204.8K context), and automatic `--kv q8` above 32K context.
   - **Muse Glimmer 1.5 30B (`strata-poly` DFlash2 + RDNA3 `Q4_K` verify)**: `hidden_size=6656` DFlash2 fixes, BF16 selector codebooks, auto `Q4_0` draft head, dense-GPU verify slope tuning, and RDNA3 LDS-staged `Q4_K`/`Q5_K` verification (`46.6–50.4 tok/s` with `68–73%` draft acceptance on RX 7900 XTX).
   - **Agent context & stability**: bundled `strata-vision-muse`, Muse Glimmer thinking/vision support, improved context-window budgeting, automatic conversation parking, and IPv4/SSL retry for model resource downloads.

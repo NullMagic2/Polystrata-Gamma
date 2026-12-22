@@ -38,7 +38,7 @@ import { postWithFolderFallback } from './folder-pick';
 import { copyChatFolder, folderCopied } from './chat-folder';
 import { endPreviewDeferral } from './recovery';
 import { hydrateInitialUiResume, readUiResume, saveUiResumeSnapshot } from './ui-resume';
-import { applyBrowserViewEvent, closeBrowserSession, forgetBrowserView, hasActiveBrowserView } from './browser-view';
+import { applyBrowserFrameEvent, applyBrowserViewEvent, closeBrowserSession, forgetBrowserView, hasActiveBrowserView } from './browser-view';
 import { mcpToolsPatch } from './mcp-tools-switch';
 import { createSessionWriter, exportSessions, purgeMigratedBrowserSessions, readBrowserSessions, HOST_FLAG_KEY, PENDING_KEY, type SaveResult, type StorageLike } from './session-persist';
 import { createHttpTransport, hydrateChats, keepLastMomentCopy, WINDOW_ID } from './chat-sync';
@@ -1136,6 +1136,9 @@ function applyEvent(e: StreamEvent) {
       break;
     case 'browser-view':
       applyBrowserViewEvent(data);
+      break;
+    case 'browser-frame':
+      applyBrowserFrameEvent(data);
       break;
     default:
       break;

@@ -33,6 +33,12 @@ export interface BrowserStep {
   detail?: string;
 }
 
+export interface BrowserTab {
+  id: string;
+  title: string;
+  url: string;
+}
+
 export interface BrowserViewState {
   sessionId: string;
   active: boolean;
@@ -45,6 +51,8 @@ export interface BrowserViewState {
   viewport: BrowserViewport;
   cursor: BrowserCursor;
   highlight: BrowserHighlight | null;
+  tabs?: BrowserTab[];
+  activeTabId?: string | null;
   steps: BrowserStep[];
   consoleErrors: string[];
   updatedAt: number;
@@ -64,15 +72,56 @@ export type BrowserInteractInput =
   | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number; modifiers?: number }
   | { type: 'text'; text: string }
   | { type: 'key'; key: string; code?: string; keyCode?: number; modifiers?: number }
+  | { type: 'switchTab' | 'closeTab'; targetId: string }
   | { type: 'back' | 'reload' };
 
 const views = new Map<string, BrowserViewState>();
 const fetched = new Set<string>();
 const listeners = new Set<() => void>();
+const frameListeners = new Map<string, Set<(frame: string) => void>>();
 const interactQueues = new Map<string, { items: BrowserInteractInput[]; running: boolean }>();
 
 function notify() {
   for (const fn of listeners) fn();
+}
+
+function notifyFrame(sessionId: string, frame: string) {
+  const subs = frameListeners.get(sessionId);
+  if (!subs) return;
+  for (const fn of subs) fn(frame);
+}
+
+export function subscribeBrowserFrame(sessionId: string, fn: (frame: string) => void): () => void {
+  let set = frameListeners.get(sessionId);
+  if (!set) {
+    set = new Set();
+    frameListeners.set(sessionId, set);
+  }
+  set.add(fn);
+  return () => {
+    const cur = frameListeners.get(sessionId);
+    if (!cur) return;
+    cur.delete(fn);
+    if (cur.size === 0) frameListeners.delete(sessionId);
+  };
+}
+
+export function applyBrowserFrameEvent(raw: unknown): void {
+  if (!raw || typeof raw !== 'object') return;
+  const incoming = raw as { sessionId?: unknown; frame?: unknown };
+  const sid = typeof incoming.sessionId === 'string' ? incoming.sessionId : '';
+  const frame = typeof incoming.frame === 'string' ? incoming.frame : '';
+  if (!sid || !frame) return;
+  const prev = views.get(sid);
+  if (prev && prev.active) {
+    const hadFrame = Boolean(prev.frame);
+    prev.frame = frame;
+    if (!hadFrame) {
+      views.set(sid, { ...prev, frame });
+      notify();
+    }
+  }
+  notifyFrame(sid, frame);
 }
 
 async function drainInteractQueue(sessionId: string): Promise<void> {
@@ -87,7 +136,9 @@ async function drainInteractQueue(sessionId: string): Promise<void> {
           sessionId,
           ...next,
         });
-        if (res?.state) applyBrowserViewEvent(res.state);
+        if (res?.state && (next.type === 'switchTab' || next.type === 'closeTab' || next.type === 'back' || next.type === 'reload')) {
+          applyBrowserViewEvent(res.state);
+        }
       } catch {
         /* ignore transient interaction errors if browser closed */
       }
@@ -144,6 +195,8 @@ export function applyBrowserViewEvent(raw: unknown): void {
     viewport: incoming.viewport ?? prev?.viewport ?? { width: 1280, height: 800, preset: 'desktop' },
     cursor: incoming.cursor ?? prev?.cursor ?? { x: 640, y: 360, visible: false, label: null, clicking: false, clickSeq: 0 },
     highlight: active ? (incoming.highlight !== undefined ? incoming.highlight : (prev?.highlight ?? null)) : null,
+    tabs: active ? (Array.isArray(incoming.tabs) ? incoming.tabs : (prev?.tabs ?? [])) : [],
+    activeTabId: active ? (incoming.activeTabId !== undefined ? incoming.activeTabId : (prev?.activeTabId ?? null)) : null,
     steps: Array.isArray(incoming.steps) ? incoming.steps : (prev?.steps ?? []),
     consoleErrors: Array.isArray(incoming.consoleErrors) ? incoming.consoleErrors : (prev?.consoleErrors ?? []),
     updatedAt: typeof incoming.updatedAt === 'number' ? incoming.updatedAt : Date.now(),
@@ -151,6 +204,9 @@ export function applyBrowserViewEvent(raw: unknown): void {
   };
   views.set(sid, next);
   fetched.add(sid);
+  if (active && typeof incoming.frame === 'string' && incoming.frame) {
+    notifyFrame(sid, incoming.frame);
+  }
   notify();
 }
 

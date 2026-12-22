@@ -5220,6 +5220,75 @@ html[data-motion='reduced'] .chat-preview-toggle[data-unseen='true'] {
 .vb-open-code:hover {
   background: var(--st-surface-2);
 }
+.vb-nav-back {
+  transform: rotate(90deg);
+}
+.vb-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--st-glass-rim);
+  background: var(--st-surface-2);
+  overflow-x: auto;
+  flex: none;
+}
+.vb-tab {
+  display: inline-flex;
+  align-items: center;
+  max-width: 210px;
+  border-radius: var(--st-r-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--st-ink-muted);
+  transition: background var(--st-t-control) var(--st-ease), border-color var(--st-t-control) var(--st-ease), color var(--st-t-control) var(--st-ease);
+}
+.vb-tab:hover {
+  background: color-mix(in srgb, var(--st-ink) 5%, transparent);
+  color: var(--st-ink);
+}
+.vb-tab[data-active='true'] {
+  background: var(--st-surface);
+  border-color: var(--st-glass-rim);
+  color: var(--st-ink);
+  box-shadow: var(--st-sh-card);
+}
+.vb-tab__btn {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 3px 6px 3px 10px;
+  font: inherit;
+  font-size: var(--st-fs-xs);
+  font-weight: 540;
+  cursor: pointer;
+}
+.vb-tab__btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vb-tab__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-inline-end: 3px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--st-ink-muted);
+  cursor: pointer;
+  flex: none;
+}
+.vb-tab__close:hover {
+  background: color-mix(in srgb, var(--st-ink) 10%, transparent);
+  color: var(--st-ink);
+}
 .vb-stage {
   position: relative;
   flex: 1;

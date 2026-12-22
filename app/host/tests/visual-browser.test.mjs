@@ -74,9 +74,16 @@ test('headless CDP visual browser opens staged HTML, snapshots @eN refs, glides 
 
   const http = await import('node:http');
   const events = [];
+  const frames = [];
   let manager;
   const server = http.createServer((req, res) => {
-    const m = /^\/api\/visual-browser\/stage\/([a-f0-9]+)$/.exec(req.url.split('?')[0]);
+    const pathname = req.url.split('?')[0];
+    if (pathname === '/popup') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><head><title>Target Files</title></head><body style="margin:0;padding:24px;font-family:sans-serif"><h1>Target Files Manager</h1><p>Popup loaded cleanly.</p></body></html>');
+      return;
+    }
+    const m = /^\/api\/visual-browser\/stage\/([a-f0-9]+)$/.exec(pathname);
     if (m && manager) {
       const page = manager.getStagePage(m[1]);
       if (page) {
@@ -94,6 +101,7 @@ test('headless CDP visual browser opens staged HTML, snapshots @eN refs, glides 
   manager = createVisualBrowserManager({
     hostPort: () => port,
     publish: ev => events.push(ev),
+    publishFrame: fr => frames.push(fr),
     animationDelayMs: 10,
   });
 
@@ -162,6 +170,41 @@ test('headless CDP visual browser opens staged HTML, snapshots @eN refs, glides 
     assert.match(snapAfter.text, /alice:7/, 'user can click, type into text + password fields, and submit form');
     const st = manager.getState('s_test_vb');
     assert.equal(JSON.stringify(st.steps).includes('s3cr3t!'), false, 'typed form text is never logged into browser steps');
+
+    // Popup / new window support (e.g. clicking a window.open() icon like Plunet's "T" files button)
+    const popupTriggerHtml = `<!doctype html>
+<html>
+<head><title>Job Dashboard</title></head>
+<body style="margin:0;padding:24px;font-family:sans-serif">
+  <button id="open-t" style="position:absolute;left:40px;top:40px;width:44px;height:44px" onclick="window.open('http://127.0.0.1:${port}/popup', '_blank', 'width=900,height=650')">T</button>
+</body>
+</html>`;
+    await executeVisualBrowserTool(manager, {
+      sessionId: 's_test_vb',
+      name: 'browser_open',
+      args: { html: popupTriggerHtml, title: 'Job Dashboard' },
+    });
+    const parentTabId = manager.getState('s_test_vb').activeTabId;
+    await manager.interact('s_test_vb', { type: 'click', x: 60, y: 60 });
+    // Wait briefly for Chrome to create and navigate the popup window
+    for (let i = 0; i < 30; i++) {
+      const cur = manager.getState('s_test_vb');
+      if (cur.tabs.length >= 2 && cur.activeTabId !== parentTabId && cur.url.includes('/popup')) break;
+      await new Promise(r => setTimeout(r, 80));
+    }
+    const popupState = manager.getState('s_test_vb');
+    assert.equal(popupState.tabs.length, 2, 'clicking window.open creates a second tracked tab');
+    assert.notEqual(popupState.activeTabId, parentTabId, 'visual browser automatically switches to the new popup window');
+    const popupSnap = await manager.snapshot('s_test_vb');
+    assert.match(popupSnap.text, /Target Files Manager/, 'popup window content is live and active');
+
+    // Switch back to parent tab and close the popup cleanly
+    const popupTabId = popupState.activeTabId;
+    await manager.interact('s_test_vb', { type: 'switchTab', targetId: parentTabId });
+    assert.equal(manager.getState('s_test_vb').activeTabId, parentTabId, 'can switch back to parent tab');
+    await manager.interact('s_test_vb', { type: 'closeTab', targetId: popupTabId });
+    assert.equal(manager.getState('s_test_vb').tabs.length, 1, 'closing popup tab leaves only the parent tab');
+    assert.ok(frames.length > 0, 'separate publishFrame channel receives live frames');
   } finally {
     await manager.close();
     await new Promise(r => server.close(r));

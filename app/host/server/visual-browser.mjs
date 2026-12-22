@@ -33,7 +33,8 @@ export const VIEWPORT_PRESETS = Object.freeze({
 });
 
 export const MAX_SESSIONS = 2;
-export const SCREENCAST_IDLE_MS = 10_000;
+export const SCREENCAST_IDLE_MS = 30_000;
+export const FRAME_EMIT_MIN_INTERVAL_MS = 24;
 export const TEMP_DIR_MAX_AGE_MS = 2 * 3600_000;
 const IDLE_TTL_MS = 5 * 60 * 1000;
 /** The first navigation of a browser that was just started also starts its renderer helper for the first time. On a cold machine (a new Chrome the system has not
@@ -360,6 +361,7 @@ export function createVisualBrowserManager({
   hostPort = () => 8787,
   forbiddenPorts = () => [],
   publish = () => {},
+  publishFrame = null,
   findBrowserImpl = findBrowser,
   searcher = createDuckDuckGoSearch(),
   animationDelayMs = 560,
@@ -375,6 +377,14 @@ export function createVisualBrowserManager({
   /** @type {Map<string, { sessionId: string, html: string, title: string }>} */
   const stagePages = new Map();
 
+  function publicTabs(sess) {
+    return (sess.tabs ?? []).map(t => ({
+      id: t.targetId,
+      title: t.title || (t.url && t.url !== 'about:blank' ? t.url : 'New tab'),
+      url: t.url || '',
+    }));
+  }
+
   function publicView(sess, includeFrame = true) {
     return {
       sessionId: sess.sessionId,
@@ -388,6 +398,8 @@ export function createVisualBrowserManager({
       viewport: sess.viewport,
       cursor: sess.cursor,
       highlight: sess.highlight,
+      tabs: publicTabs(sess),
+      activeTabId: sess.activeTargetId ?? null,
       steps: sess.steps.slice(-12),
       consoleErrors: sess.consoleErrors.slice(-6),
       updatedAt: sess.updatedAt,
@@ -397,7 +409,56 @@ export function createVisualBrowserManager({
 
   function emit(sess, includeFrame = true) {
     sess.updatedAt = Date.now();
+    if (includeFrame && sess.frame) sess.firstFrameEmitted = true;
     publish(publicView(sess, includeFrame));
+  }
+
+  function flushLiveFrame(sess) {
+    if (sess.frameFlushTimer) {
+      clearTimeout(sess.frameFlushTimer);
+      sess.frameFlushTimer = null;
+    }
+    if (!sess.active || !sess.frame) return;
+    sess.lastFrameEmitAt = Date.now();
+    if (publishFrame && sess.firstFrameEmitted) {
+      publishFrame({ sessionId: sess.sessionId, frame: sess.frame, seq: sess.frameSeq });
+    } else {
+      emit(sess, true);
+    }
+  }
+
+  function scheduleLiveFrame(sess) {
+    const now = Date.now();
+    const elapsed = now - (sess.lastFrameEmitAt ?? 0);
+    if (!sess.firstFrameEmitted || elapsed >= FRAME_EMIT_MIN_INTERVAL_MS) {
+      flushLiveFrame(sess);
+      return;
+    }
+    if (!sess.frameFlushTimer) {
+      sess.frameFlushTimer = setTimeout(() => flushLiveFrame(sess), Math.max(4, FRAME_EMIT_MIN_INTERVAL_MS - elapsed));
+      sess.frameFlushTimer.unref?.();
+    }
+  }
+
+  function cancelFallbackCapture(sess) {
+    if (sess.fallbackCaptureTimer) {
+      clearTimeout(sess.fallbackCaptureTimer);
+      sess.fallbackCaptureTimer = null;
+    }
+  }
+
+  function scheduleFallbackCapture(sess, delayMs = 200) {
+    cancelFallbackCapture(sess);
+    const seqAtSchedule = sess.frameSeq ?? 0;
+    sess.fallbackCaptureTimer = setTimeout(() => {
+      sess.fallbackCaptureTimer = null;
+      if (!sess.active || !sess.cdp || sess.cdp.closed) return;
+      if ((sess.frameSeq ?? 0) !== seqAtSchedule) return;
+      void captureFrame(sess).then(f => {
+        if (f && sess.active) flushLiveFrame(sess);
+      });
+    }, delayMs);
+    sess.fallbackCaptureTimer.unref?.();
   }
 
   function touchIdle(sess) {
@@ -418,19 +479,231 @@ export function createVisualBrowserManager({
     sess.screencastTimer.unref?.();
   }
 
-  async function ensureScreencast(sess) {
+  async function ensureScreencast(sess, restart = false) {
     if (!sess.cdp || sess.cdp.closed) return;
+    if (restart && sess.screencastActive) {
+      sess.screencastActive = false;
+      await sess.cdp.send('Page.stopScreencast', {}, 1500).catch(() => {});
+    }
     if (!sess.screencastActive) {
       sess.screencastActive = true;
       await sess.cdp.send('Page.startScreencast', {
         format: 'jpeg',
-        quality: 74,
-        maxWidth: 1280,
-        maxHeight: 900,
+        quality: 68,
+        maxWidth: Math.max(320, sess.viewport?.width || 1280),
+        maxHeight: Math.max(320, sess.viewport?.height || 800),
         everyNthFrame: 1,
       }, 4000).catch(() => { sess.screencastActive = false; });
     }
     armScreencastIdle(sess);
+  }
+
+  function upsertTab(sess, info) {
+    if (!info || info.type !== 'page' || !info.targetId) return null;
+    const url = String(info.url ?? '');
+    const title = String(info.title ?? '');
+    let tab = sess.tabs.find(t => t.targetId === info.targetId);
+    if (!tab) {
+      tab = {
+        targetId: info.targetId,
+        url,
+        title,
+        openerId: info.openerId || null,
+      };
+      sess.tabs.push(tab);
+      return { tab, created: true };
+    }
+    if (url) tab.url = url;
+    if (title) tab.title = title;
+    if (info.openerId && !tab.openerId) tab.openerId = info.openerId;
+    return { tab, created: false };
+  }
+
+  async function syncTargetsFromHttp(sess) {
+    if (!sess.cdpOrigin) return [];
+    try {
+      const res = await fetch(`${sess.cdpOrigin}/json/list`, { signal: AbortSignal.timeout(2500) });
+      if (!res.ok) return [];
+      const list = await res.json();
+      return Array.isArray(list) ? list.filter(t => t.type === 'page' && t.id) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function attachPageTarget(sess, targetId, { isPopup = false } = {}) {
+    const seq = ++sess.switchSeq;
+    const prevCdp = sess.cdp;
+    const prevWasActive = prevCdp && !prevCdp.closed;
+    if (prevWasActive) {
+      prevCdp.send('Page.stopScreencast', {}, 800).catch(() => {});
+    }
+
+    const pageWsUrl = `${sess.cdpWsOrigin}/devtools/page/${targetId}`;
+    const ws = await connectWebSocket(pageWsUrl);
+    if (seq !== sess.switchSeq || !sess.active) {
+      try { ws.close(); } catch {}
+      return;
+    }
+    const cdp = new CdpConnection(ws);
+    sess.screencastActive = false;
+    cancelFallbackCapture(sess);
+    if (sess.frameFlushTimer) {
+      clearTimeout(sess.frameFlushTimer);
+      sess.frameFlushTimer = null;
+    }
+    sess.cdp = cdp;
+    sess.activeTargetId = targetId;
+
+    // Drain any in-flight CDP response (e.g. the mouseReleased that triggered window.open) before closing prevCdp.
+    if (prevWasActive && prevCdp !== cdp) {
+      const closePrev = () => { try { prevCdp.close(); } catch {} };
+      if (prevCdp.pending.size === 0) closePrev();
+      else setTimeout(closePrev, 250).unref?.();
+    }
+
+    const tab = sess.tabs.find(t => t.targetId === targetId);
+    if (isPopup) {
+      sess.isLocalStage = false;
+      sess.stageHtml = null;
+      sess.highlight = null;
+      sess.cursor = { ...sess.cursor, visible: false, clicking: false, label: null };
+      if (tab?.url && tab.url !== 'about:blank' && !tab.url.includes('/api/visual-browser/stage/')) {
+        sess.url = tab.url;
+        sess.displayUrl = tab.url;
+      }
+      if (tab?.title) sess.title = tab.title;
+      addStep(sess, 'open', 'Opened new window', tab?.title || tab?.url || '');
+    } else if (tab) {
+      const staged = tab.url.includes('/api/visual-browser/stage/');
+      sess.isLocalStage = staged && Boolean(sess.stageHtml);
+      if (!staged && tab.url && tab.url !== 'about:blank') {
+        sess.url = tab.url;
+        sess.displayUrl = tab.url;
+      }
+      if (tab.title) sess.title = tab.title;
+    }
+
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('DOM.enable');
+    await cdp.send('Page.bringToFront').catch(() => {});
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: sess.viewport.width,
+      height: sess.viewport.height,
+      deviceScaleFactor: 1,
+      mobile: sess.viewport.preset !== 'desktop',
+    });
+
+    cdp.on('Runtime.consoleAPICalled', params => {
+      if (sess.cdp !== cdp) return;
+      if (params.type === 'error') {
+        const text = (params.args ?? []).map(a => a.value ?? a.description ?? '').filter(Boolean).join(' ').slice(0, 220);
+        if (text) {
+          sess.consoleErrors.push(text);
+          if (sess.consoleErrors.length > 20) sess.consoleErrors.shift();
+        }
+      }
+    });
+    cdp.on('Runtime.exceptionThrown', params => {
+      if (sess.cdp !== cdp) return;
+      const desc = params.exceptionDetails?.exception?.description || params.exceptionDetails?.text || '';
+      if (desc) {
+        sess.consoleErrors.push(String(desc).split('\n')[0].slice(0, 220));
+        if (sess.consoleErrors.length > 20) sess.consoleErrors.shift();
+      }
+    });
+    cdp.on('Page.screencastFrame', params => {
+      if (params.sessionId !== undefined) {
+        cdp.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
+      }
+      if (sess.cdp !== cdp || !params.data) return;
+      sess.frame = `data:image/jpeg;base64,${params.data}`;
+      sess.frameSeq = (sess.frameSeq ?? 0) + 1;
+      cancelFallbackCapture(sess);
+      scheduleLiveFrame(sess);
+    });
+    cdp.on('Page.frameNavigated', params => {
+      if (sess.cdp !== cdp) return;
+      const frame = params?.frame;
+      if (!frame || frame.parentId || !frame.url) return;
+      const curTab = sess.tabs.find(t => t.targetId === targetId);
+      if (curTab) curTab.url = frame.url;
+      if (sess.isLocalStage) return;
+      if (frame.url === 'about:blank' || frame.url.includes('/api/visual-browser/stage/')) return;
+      if (sess.url !== frame.url) {
+        sess.url = frame.url;
+        sess.displayUrl = frame.url;
+        emit(sess, false);
+      }
+    });
+    cdp.on('Page.loadEventFired', () => {
+      if (sess.cdp !== cdp || !sess.active || cdp.closed) return;
+      void (async () => {
+        try {
+          const meta = await evaluate(sess, '({ url: location.href, title: document.title })');
+          const curTab = sess.tabs.find(t => t.targetId === targetId);
+          if (meta?.url) {
+            if (curTab) curTab.url = meta.url;
+            if (!sess.isLocalStage && !meta.url.includes('/api/visual-browser/stage/')) {
+              sess.url = meta.url;
+              sess.displayUrl = meta.url;
+            }
+          }
+          if (meta?.title) {
+            if (curTab) curTab.title = meta.title;
+            if (!sess.isLocalStage) sess.title = meta.title;
+          }
+          emit(sess, false);
+          scheduleFallbackCapture(sess, 120);
+        } catch { /* ignore transient navigation errors */ }
+      })();
+    });
+    cdp.on('Page.windowOpen', () => {
+      if (sess.cdp !== cdp || !sess.active) return;
+      // Fallback check in case a popup target was created without Target.targetCreated firing first
+      const seenBefore = new Set(sess.tabs.map(t => t.targetId));
+      setTimeout(() => {
+        if (!sess.active || sess.cdp !== cdp) return;
+        void syncTargetsFromHttp(sess).then(list => {
+          const newest = list.find(t => !seenBefore.has(t.id));
+          if (newest && !sess.tabs.some(t => t.targetId === newest.id)) {
+            upsertTab(sess, { targetId: newest.id, type: 'page', url: newest.url, title: newest.title, openerId: targetId });
+            queueSwitchTarget(sess, newest.id, { isPopup: true });
+          }
+        });
+      }, 260).unref?.();
+    });
+
+    await ensureScreencast(sess);
+    if (isPopup || sess.initialTargetReady) {
+      try {
+        const meta = await evaluate(sess, '({ url: location.href, title: document.title })');
+        const curTab = sess.tabs.find(t => t.targetId === targetId);
+        if (meta?.url && !meta.url.includes('/api/visual-browser/stage/') && meta.url !== 'about:blank') {
+          if (curTab) curTab.url = meta.url;
+          sess.url = meta.url;
+          sess.displayUrl = meta.url;
+        }
+        if (meta?.title) {
+          if (curTab) curTab.title = meta.title;
+          sess.title = meta.title;
+        }
+      } catch { /* popup may still be navigating */ }
+      emit(sess, false);
+      scheduleFallbackCapture(sess, 140);
+    }
+  }
+
+  function queueSwitchTarget(sess, targetId, opts = {}) {
+    const p = (sess.switchChain ?? Promise.resolve()).then(async () => {
+      if (!sess.active) return;
+      if (sess.activeTargetId === targetId && sess.cdp && !sess.cdp.closed) return;
+      if (!sess.tabs.some(t => t.targetId === targetId)) return;
+      await attachPageTarget(sess, targetId, opts);
+    });
+    sess.switchChain = p.catch(() => {});
+    return p;
   }
 
   function addStep(sess, kind, label, detail = '') {
@@ -454,6 +727,10 @@ export function createVisualBrowserManager({
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-background-networking',
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      '--disable-ipc-flooding-protection',
       '--disable-sync',
       '--disable-extensions',
       '--disable-default-apps',
@@ -488,95 +765,85 @@ export function createVisualBrowserManager({
       });
     });
 
-    const cdpOrigin = new URL(browserWsUrl).origin.replace(/^ws:/i, 'http:');
-    let pageWsUrl = null;
+    const parsedBrowserWs = new URL(browserWsUrl);
+    sess.cdpWsOrigin = `${parsedBrowserWs.protocol}//${parsedBrowserWs.host}`;
+    sess.cdpOrigin = `http://${parsedBrowserWs.host}`;
+
+    let initialTargetId = null;
     for (let attempt = 0; attempt < 20; attempt++) {
-      try {
-        const res = await fetch(`${cdpOrigin}/json/list`, { signal: AbortSignal.timeout(2500) });
-        if (res.ok) {
-          const targets = await res.json();
-          const page = Array.isArray(targets) ? targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) : null;
-          if (page) { pageWsUrl = page.webSocketDebuggerUrl; break; }
-        }
-      } catch { /* wait for target */ }
+      const pages = await syncTargetsFromHttp(sess);
+      const page = pages.find(t => t.id && t.webSocketDebuggerUrl);
+      if (page) {
+        initialTargetId = page.id;
+        upsertTab(sess, { targetId: page.id, type: 'page', url: page.url, title: page.title });
+        break;
+      }
       await sleep(120);
     }
-    if (!pageWsUrl) {
-      const res = await fetch(`${cdpOrigin}/json/new?about:blank`, { method: 'PUT', signal: AbortSignal.timeout(3000) });
+    if (!initialTargetId) {
+      const res = await fetch(`${sess.cdpOrigin}/json/new?about:blank`, { method: 'PUT', signal: AbortSignal.timeout(3000) });
       const created = await res.json();
-      pageWsUrl = created.webSocketDebuggerUrl;
+      initialTargetId = created.id;
+      upsertTab(sess, { targetId: created.id, type: 'page', url: created.url, title: created.title });
     }
 
-    const ws = await connectWebSocket(pageWsUrl);
-    const cdp = new CdpConnection(ws);
-    sess.cdp = cdp;
-
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
-    await cdp.send('DOM.enable');
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: sess.viewport.width,
-      height: sess.viewport.height,
-      deviceScaleFactor: 1,
-      mobile: sess.viewport.preset !== 'desktop',
+    // Browser-level CDP connection tracks popup windows and new tabs (e.g. window.open / target="_blank").
+    const browserWs = await connectWebSocket(browserWsUrl);
+    const browserCdp = new CdpConnection(browserWs);
+    sess.browserCdp = browserCdp;
+    browserCdp.on('Target.targetCreated', params => {
+      if (!sess.active) return;
+      const info = params?.targetInfo;
+      if (!info || info.type !== 'page' || !info.targetId) return;
+      const res = upsertTab(sess, info);
+      if (res?.created && sess.initialTargetReady) {
+        void queueSwitchTarget(sess, info.targetId, { isPopup: true });
+      }
     });
-
-    cdp.on('Runtime.consoleAPICalled', params => {
-      if (params.type === 'error') {
-        const text = (params.args ?? []).map(a => a.value ?? a.description ?? '').filter(Boolean).join(' ').slice(0, 220);
-        if (text) {
-          sess.consoleErrors.push(text);
-          if (sess.consoleErrors.length > 20) sess.consoleErrors.shift();
+    browserCdp.on('Target.targetInfoChanged', params => {
+      if (!sess.active) return;
+      const info = params?.targetInfo;
+      if (!info || info.type !== 'page' || !info.targetId) return;
+      upsertTab(sess, info);
+      if (info.targetId === sess.activeTargetId && !sess.isLocalStage) {
+        let changed = false;
+        if (info.url && info.url !== 'about:blank' && !info.url.includes('/api/visual-browser/stage/') && sess.url !== info.url) {
+          sess.url = info.url;
+          sess.displayUrl = info.url;
+          changed = true;
         }
-      }
-    });
-    cdp.on('Runtime.exceptionThrown', params => {
-      const desc = params.exceptionDetails?.exception?.description || params.exceptionDetails?.text || '';
-      if (desc) {
-        sess.consoleErrors.push(String(desc).split('\n')[0].slice(0, 220));
-        if (sess.consoleErrors.length > 20) sess.consoleErrors.shift();
-      }
-    });
-    cdp.on('Page.screencastFrame', params => {
-      if (params.sessionId !== undefined) {
-        cdp.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
-      }
-      if (params.data) {
-        const now = Date.now();
-        sess.frame = `data:image/jpeg;base64,${params.data}`;
-        if (now - (sess.lastFrameEmitAt ?? 0) >= 90) {
-          sess.lastFrameEmitAt = now;
-          emit(sess, true);
+        if (info.title && sess.title !== info.title) {
+          sess.title = info.title;
+          changed = true;
         }
-      }
-    });
-    cdp.on('Page.frameNavigated', params => {
-      const frame = params?.frame;
-      if (!frame || frame.parentId || !frame.url || sess.isLocalStage) return;
-      if (frame.url === 'about:blank' || frame.url.includes('/api/visual-browser/stage/')) return;
-      if (sess.url !== frame.url) {
-        sess.url = frame.url;
-        sess.displayUrl = frame.url;
+        if (changed) emit(sess, false);
+      } else if (sess.tabs.length > 1) {
         emit(sess, false);
       }
     });
-    cdp.on('Page.loadEventFired', () => {
-      if (!sess.active || !sess.cdp || sess.cdp.closed || sess.isLocalStage) return;
-      void (async () => {
-        try {
-          const meta = await evaluate(sess, '({ url: location.href, title: document.title })');
-          if (meta?.url && !meta.url.includes('/api/visual-browser/stage/')) {
-            sess.url = meta.url;
-            sess.displayUrl = meta.url;
-          }
-          if (meta?.title) sess.title = meta.title;
-          await captureFrame(sess);
-          emit(sess, true);
-        } catch { /* ignore transient navigation errors */ }
-      })();
+    browserCdp.on('Target.targetDestroyed', params => {
+      if (!sess.active) return;
+      const destroyedId = params?.targetId;
+      if (!destroyedId) return;
+      const idx = sess.tabs.findIndex(t => t.targetId === destroyedId);
+      if (idx < 0) return;
+      const [removed] = sess.tabs.splice(idx, 1);
+      if (sess.activeTargetId === destroyedId) {
+        const fallback = (removed?.openerId && sess.tabs.find(t => t.targetId === removed.openerId))
+          ?? sess.tabs[Math.max(0, idx - 1)]
+          ?? sess.tabs[0]
+          ?? null;
+        if (fallback) {
+          void queueSwitchTarget(sess, fallback.targetId, { isPopup: false });
+        }
+      } else {
+        emit(sess, false);
+      }
     });
+    await browserCdp.send('Target.setDiscoverTargets', { discover: true }).catch(() => {});
 
-    await ensureScreencast(sess);
+    await attachPageTarget(sess, initialTargetId, { isPopup: false });
+    sess.initialTargetReady = true;
   }
 
   async function ensureSession(sessionId) {
@@ -603,6 +870,18 @@ export function createVisualBrowserManager({
         cursor: { x: 640, y: 360, visible: false, label: null, clicking: false, clickSeq: 0 },
         highlight: null,
         frame: null,
+        frameSeq: 0,
+        firstFrameEmitted: false,
+        frameFlushTimer: null,
+        fallbackCaptureTimer: null,
+        tabs: [],
+        activeTargetId: null,
+        cdpOrigin: null,
+        cdpWsOrigin: null,
+        browserCdp: null,
+        initialTargetReady: false,
+        switchSeq: 0,
+        switchChain: Promise.resolve(),
         steps: [],
         consoleErrors: [],
         updatedAt: Date.now(),
@@ -626,6 +905,7 @@ export function createVisualBrowserManager({
       }
       await sess.starting;
     } else {
+      await sess.switchChain;
       await ensureScreencast(sess);
     }
     return sess;
@@ -830,15 +1110,20 @@ export function createVisualBrowserManager({
     stagePages.delete(sess.stageToken);
     if (sess.idleTimer) clearTimeout(sess.idleTimer);
     if (sess.screencastTimer) clearTimeout(sess.screencastTimer);
+    if (sess.frameFlushTimer) clearTimeout(sess.frameFlushTimer);
+    cancelFallbackCapture(sess);
     sess.screencastActive = false;
     sess.active = false;
     sess.status = 'idle';
     sess.highlight = null;
     sess.cursor = { ...sess.cursor, visible: false, clicking: false, label: null };
-    if (sess.cdp && !sess.cdp.closed) {
+    if (sess.browserCdp && !sess.browserCdp.closed) {
+      try { await sess.browserCdp.call('Browser.close', {}, 400); } catch {}
+    } else if (sess.cdp && !sess.cdp.closed) {
       try { await sess.cdp.call('Browser.close', {}, 400); } catch {}
     }
     try { sess.cdp?.close(); } catch {}
+    try { sess.browserCdp?.close(); } catch {}
     if (sess.proc) {
       const pid = sess.proc.pid;
       try { sess.proc.kill(); } catch {}
@@ -883,6 +1168,7 @@ export function createVisualBrowserManager({
         throw new Error('No active browser session to interact with.');
       }
       const run = async () => {
+        await sess.switchChain;
         if (!sess.active || !sess.cdp || sess.cdp.closed) {
           throw new Error('No active browser session to interact with.');
         }
@@ -907,8 +1193,7 @@ export function createVisualBrowserManager({
           clearedOverlay = true;
         }
 
-        let shouldCapture = true;
-        let settleMs = 45;
+        let fallbackDelayMs = 180;
 
         if (type === 'click') {
           const x = clampX(input.x);
@@ -916,19 +1201,16 @@ export function createVisualBrowserManager({
           await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', modifiers });
           await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount, modifiers });
           await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount, modifiers });
-          settleMs = 80;
         } else if (type === 'mousedown') {
           const x = clampX(input.x);
           const y = clampY(input.y);
           await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', modifiers });
           await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount, modifiers });
-          shouldCapture = false;
-          if (clearedOverlay) emit(sess, false);
+          fallbackDelayMs = 0;
         } else if (type === 'mouseup') {
           const x = clampX(input.x);
           const y = clampY(input.y);
           await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount, modifiers });
-          settleMs = 70;
         } else if (type === 'mousemove') {
           const x = clampX(input.x);
           const y = clampY(input.y);
@@ -940,20 +1222,20 @@ export function createVisualBrowserManager({
             buttons,
             modifiers,
           });
-          shouldCapture = false;
+          fallbackDelayMs = 0;
         } else if (type === 'wheel') {
           const x = clampX(input.x);
           const y = clampY(input.y);
           const deltaX = Math.max(-2400, Math.min(2400, Number(input.deltaX) || 0));
           const deltaY = Math.max(-2400, Math.min(2400, Number(input.deltaY) || 0));
           await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY, modifiers });
-          settleMs = 45;
+          fallbackDelayMs = 160;
         } else if (type === 'text') {
           const text = String(input.text ?? '');
           if (text) {
             await sess.cdp.send('Input.insertText', { text });
           }
-          settleMs = 30;
+          fallbackDelayMs = 140;
         } else if (type === 'key') {
           const spec = keySpec(input.key, input.code, Number(input.keyCode) || 0);
           const commands = editingCommandsForKey(input.key, modifiers);
@@ -977,40 +1259,39 @@ export function createVisualBrowserManager({
             nativeVirtualKeyCode: spec.windowsVirtualKeyCode,
             modifiers,
           });
-          settleMs = spec.key === 'Enter' ? 140 : 35;
+          fallbackDelayMs = spec.key === 'Enter' ? 220 : 140;
         } else if (type === 'reload') {
           await sess.cdp.send('Page.reload', {});
-          await waitForLoad(sess, 5000);
-          settleMs = 80;
+          fallbackDelayMs = 300;
         } else if (type === 'back') {
           const hist = await sess.cdp.send('Page.getNavigationHistory', {});
           const idx = Number(hist?.currentIndex ?? 0);
           const entry = Array.isArray(hist?.entries) && idx > 0 ? hist.entries[idx - 1] : null;
           if (entry?.id !== undefined) {
             await sess.cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id });
-            await waitForLoad(sess, 5000);
           }
-          settleMs = 80;
+          fallbackDelayMs = 260;
+        } else if (type === 'switchTab') {
+          const targetId = String(input.targetId ?? '').trim();
+          if (targetId && sess.tabs.some(t => t.targetId === targetId)) {
+            await queueSwitchTarget(sess, targetId, { isPopup: false });
+          }
+          fallbackDelayMs = 120;
+        } else if (type === 'closeTab') {
+          const targetId = String(input.targetId ?? '').trim();
+          if (targetId && sess.tabs.length > 1 && sess.tabs.some(t => t.targetId === targetId) && sess.browserCdp && !sess.browserCdp.closed) {
+            await sess.browserCdp.send('Target.closeTarget', { targetId }).catch(() => {});
+            await sleep(60);
+            await sess.switchChain;
+          }
+          fallbackDelayMs = 120;
         } else {
           throw new Error(`Unsupported browser interaction type: "${type}".`);
         }
 
-        if (shouldCapture) {
-          if (settleMs > 0) await sleep(settleMs);
-          if (!sess.isLocalStage) {
-            try {
-              const meta = await evaluate(sess, '({ url: location.href, title: document.title })');
-              if (meta?.url && !meta.url.includes('/api/visual-browser/stage/')) {
-                sess.url = meta.url;
-                sess.displayUrl = meta.url;
-              }
-              if (meta?.title) sess.title = meta.title;
-            } catch { /* navigation in flight */ }
-          }
-          await captureFrame(sess);
-          emit(sess, true);
-        }
-        return publicView(sess, true);
+        if (clearedOverlay) emit(sess, false);
+        if (fallbackDelayMs > 0) scheduleFallbackCapture(sess, fallbackDelayMs);
+        return publicView(sess, false);
       };
 
       const next = (sess.inputChain ?? Promise.resolve()).then(run, run);
@@ -1126,7 +1407,10 @@ export function createVisualBrowserManager({
       await sess.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
       if (animationDelayMs > 50) await sleep(Math.min(animationDelayMs, 260));
       sess.cursor = { ...sess.cursor, clicking: false };
+      await sleep(80);
+      await sess.switchChain;
       await waitForLoad(sess, 4500);
+      await sess.switchChain;
       const snap = await takeSnapshot(sess);
       if (snap?.url && snap.url !== prevUrl && !sess.isLocalStage) {
         sess.highlight = null;
@@ -1213,7 +1497,8 @@ export function createVisualBrowserManager({
         deviceScaleFactor: 1,
         mobile: preset === 'mobile' || preset === 'tablet' || w < 768,
       });
-      await sleep(220);
+      await ensureScreencast(sess, true);
+      await sleep(160);
       const snap = await takeSnapshot(sess);
       return { snapshot: snap, text: formatSnapshotForModel(snap, sess.consoleErrors) };
     },

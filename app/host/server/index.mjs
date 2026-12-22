@@ -252,6 +252,7 @@ const visualBrowser = createVisualBrowserManager({
     ...(shellBridgePort ? [shellBridgePort] : []),
   ],
   publish: view => hub.send('browser-view', view),
+  publishFrame: frame => hub.send('browser-frame', frame),
 });
 const activeVisualTurns = new Map();
 let latestVisualChatId = null;
