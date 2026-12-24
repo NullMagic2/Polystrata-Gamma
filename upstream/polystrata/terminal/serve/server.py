@@ -5655,6 +5655,26 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
                 launch.extend(["--mmproj", cfg["vision"]["mmproj"]])
                 if not cfg["vision"].get("gpu", True):
                     launch.append("--vision-cpu")
+            if "--cpu-threads" not in args:
+                # Leave physical core headroom so desktop/browser/VM wakeups do not preempt a spin-waiting
+                # MoE worker across all 28 layers (on 8-core CPUs, 6-7T measured faster than 8T even idle).
+                try:
+                    cores = {
+                        (Path(p).read_text().strip(), Path(p).with_name("core_id").read_text().strip())
+                        for p in sorted(Path("/sys/devices/system/cpu").glob("cpu[0-9]*/topology/physical_package_id"))
+                        if Path(p).with_name("core_id").is_file()
+                    }
+                    phys = len(cores) or max(1, (os.cpu_count() or 2) // 2)
+                except Exception:
+                    phys = max(1, (os.cpu_count() or 2) // 2)
+                profile = cfg.get("ui_resource_profile")
+                if profile == "performance":
+                    nc_threads = max(2, phys - 1) if phys >= 6 else max(1, phys)
+                else:
+                    nc_threads = max(2, phys - 2) if phys >= 6 else max(1, phys - 1)
+                launch.extend(["--cpu-threads", str(nc_threads)])
+            else:
+                launch.extend(["--cpu-threads", str(value("--cpu-threads", "6"))])
         reserve = int(value("--vram-reserve-mib", 0))
         if reserve > 0:
             launch.extend(["--reserve-gb", str(reserve / 1024)])

@@ -25,12 +25,10 @@ test('O01: the route uses that plan and the screen asks for an unload only when 
   assert.match(screen, /changeModelDirectory\(path, path\.trim\(\) !== currentDirectory\)/);
 });
 
-test('F02: Settings -> Storage has ONE Downloaded models list and one total, with the shared files as a line of their own', async () => {
+test('F02: Settings -> Storage keeps folder controls and omits the redundant Downloaded models list (managed under Models)', async () => {
   const screen = await readFile(new URL('../src/components/SettingsStorage.tsx', import.meta.url), 'utf8');
-  assert.equal((screen.match(/<Field wide label=\{tr\("Downloaded models"\)\}/g) ?? []).length, 1, 'no second section that contradicts the first');
-  assert.match(screen, /totalGb/);
-  assert.match(screen, /Shared files/);
-  assert.match(screen, /No downloaded models/);
+  assert.equal((screen.match(/<Field wide label=\{tr\("Downloaded models"\)\}/g) ?? []).length, 0, 'redundant downloaded models list removed from Settings -> Storage');
+  assert.match(screen, /ModelsFolderCard/);
 });
 
 test('item 8: "PolyStrata" in Settings is the app\'s version; PolyStrata Control\'s 0.1.45 is only a fallback; the update check gets the app version too', async () => {

@@ -23,6 +23,7 @@ const VISUAL_SYSTEM_GUIDANCE = [
   'You have access to PolyStrata’s Live Visual Browser in the right sidebar (`browser_*` tools).',
   'Everything you open, click, hover, scroll, or update is shown live to the user with a moving cursor and highlight overlay:',
   '- For web search / verification: call `browser_search`, then `browser_click` on a relevant `@eN` result link to read and verify the live page before answering.',
+  '- For the persistent Automation Browser: the user may already be signed into a website in the sidebar browser. Call `browser_snapshot` (or `browser_open` with `{"url": "current"}`) to inspect and act on that logged-in session without navigating away. If a page asks for a password or login, ask the user to sign in directly in the sidebar browser and tell you when ready.',
   '- For visually inspecting or improving HTML / website designs: if this chat already has an HTML page, call `browser_open` with `{"url": "current_html"}` (or pass a URL/file), run `browser_inspect_design` (and optionally `browser_set_viewport` to `"mobile"` and `"desktop"`), then call `browser_update_html` with the complete improved `<!doctype html>...</html>` document so the user sees it hot-reload live in the sidebar and in the Preview tab.',
   '- Keep your final chat reply concise: summarize what you checked or improved without pasting a giant duplicate HTML code block if you already called `browser_update_html`.',
 ].join('\n');

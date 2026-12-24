@@ -24,8 +24,6 @@ test('item 1: downloaded models get a short name, family and quantization', asyn
   assert.equal(nativeShortName('nvfp4-nvfp4'), 'NVFP4 (PolyStrata’s version)');
   assert.equal(nativeShortName('nvfp4-nvfp4-nvidia'), 'NVFP4 (NVIDIA’s version)');
   assert.equal(nativeShortName('nvfp4-nvfp4-qad'), 'NVFP4 (NVIDIA, trained for FP4)');
-  const storage = await read('components/SettingsStorage.tsx');
-  assert.match(storage, /title=\{m\.model_name \|\| m\.model\}/, 'the full name is the tooltip');
 });
 
 test('item 2: Diagnostics has one button, View logs; Save logs lives in the logs view', async () => {

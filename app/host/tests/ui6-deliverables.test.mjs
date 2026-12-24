@@ -59,3 +59,13 @@ test('the file card: Open uses the system, the menu has Open in sidebar, and a r
   assert.match(chat, /mainResult\(lastReply\.deliverables, lastReply\.content\)/);
   assert.match(chat, /before !== true \|\| lastReply\.streaming \|\| lastReply\.error/, 'only a run seen finishing, and not a failed one');
 });
+
+test('local download links resolve only to the matching tracked output', () => {
+  const file = D.readDeliverable({ path: 'Entrega final.docx', abs: '/work/Entrega final.docx' });
+  for (const href of ['sandbox:/mnt/data/Entrega%20final.docx', 'file:///work/Entrega%20final.docx', './Entrega%20final.docx']) {
+    assert.equal(D.linkedOutput(href, [file]), file);
+  }
+  for (const href of ['file:///elsewhere/Entrega%20final.docx', 'https://example.com/Entrega%20final.docx', '%xx']) {
+    assert.equal(D.linkedOutput(href, [file]), undefined);
+  }
+});

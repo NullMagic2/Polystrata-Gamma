@@ -9,16 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const storage = readFileSync(fileURLToPath(new URL('../src/components/SettingsStorage.tsx', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
 
-test('retired models are listed in Storage, counted, with Control\'s line and the usual Delete', () => {
-  assert.match(storage, /const retiredModels = \(native\?\.installed\?\.models \?\? \[\]\)\.filter\(m => m\.retired\);/);
-  assert.match(storage, /const rows = nativeModels\.length \+ retiredModels\.length \+ versions\.length;/, 'a PC with only DeepSeek files still shows the list');
-  const row = storage.slice(storage.indexOf('{tr(retiredModels.map('), storage.indexOf('</li>))}', storage.indexOf('{tr(retiredModels.map(')));
-  assert.ok(row.length > 0, 'a row per retired model');
-  assert.match(row, /<small className="muted">\{tr\(m\.retired\?\.line\)\}<\/small>/, 'Localize the status supplied by Control');
-  assert.match(row, /\(m\.diskGb \?\? 0\) > 0 \? sizeGb\(m\.diskGb \?\? 0\) : ''/, 'a size only when it is known (never a made-up 0.0 GB)');
-  assert.match(row, /onClick=\{\(\) => setNativeDeleting\(m\.model\)\}>\{tr\("Delete"\)\}/, 'Delete opens the same confirmation');
-});
-
-test('the models that run are listed as before, and retired ones stay out of that part', () => {
-  assert.match(storage, /const nativeModels = \(native\?\.installed\?\.models \?\? \[\]\)\.filter\(m => !m\.retired && \(m\.ready \|\| \(m\.diskGb \?\? 0\) > 0\)\);/);
+test('Settings -> Storage focuses on the models folder without duplicating the downloaded models list', () => {
+  assert.doesNotMatch(storage, /Downloaded models/);
+  assert.match(storage, /ModelsFolderCard/);
 });

@@ -1386,8 +1386,7 @@ fn hand_over_drop(window: tauri::WebviewWindow, port: u16, token: String, paths:
 }
 
 /// Linux window process: shows the page of the host the shell started and registers the app updater with it. It starts no host and
-/// stops nothing: when the window closes it just exits, and the shell stops the host. If WebKit crashes this process, only this
-/// process dies; the shell moves to browser mode.
+/// normally lets its parent stop the host on close. A window crash leaves the host available for recovery.
 #[cfg(target_os = "linux")]
 fn run_window_process() -> ! {
     // Stable identity connects Wayland windows and X11 WM_CLASS to the launcher.
@@ -1409,11 +1408,16 @@ fn run_window_process() -> ! {
             std::env::set_var("FONTCONFIG_FILE", conf);
         }
     }
-    // The shell is this process's parent: when it is gone (killed, crashed, logged off) the window goes too.
+    // Close with the launcher or the original session owner, including after a reattach.
     let parent = std::os::unix::process::parent_id();
+    // A later launch may have recovered a session whose original shell has no window to watch.
+    // Only the real main window can close that session. A second click just focuses it.
+    let attached = supervisor::read_session()
+        .filter(|s| s.pid != parent && s.port == port && s.token == token);
+    let owner = attached.as_ref().map(|s| s.pid);
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(1));
-        if std::os::unix::process::parent_id() != parent {
+        if std::os::unix::process::parent_id() != parent || owner.is_some_and(|pid| !supervisor::pid_alive(pid)) {
             std::process::exit(0);
         }
     });
@@ -1443,8 +1447,11 @@ fn run_window_process() -> ! {
             }
             open_window(app, port, &token)
         })
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(s) = attached.as_ref().filter(|s| s.mode == "window") {
+                    let _ = http_post(&format!("http://127.0.0.1:{port}/api/control/shutdown"), &[("x-strata-shutdown", &s.token)]);
+                }
                 window.app_handle().exit(0);
             }
         })

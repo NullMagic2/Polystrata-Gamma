@@ -39,14 +39,24 @@ export interface BrowserTab {
   url: string;
 }
 
+export interface BrowserNativeSignIn {
+  active: boolean;
+  browserName: string;
+  returnUrl: string | null;
+  startedAt: number;
+}
+
 export interface BrowserViewState {
   sessionId: string;
   active: boolean;
-  status: 'browsing' | 'inspecting' | 'updating' | 'idle';
+  status: 'browsing' | 'inspecting' | 'updating' | 'idle' | 'native-signin';
   url: string;
   displayUrl: string;
   title: string;
   isLocalStage: boolean;
+  isStartPage?: boolean;
+  persistent?: boolean;
+  nativeSignIn?: BrowserNativeSignIn | null;
   stageHtml: string | null;
   viewport: BrowserViewport;
   cursor: BrowserCursor;
@@ -73,7 +83,9 @@ export type BrowserInteractInput =
   | { type: 'text'; text: string }
   | { type: 'key'; key: string; code?: string; keyCode?: number; modifiers?: number }
   | { type: 'switchTab' | 'closeTab'; targetId: string }
-  | { type: 'back' | 'reload' };
+  | { type: 'navigate'; url: string }
+  | { type: 'newTab'; url?: string }
+  | { type: 'back' | 'forward' | 'reload' };
 
 const views = new Map<string, BrowserViewState>();
 const fetched = new Set<string>();
@@ -136,7 +148,7 @@ async function drainInteractQueue(sessionId: string): Promise<void> {
           sessionId,
           ...next,
         });
-        if (res?.state && (next.type === 'switchTab' || next.type === 'closeTab' || next.type === 'back' || next.type === 'reload')) {
+        if (res?.state && (next.type === 'switchTab' || next.type === 'closeTab' || next.type === 'newTab' || next.type === 'navigate' || next.type === 'back' || next.type === 'forward' || next.type === 'reload')) {
           applyBrowserViewEvent(res.state);
         }
       } catch {
@@ -191,6 +203,11 @@ export function applyBrowserViewEvent(raw: unknown): void {
     displayUrl: typeof incoming.displayUrl === 'string' ? incoming.displayUrl : (prev?.displayUrl ?? ''),
     title: typeof incoming.title === 'string' ? incoming.title : (prev?.title ?? 'Live Browser'),
     isLocalStage: typeof incoming.isLocalStage === 'boolean' ? incoming.isLocalStage : (prev?.isLocalStage ?? false),
+    isStartPage: typeof incoming.isStartPage === 'boolean' ? incoming.isStartPage : (prev?.isStartPage ?? false),
+    persistent: typeof incoming.persistent === 'boolean' ? incoming.persistent : (prev?.persistent ?? false),
+    nativeSignIn: active
+      ? (incoming.nativeSignIn !== undefined ? incoming.nativeSignIn : (prev?.nativeSignIn ?? null))
+      : null,
     stageHtml: active ? (incoming.stageHtml !== undefined ? incoming.stageHtml : (prev?.stageHtml ?? null)) : null,
     viewport: incoming.viewport ?? prev?.viewport ?? { width: 1280, height: 800, preset: 'desktop' },
     cursor: incoming.cursor ?? prev?.cursor ?? { x: 640, y: 360, visible: false, label: null, clicking: false, clickSeq: 0 },
@@ -246,6 +263,40 @@ export function forgetBrowserView(sessionId: string): void {
 
 export function getBrowserViewState(sessionId: string): BrowserViewState | null {
   return views.get(sessionId) ?? null;
+}
+
+export async function openAutomationBrowser(sessionId: string, url?: string): Promise<BrowserViewState | null> {
+  const res = await api.post<{ state: BrowserViewState | null }>('/api/visual-browser/open', {
+    sessionId,
+    ...(url ? { url } : {}),
+  });
+  if (res?.state) applyBrowserViewEvent(res.state);
+  return res?.state ?? null;
+}
+
+export async function openNativeBrowserSignIn(sessionId: string, url?: string): Promise<BrowserViewState | null> {
+  const res = await api.post<{ state: BrowserViewState | null }>('/api/visual-browser/native-signin', {
+    sessionId,
+    ...(url ? { url } : {}),
+  });
+  if (res?.state) applyBrowserViewEvent(res.state);
+  return res?.state ?? null;
+}
+
+export async function finishNativeBrowserSignIn(sessionId: string): Promise<BrowserViewState | null> {
+  const res = await api.post<{ state: BrowserViewState | null }>('/api/visual-browser/native-signin/finish', {
+    sessionId,
+  });
+  if (res?.state) applyBrowserViewEvent(res.state);
+  return res?.state ?? null;
+}
+
+export async function clearAutomationBrowserProfile(): Promise<void> {
+  await api.post('/api/visual-browser/clear-profile', {});
+  views.clear();
+  fetched.clear();
+  interactQueues.clear();
+  notify();
 }
 
 export async function closeBrowserSession(sessionId: string): Promise<void> {

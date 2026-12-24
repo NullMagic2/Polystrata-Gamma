@@ -21,6 +21,7 @@ import { fromLegacy, normalize as normalizeRoles, order as roleOrder, recommend 
 import { Btn, ErrorNotice, Icon, Select } from './ui';
 import { installProgress, installStage, stageText, useDownloadEta } from '../lib/download-eta';
 import { useKept } from '../lib/kept-state';
+import { pickInitialModel, readModelsUiPrefs, readPerModelChoices, readRememberedModel, rememberModelsUiPrefs, rememberPerModelChoices, rememberSelectedModel } from '../lib/model-prefs';
 import { DownloadParts } from './DownloadParts';
 import { EngineWarning } from './EngineWarning';
 import { EngineUpdateDialog } from './EngineUpdateDialog';
@@ -53,10 +54,17 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
 }) {
     const native = useNative(), imageLibrary = useStore(s => s.imageModels), hardware = useStore(s => s.hardware);
     // The choices are kept while the page is closed (Models -> Monitor -> Models used to start them over and a person lost track of what was downloading).
+    const savedUi = useMemo(() => readModelsUiPrefs(), []);
     const [family, setFamily] = useKept('models.family', ''), [size, setSize] = useKept('models.size', ''), [context, setContext] = useKept('models.context', DEFAULT_CONTEXT), [contextPicked, setContextPicked] = useKept('models.contextPicked', false), [vision, setVision] = useKept('models.vision', 'yes');
     const manual = useStore(s => s.setup?.choices?.onboarding?.manual ?? false);
-    const [expert, setExpert] = useKept('models.expert', manual), [multiple, setMultiple] = useKept('models.multiple', false), [roles, setRoles] = useKept<Roles | null>('models.roles', null), [kv, setKv] = useKept('models.kv', 'int8'), [lowRam, setLowRam] = useKept('models.lowRam', 'auto'), [split, setSplit] = useKept('models.split', 'auto');
-    const [resourceProfile, setResourceProfile] = useKept<'work' | 'performance'>('models.profile', 'work');
+    const [expert, setExpert] = useKept('models.expert', savedUi.expert ?? manual), [multiple, setMultiple] = useKept('models.multiple', savedUi.multiple ?? false), [roles, setRoles] = useKept<Roles | null>('models.roles', null), [kv, setKv] = useKept('models.kv', 'int8'), [lowRam, setLowRam] = useKept('models.lowRam', 'auto'), [split, setSplit] = useKept('models.split', savedUi.split ?? 'auto');
+    const [resourceProfile, setResourceProfile] = useKept<'work' | 'performance'>('models.profile', savedUi.profile ?? 'work');
+    const userPickedRef = useRef(false);
+    const matchedRememberedRef = useRef(false);
+    const hydratingModelRef = useRef(false);
+    useEffect(() => {
+        rememberModelsUiPrefs({ expert, multiple, split, profile: resourceProfile });
+    }, [expert, multiple, split, resourceProfile]);
     const [drafting, setDrafting] = useState('auto'), [lingMtp, setLingMtp] = useState('auto'), [lingSkip, setLingSkip] = useState('off'), [q4Loop, setQ4Loop] = useState('off'), [flashLoop, setFlashLoop] = useState('off'), [loraAdapter, setLoraAdapter] = useState('off'), [loraScale, setLoraScale] = useState(DEFAULT_LORA_SCALE);        // Ling-3.2-Air's draft layer: auto (the family default), on, off; its expert skip: off (the default) or medium (--skip-tau 0.05)
     const [pending, setPending] = useState(false), [error, setError] = useState(''), [plan, setPlan] = useState<Record<string, any> | null>(null), [drafterGb, setDrafterGb] = useState<number | null>(null), [loadedError, setLoadedError] = useState(''), [tuneOpen, setTuneOpen] = useState(false), [jobId, setJobId] = useKept('models.job', '');
     const manage = useLocation().param === 'manage';
@@ -209,14 +217,26 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const selectedDraft = draftingChoices ? visibleDrafting(drafting, draftingChoices) : undefined;
     const values = useMemo(() => ({ family: selectedSize?.sourceFamily, model: selectedSize?.model, context, vision: selectedSize?.images ? vision : 'no', kv, low_ram: lowRam, resourceProfile, ...(cardsGpus.length > 1 ? { gpus: cardsGpus.join(',') } : cardsGpus.length === 1 ? { gpu: cardsGpus[0] } : {}), ...(roleCards.length > 1 && roles && (customRoles || savedDiffers) ? { gpuRoles: effectiveRoles } : {}), loadAfter: true, multiple: expert && multiple, ...(q4Own ? { kv: q4Kv } : {}) }), [selectedSize?.sourceFamily, selectedSize?.model, context, vision, kv, q4Own, q4Kv, lowRam, resourceProfile, cardsGpus.join(','), roles, customRoles, savedDiffers, expert, multiple]);
     const downloadValues = { ...values, ...offloadValues, ...(installed?.hubManaged ? {hubModel:installed.model} : {}), ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(q4LoopReady ? {q4_loop:q4Loop} : {}), ...loraValues, ...(selectedDraft ? { drafting: selectedDraft } : {}), ...((isLingSelected || (isQ4Selected && !q4Dflash && qwen4MtpReady(selectedSize?.model, undefined, selectedSize?.qwen4?.backend))) && lingMtp !== 'auto' ? { mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== 'off' ? { loop: 'on' } : {}), ...(isLingSelected && lingSkip === 'medium' ? { ling_skip: lingSkip } : {}), vision: selectedSize?.images && vision !== 'no' ? 'yes' : 'no', loadVision: selectedSize?.images ? vision : 'no', ...(noReader ? { visionUnavailable: true } : {}), ...(contextPicked ? { contextChosen: true } : {}) };
-    useEffect(() => { if (!native?.catalog || family)
-        return; const current = native.instances.find(i => i.id === native.defaultId); const rec = native.catalog.recommendation ?? { family: null, model: null }; const loadedFamily = families.find(f => f.sizes.some(s => s.id === current?.model)); const have = new Set((native.installed?.models ?? []).filter(m => m.ready).map(m => m.model)); const installedFamily = families.find(f => f.sizes.some(s => have.has(s.id))); const diskFamily = families.find(f => f.sizes.some(s => s.files_on_disk)); const f = loadedFamily ?? installedFamily ?? diskFamily ?? families.find(f => f.family === rec.family || f.sizes.some(s => s.sourceFamily === rec.family)) ?? families[0]; if (f) {
-        setFamily(f.family);
-        const first = f.sizes.find(s => s.id === current?.model) ?? f.sizes.find(s => have.has(s.id)) ?? f.sizes.find(s => s.files_on_disk) ?? f.sizes.find(s => s.model === rec.model) ?? f.sizes[0];
-        setSize(first?.id ?? '');
-        // 128K for every configuration (the engine's own recommendation is not what the app opens with).
-        setContext(defaultContext(native.catalog.contexts));
-    } }, [native?.catalog]);
+    useEffect(() => {
+        if (!native?.catalog || listPending || !families.length) return;
+        const current = native.instances.find(i => i.id === native.defaultId);
+        const remembered = readRememberedModel();
+        const wantId = current?.model ?? native.lastLoadedModel ?? remembered?.modelId ?? null;
+        if (family && (userPickedRef.current || matchedRememberedRef.current || !wantId || size === wantId)) return;
+        const picked = pickInitialModel(families, {
+            loadedModelId: current?.model,
+            lastLoadedModelId: native.lastLoadedModel,
+            rememberedModelId: remembered?.modelId,
+            readyIds,
+            recommendation: native.catalog.recommendation,
+        });
+        if (picked) {
+            matchedRememberedRef.current = picked.matchedRemembered;
+            setFamily(picked.family.family);
+            setSize(picked.size?.id ?? '');
+            if (!family) setContext(defaultContext(native.catalog.contexts));
+        }
+    }, [native?.catalog, listPending, native?.lastLoadedModel, native?.defaultId, families]);
     // The version that is selected: a model already on this PC shows the settings it was prepared with (so loading it never asks to download);
     // a model that is not yet downloaded starts with Read pictures ON (owner rule: pictures on by default). This runs when the SELECTION or the
     // installed settings change, not when the page opens again: coming back from another tab keeps what was chosen.
@@ -231,39 +251,57 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
         if (sig === appliedSig)
             return;
         setAppliedSig(sig);
-        setLoraAdapter(initialAdapter);
+        hydratingModelRef.current = true;
+        const saved = readPerModelChoices(selectedSize.id);
+        setLoraAdapter(installed?.loraAdapter || saved?.loraAdapter || initialAdapter);
         if (installed) {
             // The context it was prepared with when someone chose it; a model that holds the old default (32K) without the marker opens at the new default.
             if (installed.context)
                 setContext(openingContext(installed.context, contextList, installed.contextChosen === true));
+            else if (saved?.context)
+                setContext(saved.context);
             // Off only when the person turned it off (a saved choice on a model that has the picture files); a model prepared without them (images 'off', or an old "off" saved while the engine had no reader) starts with it ON.
             // The first time this version is seen as installed it opens from its saved settings; from then on that value is the person's (a host report that changes while a job runs never changes it).
             const known = visionPicks.current.get(selectedSize.id), value = shownVision(known, installed);
             if (known === undefined)
                 visionPicks.current.set(selectedSize.id, value);
             setVision(value);
-            setKv(installed.kv ?? 'int8');
-            setLowRam(installed.lowRamMode ?? 'auto');
+            setKv(installed.kv ?? saved?.kv ?? 'int8');
+            setLowRam(installed.lowRamMode ?? saved?.lowRam ?? 'auto');
             setDrafting(installed.drafting ?? 'auto');
-            setLingMtp(installed.lingMtp ?? 'auto');
-            setLingSkip(installed.lingSkip ?? 'off');
-            setQ4Loop(installed.q4Loop ?? 'off'); setFlashLoop(installed.flashLoop ?? 'off');    // the saved Loop shows as saved (a saved On was shown as Off after a restart, and a re-prepare then left it out of setup, which turns it Off)
-            setLoraScale(Number.isFinite(Number(installed.loraScale)) ? Number(installed.loraScale) : DEFAULT_LORA_SCALE);
+            if (!installed.drafting && saved?.drafting)
+                setDrafting(saved.drafting);
+            setLingMtp(installed.lingMtp ?? saved?.lingMtp ?? 'auto');
+            setLingSkip(installed.lingSkip ?? saved?.lingSkip ?? 'off');
+            setQ4Loop(installed.q4Loop ?? saved?.q4Loop ?? 'off'); setFlashLoop(installed.flashLoop ?? saved?.flashLoop ?? 'off');    // the saved Loop shows as saved (a saved On was shown as Off after a restart, and a re-prepare then left it out of setup, which turns it Off)
+            setLoraScale(Number.isFinite(Number(installed.loraScale)) ? Number(installed.loraScale) : (saved?.loraScale ?? DEFAULT_LORA_SCALE));
             // A model never tuned has no saved choice: keep the page's own (Leave room for my work) rather than flipping to Full performance.
             if (installed.resourceProfile && !loadedSelected?.resourceProfile)
                 setResourceProfile(installed.resourceProfile);
+            else if (saved?.resourceProfile && !loadedSelected?.resourceProfile)
+                setResourceProfile(saved.resourceProfile);
         }
         else {
-            setLingMtp('auto');
-            setLingSkip('off');
-            setQ4Loop('off'); setFlashLoop('off');    // a model that is not installed has no saved Loop: Off, never the last model's
-            setLoraScale(DEFAULT_LORA_SCALE);
-            setDrafting('auto');    // a model that is not installed has no saved choice: Auto (the page never carries the last model's Drafting over to another one)
-            setVision(shownVision(visionPicks.current.get(selectedSize.id), undefined));
-            if (!contextPicked)    // a context the person picked stays; otherwise 128K
+            setLingMtp(saved?.lingMtp ?? 'auto');
+            setLingSkip(saved?.lingSkip ?? 'off');
+            setQ4Loop(saved?.q4Loop ?? 'off'); setFlashLoop(saved?.flashLoop ?? 'off');    // a model that is not installed has no saved Loop: Off, never the last model's
+            setLoraScale(saved?.loraScale ?? DEFAULT_LORA_SCALE);
+            setDrafting(saved?.drafting ?? 'auto');    // a model that is not installed has no saved choice: Auto (the page never carries the last model's Drafting over to another one)
+            setKv(saved?.kv ?? 'int8');
+            setLowRam(saved?.lowRam ?? 'auto');
+            setVision(saved?.vision ?? shownVision(visionPicks.current.get(selectedSize.id), undefined));
+            if (saved?.context) setContext(saved.context);
+            else if (!contextPicked)    // a context the person picked stays; otherwise 128K
                 setContext(defaultContext(contextList));
         }
+        queueMicrotask(() => { hydratingModelRef.current = false; });
     }, [selectedSize?.id, installed?.model, installed?.ready, installed?.context, installed?.contextChosen, installed?.kv, installed?.lowRamMode, installed?.drafting, installed?.lingMtp, installed?.lingSkip, installed?.q4Loop, installed?.flashLoop, initialAdapter, installed?.loraScale, installed?.resourceProfile]);    // drafting too: the saved choice that arrives after the page opened (an app restart) is the one shown, not Auto (0.2.15 release test)
+    useEffect(() => {
+        if (!selectedSize?.id || hydratingModelRef.current) return;
+        rememberPerModelChoices(selectedSize.id, {
+            context, kv, lowRam, vision, drafting, resourceProfile, loraAdapter, loraScale, q4Loop, flashLoop, lingMtp, lingSkip,
+        });
+    }, [selectedSize?.id, context, kv, lowRam, vision, drafting, resourceProfile, loraAdapter, loraScale, q4Loop, flashLoop, lingMtp, lingSkip]);
     const visionDevices = useRef(new Map<string, string>());
     const pickVision = (next: string) => {
         if (selectedSize) {
@@ -301,7 +339,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const needsDraftFile = !installed?.polyDraftReady && (selectedSize?.polyDraftExternal && selectedDraft !== 'off' || selectedSize?.polyDflash2 && selectedDraft === 'dflash2');
     const picturesByLoad = fetchesPictures(selectedSize, native?.packaged);
     async function load() { if (!selectedSize || !installed?.ready)
-        return; setPlan(null); setDrafterGb(null); await perform(async () => {
+        return; rememberSelectedModel(selectedSize.id, selectedFamily?.family); userPickedRef.current = true; setPlan(null); setDrafterGb(null); await perform(async () => {
         const studioMatch = context !== installed.context ? /^(?:nemochonk|muse-glimmer)-studio-([0-9a-f]{16})$/.exec(installed.model) : null;
         const studioId = installed.studioId ?? studioMatch?.[1];
         if (studioId) {
@@ -364,7 +402,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
        <span className="native-manage-title"><strong>{rowTitle}</strong><span className={loaded ? 'version-tag version-tag--have' : m.custom ? 'version-tag version-tag--custom' : 'version-tag'}>{tr(loaded ? 'Loaded' : !m.ready ? 'On disk' : m.custom && !m.hubManaged ? 'Local' : 'Downloaded')}</span></span>
        {rowSub ? <small>{rowSub}</small> : null}
      </span>
-     <span className="native-manage-actions"><Btn size="sm" variant="secondary" disabled={!!active || !v || !m.ready} onClick={() => { if (v) { if (fam) setFamily(fam.family); setSize(v.id); } go('models'); }}>{tr(isCurrent ? 'Selected' : 'Use version')}</Btn>{!m.studioId && !/^(?:nemochonk|muse-glimmer)-studio-/.test(m.model) && <Btn size="sm" variant="danger" disabled={!!active} onClick={() => setDeleting(m.model)}>{tr('Delete')}</Btn>}</span>
+     <span className="native-manage-actions"><Btn size="sm" variant="secondary" disabled={!!active || !v || !m.ready} onClick={() => { if (v) { userPickedRef.current = true; rememberSelectedModel(v.id, fam?.family); if (fam) setFamily(fam.family); setSize(v.id); } go('models'); }}>{tr(isCurrent ? 'Selected' : 'Use version')}</Btn>{!m.studioId && !/^(?:nemochonk|muse-glimmer)-studio-/.test(m.model) && <Btn size="sm" variant="danger" disabled={!!active} onClick={() => setDeleting(m.model)}>{tr('Delete')}</Btn>}</span>
     </div>; }))}</div> : <p className="small muted native-manage-empty">{tr("No downloaded models")}</p>)}
     <div className="studio-files">
         <section className="st-card"><h2 className="h4">{tr("Model files")}</h2><code className="native-path">{native?.downloadDirectory ?? installed?.dataFolder ?? native?.installed?.data_folder ?? tr('Choose an installation')}</code><div className="model-files__actions"><Btn size="sm" variant="secondary" onClick={() => { setSettingsSection('Storage'); go('settings'); }}>{tr("Storage settings")}</Btn><Btn size="sm" variant="secondary" onClick={() => { onOtherModels(); }} className="other-models">{tr("Other local models\u2026")}</Btn></div></section><div className="native-api-link"><Btn size="sm" variant="ghost" icon="link" onClick={() => { setSettingsSection('Models'); go('settings'); }}>{tr("Connect an API model")}</Btn></div>
@@ -394,8 +432,8 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
               {loadedSelected || installed?.ready || selectedSize?.files_on_disk ? <Icon name="check" size={14}/> : <Icon name="models" size={15}/>}
               {tr(loadedSelected ? 'Loaded' : installed?.ready ? 'Downloaded' : selectedSize?.files_on_disk ? 'On disk' : 'Model')}
             </div>
-            {tr(families.length ? <div className="native-family-block"><div className="native-choice__head"><span className="native-choice__label">{tr("Model")}</span></div><FamilySwitch onManage={() => go('models','manage')} families={families} selected={selectedFamily?.family} onPick={f => { setFamily(f.family); setSize((f.sizes.find(s => native?.installed?.models.some(m => m.model === s.id && m.ready)) ?? f.sizes.find(s => s.files_on_disk) ?? f.sizes[0])?.id ?? ''); setVision('yes'); setError(''); setLoadedError(''); }}/></div> : null)}
-            {selectedSize && <div className="native-version"><VersionPicker pick={native?.catalog?.recommendation} versions={selectedFamily?.sizes ?? []} details={expert} selectedId={selectedSize.id} hardware={labelHardware} cache={{ context, kv, drafter: fitDrafter }} downloaded={readyIds} onSelect={id => { const f = families.find(f => f.sizes.some(s => s.id === id)); if (f) { setFamily(f.family); setSize(id); setError(''); setLoadedError(''); } }}/></div>}
+            {tr(families.length ? <div className="native-family-block"><div className="native-choice__head"><span className="native-choice__label">{tr("Model")}</span></div><FamilySwitch onManage={() => go('models','manage')} families={families} selected={selectedFamily?.family} onPick={f => { userPickedRef.current = true; const nextId = (f.sizes.find(s => native?.installed?.models.some(m => m.model === s.id && m.ready)) ?? f.sizes.find(s => s.files_on_disk) ?? f.sizes[0])?.id ?? ''; rememberSelectedModel(nextId, f.family); setFamily(f.family); setSize(nextId); setVision('yes'); setError(''); setLoadedError(''); }}/></div> : null)}
+            {selectedSize && <div className="native-version"><VersionPicker pick={native?.catalog?.recommendation} versions={selectedFamily?.sizes ?? []} details={expert} selectedId={selectedSize.id} hardware={labelHardware} cache={{ context, kv, drafter: fitDrafter }} downloaded={readyIds} onSelect={id => { const f = families.find(f => f.sizes.some(s => s.id === id)); if (f) { userPickedRef.current = true; rememberSelectedModel(id, f.family); setFamily(f.family); setSize(id); setError(''); setLoadedError(''); } }}/></div>}
             <LiveMemory {...memory}/>
           </div>}
           <div className="studio-tools">

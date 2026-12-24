@@ -17,6 +17,7 @@
  */
 import { existsSync } from 'node:fs';
 import { optimizeContext, savedContextOptimizer } from '../context-optimizer.mjs';
+import { createRamRagContextStore } from '../ram-rag-context.mjs';
 import { clock, loader, projectTools } from '../tool-loading.mjs';
 import { replyCap } from '../reply-cut.mjs';
 import { densityOf, estimateMessage, estimateTools, isContextOverflow, MAX_DENSITY, pressureNow, promptTokensOf, splitMessages, summaryBudget, usageOfEvent, WINDOW_SLACK, withSummaryLanguage } from '../context-budget.mjs';
@@ -67,7 +68,7 @@ function completedReasoningChars(messages, fromIndex, toIndex, provider, model) 
  * append-only for KV/SSM prefix reuse, while cold resumes and large reasoning bursts still prune.
  * Returns an index into `options.messages` before which same-model reasoning is stripped.
  */
-function reasoningBoundary(options, cutoffs) {
+function reasoningBoundary(options, cutoffs, allowMidSessionBatch = true) {
   const { sessionId, messages, provider, model, purpose } = options ?? {};
   if (purpose !== undefined) return Array.isArray(messages) ? messages.length : 0;
   if (!Array.isArray(messages)) return 0;
@@ -91,6 +92,7 @@ function reasoningBoundary(options, cutoffs) {
   const pinnedId = cutoffs.get(key);
   let pinIdx = pinnedId ? messages.findIndex(m => m?.role === 'user' && m.id === pinnedId) : 0;
   if (pinIdx < 0) pinIdx = 0;
+  if (!allowMidSessionBatch) return pinIdx;
   const recentChars = completedReasoningChars(messages, pinIdx, lastUser, provider, model);
   if (recentChars >= REASONING_BATCH_CHARS) {
     remember(messages[lastUser].id ?? null);
@@ -101,7 +103,7 @@ function reasoningBoundary(options, cutoffs) {
 
 // The Harness prices the saved transcript. Discount only reasoning that is actually
 // stripped from outgoing requests, keeping every seq in place so tool pairs and compaction ranges stay aligned.
-function visibleMeasurement(session, measured, header, cutoffs = null) {
+function visibleMeasurement(session, measured, header, cutoffs = null, ramRag = null) {
   if (!session.eventAt || !session.deriveEventMessage) return measured;
   const active = [];
   const entries = [];
@@ -150,14 +152,14 @@ function visibleMeasurement(session, measured, header, cutoffs = null) {
     removed += delta;
     nodes[nodeIndex] = { ...node, tokens: node.tokens - delta, heuristicTokens: node.heuristicTokens - delta };
   }
-  // Price only the tools actually offered. The persisted header must keep
-  // the complete registry so the next step can enable another group.
+  // Price all offered tools stably. Keeping context_recall present whenever RAM-RAG is enabled
+  // ensures the tokenized system+tools prefix never mutates (causing a 0%-reused re-prefill) on first archive.
   const view = projectTools({ ...header?.config, messages: active, tools: header?.tools });
-  if (!removed && view.tools === header?.tools) return measured;
+  const ramSavings = ramRag ? Math.max(0, ramRag.activeSavingsTokens(session.id)) : 0;
+  if (!removed && !ramSavings && view.tools === header?.tools) return measured;
   const toolTokens = estimateTools(view);
-  // Earlier server usage may already exclude past thinking. Rebuild the estimate
-  // from the projected nodes and calibrate against prompt usage in measure().
-  const surfaceTokens = measured.surfaceTokens - removed;
+  // Earlier server usage may already exclude past thinking or archived RAM-RAG turns.
+  const surfaceTokens = Math.max(0, measured.surfaceTokens - removed - ramSavings);
   return { ...measured, nodes, surfaceTokens, toolTokens, totalTokens: surfaceTokens + toolTokens };
 }
 
@@ -194,8 +196,33 @@ export function apply(ctx, config = {}) {
   const pauseFile = process.env.STRATA_UPDATE_PAUSE_FILE;
   const paused = () => pauseFile && existsSync(pauseFile);
   const pauseReason = 'Agent work is paused for the PolyStrata update.';
+  const ramRag = createRamRagContextStore();
+  const ramRagEnabled = config.ramRag === true || (config.ramRag !== false && process.env.STRATA_RAM_RAG_COMPACTION === '1');
+  const ramRagMaxActiveTokens = Number.isInteger(config.ramRagMaxActiveTokens) ? config.ramRagMaxActiveTokens : null;
+  const contextRecallTool = {
+    name: 'context_recall',
+    description: 'Search or fetch earlier text turns and tool outputs archived in RAM for this chat (including text pointers to video, audio, or image files). Pass `query` for hybrid keyword+semantic search, `chunk_id` (e.g. 14) to fetch an exact chunk verbatim, or omit both to list recent archived chunks.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Keywords, file path, URL, symbol, or topic to search in archived RAM context.' },
+        chunk_id: { type: ['integer', 'string'], description: 'Exact archived chunk ID (e.g. 14 or "#c14") to fetch verbatim.' },
+        limit: { type: 'integer', description: 'Maximum chunks to return (1-10, default 5).' },
+      },
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
+    async execute(args, exec) {
+      const sid = exec?.agent?.session?.id ?? exec?.sessionId ?? 'default';
+      return ramRag.recall(sid, args ?? {});
+    },
+  };
   if (pauseFile) ctx.on('tools/pre-execute', (exec, next) => paused() ? { kind: 'deny', reason: pauseReason } : next());
-  ctx.inject(['tools'], scope => { scope.tools.register(loader); scope.tools.register(clock); });
+  ctx.inject(['tools'], scope => {
+    scope.tools.register(loader);
+    scope.tools.register(clock);
+    if (ramRagEnabled) scope.tools.register(contextRecallTool);
+  });
   const meter = ctx.tokenMeter;
   const llm = ctx.llm;
   const optimizer = savedContextOptimizer(config.contextOptimizer);
@@ -214,7 +241,7 @@ export function apply(ctx, config = {}) {
     wrapped.add(meter);
     const original = meter.measure;
     meter.measure = function measure(session, requestHeader) {
-      const m = visibleMeasurement(session, original.call(this, session, requestHeader), requestHeader ?? session.requestHeader?.(), reasoningCutoffs);
+      const m = visibleMeasurement(session, original.call(this, session, requestHeader), requestHeader ?? session.requestHeader?.(), reasoningCutoffs, ramRag);
       const sample = samples.get(session);
       if (!sample) return m;
       const now = m.surfaceTokens + (m.toolTokens ?? estimateTools(requestHeader ?? session.requestHeader?.()));
@@ -231,6 +258,7 @@ export function apply(ctx, config = {}) {
           bySessionId.delete(String(session.id));
           careful.delete(String(session.id));
           clearCutoffs(session.id);
+          ramRag.clearActiveEpoch(session.id);
         }
         return;
       }
@@ -239,7 +267,7 @@ export function apply(ctx, config = {}) {
       if (!(real > 0)) return;
       try {
         // The request that was just answered saw the conversation without this answer: its price is the surface before the answer's node.
-        const m = visibleMeasurement(session, original.call(meter, session), session.requestHeader?.(), reasoningCutoffs);
+        const m = visibleMeasurement(session, original.call(meter, session), session.requestHeader?.(), reasoningCutoffs, ramRag);
         const heuristic = m.nodes.reduce((n, x) => n + (x.seq === event.seq ? 0 : x.heuristicTokens), 0);
         const estimated = heuristic + (m.toolTokens ?? estimateTools(session.requestHeader?.()));
         if (!(estimated > 0)) return;
@@ -287,10 +315,59 @@ export function apply(ctx, config = {}) {
     const stream = adapter.streamWithSnapshot;
     adapter.streamWithSnapshot = function streamWithSnapshot(options, snapshot) {
       if (paused()) throw new Error(pauseReason);
-      let next = projectTools(projectForeignReasoning(options, reasoningBoundary(options, reasoningCutoffs)));
+      let working = projectForeignReasoning(options, reasoningBoundary(options, reasoningCutoffs, !ramRagEnabled));
+      let model = null;
       try {
         if (isLocalRoute(options?.provider) && options.purpose === undefined) {
-          const model = this.modelOf(snapshot, options.provider, options.model);
+          model = this.modelOf(snapshot, options.provider, options.model);
+        }
+      } catch { /* model metadata optional */ }
+
+      if (ramRagEnabled && isLocalRoute(options?.provider) && options?.purpose === undefined && Array.isArray(working?.messages)) {
+        try {
+          const sid = options?.sessionId;
+          const own = sid ? bySessionId.get(String(sid)) : null;
+          const density = own ? densityOf(own.real, own.estimated) : 1;
+          const started = performance.now();
+          const proj = ramRag.projectActiveWindow(sid, {
+            messages: working.messages,
+            contextWindow: model?.contextWindow ?? 0,
+            toolTokens: estimateTools({ tools: working.tools }),
+            density,
+            maxActiveTokens: ramRagMaxActiveTokens,
+          });
+          if (proj.changed) {
+            working = { ...working, messages: proj.messages };
+            if (proj.rolledOver) {
+              const elapsed = Math.round(performance.now() - started);
+              if (sid) {
+                bySessionId.delete(String(sid));
+                clearCutoffs(sid);
+              }
+              lastOptimization = {
+                sessionId: sid,
+                outcome: {
+                  state: 'ram-rag',
+                  sourceBytes: proj.compacted?.sourceBytes ?? 0,
+                  outputBytes: proj.compacted?.outputBytes ?? 0,
+                  archivedChunks: proj.compacted?.archivedChunks ?? 0,
+                  totalChunks: proj.compacted?.totalChunks ?? 0,
+                  durationMs: elapsed,
+                },
+              };
+              log('info', `RAM-RAG active window rollover: archived ${proj.compacted?.archivedChunks ?? 0} chunks, saved ~${proj.savedTokens} tokens -> ~${proj.activeTokens} active (${elapsed} ms, 0 LLM calls)`);
+            }
+          }
+        } catch (e) {
+          log('warn', `RAM-RAG active projection skipped: ${e.message}`);
+        }
+      }
+
+      // Keep context_recall stably present whenever RAM-RAG is enabled so the system+tools KV prefix
+      // stays byte-identical before and after the first archive or large-tool stub (prevents 0%-reused re-prefill).
+      let next = projectTools(working);
+      try {
+        if (model && isLocalRoute(options?.provider) && options.purpose === undefined) {
           const asked = options.maxTokens ?? model.maxTokens ?? 0;
           // Raise the profile's default agent budget. It is capped at 32K, even on windows larger than 128K.
           // Auxiliary requests carry a purpose, and callers with a different explicit limit keep it.
@@ -339,7 +416,7 @@ export function apply(ctx, config = {}) {
   const refusedForSize = finish => finish?.kind === 'error' && isContextOverflow(finish.failure ?? finish);
 
   async function* summaryStream(options, original) {
-    if (optimizer.enabled && !optimizing) {
+    if (optimizer.enabled && optimizer.model !== 'builtin' && !optimizing) {
       const started = performance.now();
       optimizing = true;
       let result;
@@ -360,6 +437,37 @@ export function apply(ctx, config = {}) {
         return;
       }
       log('info', `Context Optimizer used standard compaction (${result.reason}, ${elapsed} ms)`);
+    }
+    if (ramRagEnabled && !optimizing) {
+      const started = performance.now();
+      optimizing = true;
+      let result;
+      try { result = ramRag.compactToRamRag(options.sessionId, options); }
+      catch (err) { result = { reason: err?.message || 'ram-rag-failed' }; }
+      finally { optimizing = false; }
+      if (paused()) throw new Error(pauseReason);
+      options.signal?.throwIfAborted();
+      const elapsed = Math.round(performance.now() - started);
+      if (result.text) {
+        lastOptimization = {
+          sessionId: options.sessionId,
+          outcome: {
+            state: 'ram-rag',
+            sourceBytes: result.sourceBytes,
+            outputBytes: result.outputBytes,
+            archivedChunks: result.archivedChunks,
+            totalChunks: result.totalChunks,
+            durationMs: elapsed,
+          },
+        };
+        log('info', `RAM-RAG archived ${result.archivedChunks} chunks (${result.sourceBytes} → ${result.outputBytes} bytes, ${elapsed} ms, 0 LLM calls)`);
+        yield { type: 'text-delta', index: 0, text: result.text };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+        return;
+      }
+      if (result.reason && result.reason !== 'too-small' && result.reason !== 'insufficient-history') {
+        log('info', `RAM-RAG skipped (${result.reason}, ${elapsed} ms); using standard compaction`);
+      }
     }
     // Default compaction reasoning to 'off' (#7385) so summarization doesn't waste time and tokens thinking ('off' is the Harness effort key in profile.mjs).
     const compactionReasoning = config.compactionReasoning === true || process.env.STRATA_COMPACTION_REASONING === 'on';

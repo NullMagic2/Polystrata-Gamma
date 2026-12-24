@@ -37,11 +37,12 @@ import { contextOptimizerSettings, probeContextOptimizer, savedContextOptimizer 
 import { effectiveContext } from './announced-context.mjs';
 import { agentWindowVerdict, agentWindowNote } from './agent/agent-window.mjs';
 import { skipAutoTitle } from './title-policy.mjs';
-import { connectionReasoningEfforts, mcpSkippedNotices, setCompactionChoice, compactionNumber, thresholdRatio, headroomFraction, compactionPlan, compactionChoice, tokenMinimum, tokenChoice, localOutputBudget, DEFAULT_THRESHOLD_RATIO, DEFAULT_HEADROOM_FRACTION } from './agent/profile.mjs';
+import { connectionReasoningEfforts, mcpSkippedNotices, setCompactionChoice, compactionNumber, thresholdRatio, headroomFraction, compactionPlan, compactionChoice, tokenMinimum, tokenChoice, localOutputBudget, DEFAULT_THRESHOLD_RATIO, DEFAULT_HEADROOM_FRACTION, DEFAULT_RAM_RAG_ACTIVE_TOKENS, RAM_RAG_ACTIVE_MIN, RAM_RAG_ACTIVE_MAX, ramRagActiveChoice, ramRagSettings } from './agent/profile.mjs';
 import { createAgentTools } from './agent/tools-settings.mjs';
 import { withPlainStatus } from './agent/status.mjs';
 import { findBrowser, findPlaywrightMcp } from './agent/browser-probe.mjs';
 import { createVisualBrowserManager } from './visual-browser.mjs';
+import { createConfiguredSearch } from './web-search-keyed.mjs';
 import { executeVisualBrowserTool, shouldUseVisualBrowser } from './visual-browser-tools.mjs';
 import { runVisualBrowserTurn } from './visual-agent-loop.mjs';
 import { createCognitiveMemoryStore, memoryToolText } from './cognitive-memory.mjs';
@@ -91,7 +92,7 @@ import { selectSkills, withSkills, historyWithSkills } from './skill-selection.m
 import { createModelProviders } from './model-providers.mjs';
 import { createForkTimeskip } from './timeskip-fork.mjs';
 import { prepareOversized } from './oversize.mjs';
-import { createChatFolders, chatRootOf, openFile, resolveChatFile, previewFile, rawFile, fileResponseHeaders, createAttachments, withAttachments } from './chat-files.mjs';
+import { createChatFolders, chatRootOf, openFile, downloadChatFile, resolveChatFile, previewFile, rawFile, fileResponseHeaders, createAttachments, withAttachments } from './chat-files.mjs';
 import { createUserRules, rulesFile } from './user-rules.mjs';
 import { createLlmProxy, samplingFromExpert } from './agent/llm-shape.mjs';
 import { isLing32Instance, ling32EffortWord } from './ling32.mjs';
@@ -253,6 +254,8 @@ const visualBrowser = createVisualBrowserManager({
   ],
   publish: view => hub.send('browser-view', view),
   publishFrame: frame => hub.send('browser-frame', frame),
+  automationProfileDir: join(store.DATA_DIR, 'automation-browser-profile'),
+  searcher: createConfiguredSearch(() => agentTools.profileView().search),
 });
 const activeVisualTurns = new Map();
 let latestVisualChatId = null;
@@ -368,12 +371,22 @@ function compactionView() {
   const validRatio = v => compactionNumber(v, 0.1, 0.99) !== null;
   const validFraction = v => compactionNumber(v, 0, 0.5) !== null;
   const sourceOf = (savedValue, envName, valid) => (valid(savedValue) ? 'setting' : (valid(fromEnv(envName)) ? 'environment' : 'default'));
+  const rr = ramRagSettings();
   return {
     choice: compactionChoice(),
     tokenMinimum,
     effective: { thresholdRatio: thresholdRatio(), headroomFraction: headroomFraction() },
     defaults: { thresholdRatio: DEFAULT_THRESHOLD_RATIO, headroomFraction: DEFAULT_HEADROOM_FRACTION },
     source: { thresholdRatio: sourceOf(saved.thresholdRatio, 'STRATA_COMPACTION_THRESHOLD_RATIO', validRatio), headroomFraction: sourceOf(saved.headroomFraction, 'STRATA_COMPACTION_HEADROOM_FRACTION', validFraction) },
+    ramRag: {
+      enabled: rr.enabled,
+      activeTokens: rr.activeTokens,
+      savedEnabled: rr.savedEnabled,
+      savedActiveTokens: rr.savedActiveTokens,
+      defaultActiveTokens: DEFAULT_RAM_RAG_ACTIVE_TOKENS,
+      minActiveTokens: RAM_RAG_ACTIVE_MIN,
+      maxActiveTokens: RAM_RAG_ACTIVE_MAX,
+    },
     model: compactionModelLine(),
   };
 }
@@ -1308,6 +1321,47 @@ async function api(req, res, path, method, url) {
     if (path === '/api/visual-browser/state' && method === 'GET') {
       const sid = url.searchParams.get('sessionId') || '';
       return json(res, 200, { state: sid ? visualBrowser.getState(sid) : null, available: visualBrowser.available() });
+    }
+    if (path === '/api/visual-browser/open' && method === 'POST') {
+      const body = await readBody(req);
+      const sid = String(body.sessionId ?? '').trim();
+      if (!sid) return error(res, 400, 'Missing sessionId.');
+      try {
+        const state = await visualBrowser.openInteractive(sid, { url: body.url ?? null, workspacePath: chatRoot(sid) });
+        return json(res, 200, { state });
+      } catch (e) {
+        return error(res, 400, e.message ?? 'Could not open Automation Browser.');
+      }
+    }
+    if (path === '/api/visual-browser/native-signin' && method === 'POST') {
+      const body = await readBody(req);
+      const sid = String(body.sessionId ?? '').trim();
+      if (!sid) return error(res, 400, 'Missing sessionId.');
+      try {
+        const state = await visualBrowser.openNativeSignIn(sid, { url: body.url ?? null, workspacePath: chatRoot(sid) });
+        return json(res, 200, { state });
+      } catch (e) {
+        return error(res, 400, e.message ?? 'Could not open native browser window.');
+      }
+    }
+    if (path === '/api/visual-browser/native-signin/finish' && method === 'POST') {
+      const body = await readBody(req);
+      const sid = String(body.sessionId ?? '').trim();
+      if (!sid) return error(res, 400, 'Missing sessionId.');
+      try {
+        const state = await visualBrowser.finishNativeSignIn(sid);
+        return json(res, 200, { state });
+      } catch (e) {
+        return error(res, 400, e.message ?? 'Could not reconnect Automation Browser.');
+      }
+    }
+    if (path === '/api/visual-browser/clear-profile' && method === 'POST') {
+      try {
+        const out = await visualBrowser.clearProfile();
+        return json(res, 200, out);
+      } catch (e) {
+        return error(res, 500, e.message ?? 'Could not clear browser data.');
+      }
     }
     if (path === '/api/visual-browser/viewport' && method === 'POST') {
       const body = await readBody(req);
@@ -2273,6 +2327,12 @@ async function api(req, res, path, method, url) {
     if (body.path === null || body.path === '') { chatFolders.clear(id); return json(res, 200, { folder: null }); }
     try { return json(res, 200, { folder: chatFolders.set(id, body.path) }); } catch (e) { return error(res, 400, e.message); }
   }
+  if (path === '/api/files/download' && method === 'POST') {
+    const body = await readBody(req);
+    if (!body.sessionId) return error(res, 400, 'sessionId is required');
+    try { return json(res, 200, await downloadChatFile(chatRoot(String(body.sessionId)), body.path)); }
+    catch (e) { return error(res, e.code === 'outside' ? 403 : 400, e.message); }
+  }
   if (path === '/api/files/open' && method === 'POST') {
     const body = await readBody(req);
     try { return json(res, 200, openFile(chatRoot(String(body.sessionId ?? '')), body.path, String(body.how ?? 'app'))); }
@@ -2481,6 +2541,21 @@ async function api(req, res, path, method, url) {
       if (body[name] !== null && tokenChoice(name, body[name], contextLimit) === null)
         return error(res, 400, `${name} must be a whole number from ${tokenMinimum[name]} to ${contextLimit ?? Number.MAX_SAFE_INTEGER}, or null.`);
       next[name] = body[name];
+    }
+    if (Object.hasOwn(body, 'ramRagEnabled')) {
+      if (body.ramRagEnabled !== null && typeof body.ramRagEnabled !== 'boolean')
+        return error(res, 400, 'ramRagEnabled must be true, false, or null.');
+      next.ramRagEnabled = body.ramRagEnabled;
+    }
+    if (Object.hasOwn(body, 'ramRagActiveTokens')) {
+      if (body.ramRagActiveTokens === null) {
+        next.ramRagActiveTokens = null;
+      } else {
+        const parsed = ramRagActiveChoice(body.ramRagActiveTokens);
+        if (parsed === null)
+          return error(res, 400, `ramRagActiveTokens must be 0 (off), a whole number from ${RAM_RAG_ACTIVE_MIN} to ${RAM_RAG_ACTIVE_MAX}, or null for automatic.`);
+        next.ramRagActiveTokens = parsed;
+      }
     }
     if (next.thresholdTokens != null && next.retainTokens >= next.thresholdTokens)
       return error(res, 400, 'Keep fewer tokens than the summarization threshold.');
@@ -2817,7 +2892,7 @@ async function api(req, res, path, method, url) {
       const wantsVisual = visualBrowser.available().found && shouldUseVisualBrowser({
         message,
         history: Array.isArray(body.history) ? body.history : [],
-        hasActiveBrowser: !!visualBrowser.getState(chatId)?.active || !!priorArtifactHtml,
+        hasActiveBrowser: visualBrowser.hasActiveSession(chatId) || !!priorArtifactHtml,
         explicit: body.visualBrowser === true,
       });
       if (wantsVisual) {

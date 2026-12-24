@@ -19,5 +19,6 @@ export function useKept<T>(key: string, initial: T): [T, Dispatch<SetStateAction
 }
 
 export const keptValue = <T,>(key: string): T | undefined => kept.get(key) as T | undefined;
+export const setKeptValue = <T,>(key: string, value: T) => { kept.set(key, value); };
 /** Forget everything kept (tests, and a changed installation). */
 export const forgetKept = () => kept.clear();

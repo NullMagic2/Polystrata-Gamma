@@ -8,9 +8,12 @@
  *     there) can be named, so a request cannot reach anywhere else.
  */
 
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { homedir } from 'node:os';
+import { constants, copyFile, mkdir } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { externalEnvironment } from './external-env.mjs';
 
@@ -82,6 +85,35 @@ export function resolveChatFile(root, rawPath) {
   return real;
 }
 
+async function downloadsFolder() {
+  if (process.platform === 'linux') {
+    try {
+      const { stdout } = await promisify(execFile)('xdg-user-dir', ['DOWNLOAD'], { env: externalEnvironment() });
+      const folder = stdout.trim();
+      if (isAbsolute(folder)) return folder;
+    } catch { /* Desktops without xdg-user-dirs use the default below. */ }
+  }
+  return join(homedir(), 'Downloads');
+}
+
+/** The webview cannot save arbitrary downloads. Only the host chooses the destination. */
+export async function downloadChatFile(root, rawPath, destination) {
+  const source = resolveChatFile(root, rawPath);
+  if (!statSync(source).isFile()) throw new Error('Choose a file to download.');
+  const folder = destination ?? await downloadsFolder();
+  await mkdir(folder, { recursive: true });
+  const ext = extname(source), stem = basename(source, ext);
+  for (let i = 0; ; i++) {
+    const path = join(folder, i ? `${stem} (${i})${ext}` : basename(source));
+    try {
+      await copyFile(source, path, constants.COPYFILE_EXCL);
+      return { path };
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+  }
+}
+
 /**
  * Start a program and return at once: detached, no shared output, never waited for.
  * `STRATA_OPENER=record` (tests) records the command instead of starting anything.
@@ -117,7 +149,15 @@ export function openFile(root, rawPath, how = 'app', { platform = process.platfo
   if (!['browser', 'app', 'folder'].includes(how)) throw Object.assign(new Error('That way of opening is not known.'), { code: 'bad-how' });
   const file = resolveChatFile(root, rawPath);
   const [cmd, args] = openCommand(how, file, platform);
-  launch(cmd, args, { recorder });
+  if (platform === 'linux' && how === 'folder' && !recorder && process.env.STRATA_OPENER !== 'record') {
+    // Ask the desktop to select the actual file. Older managers can still open its parent.
+    const uri = pathToFileURL(file).href.replaceAll(',', '%2C');
+    execFile('dbus-send', ['--session', '--print-reply', '--dest=org.freedesktop.FileManager1',
+      '/org/freedesktop/FileManager1', 'org.freedesktop.FileManager1.ShowItems', 'array:string:' + uri, 'string:'],
+      { env: externalEnvironment() }, err => { if (err) launch(cmd, args); });
+  } else {
+    launch(cmd, args, { recorder });
+  }
   return { ok: true, started: true, path: file, url: pathToFileURL(file).href, how };
 }
 

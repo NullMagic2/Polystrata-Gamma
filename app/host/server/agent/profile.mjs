@@ -75,7 +75,15 @@ export const VISUAL_BROWSER_SCRIPT = fileURLToPath(new URL('./visual-browser-mcp
 export const MEMORY_MCP_SCRIPT = fileURLToPath(new URL('./strata-memory-mcp.mjs', import.meta.url));
 
 /** The search service as the person knows it, for the question that comes before the first web search in a chat. */
-const SEARCH_NAMES = Object.freeze({ builtin: 'DuckDuckGo, or Bing when DuckDuckGo is busy', exa: 'Exa', perplexity: 'Perplexity', deepseek: 'DeepSeek' });
+const SEARCH_NAMES = Object.freeze({
+  builtin: 'DuckDuckGo, Bing, and open APIs (Wikipedia / OpenLibrary)',
+  tavily: 'Tavily',
+  brave: 'Brave Search',
+  searxng: 'Local SearXNG',
+  exa: 'Exa',
+  perplexity: 'Perplexity',
+  deepseek: 'DeepSeek',
+});
 
 /** What Settings -> Tools says when nothing was chosen. */
 const NO_TOOLS_SETTINGS = Object.freeze({ off: new Set(), search: { provider: 'builtin', key: '' }, webWithoutAsking: false, browserEnabled: false, browserPath: null, browserCli: null, servers: {}, hasInstructionTools: false, hasCommandTools: false, runAsAdminEnabled: false, blockedFolders: [], toolFile: null });
@@ -196,7 +204,16 @@ export function tokenChoice(name, value, limit = Number.MAX_SAFE_INTEGER) {
  * It sets the whole choice: a name left null means "not chosen", so the environment and then the default still apply for
  * it, and an operator's `STRATA_COMPACTION_*` keep working until the person touches the control.
  */
-let chosen = { thresholdRatio: null, headroomFraction: null, thresholdTokens: null, retainTokens: null };
+let chosen = { thresholdRatio: null, headroomFraction: null, thresholdTokens: null, retainTokens: null, ramRagEnabled: null, ramRagActiveTokens: null };
+export const DEFAULT_RAM_RAG_ACTIVE_TOKENS = 24000;
+export const RAM_RAG_ACTIVE_MIN = 8192;
+export const RAM_RAG_ACTIVE_MAX = 131072;
+export function ramRagActiveChoice(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (value === 0 || value === '0') return 0;
+  const n = typeof value === 'number' ? value : Number.parseInt(String(value), 10);
+  return Number.isSafeInteger(n) && n >= RAM_RAG_ACTIVE_MIN && n <= RAM_RAG_ACTIVE_MAX ? n : null;
+}
 /**
  * A saved or sent value as a number, or null. Only a real number counts: `Number(null)` is 0, and 0 is a legal
  * headroom, so an unset setting would otherwise quietly become "keep no room at all".
@@ -212,10 +229,21 @@ export function setCompactionChoice(next = {}) {
     retainTokens: tokenChoice('retainTokens', next?.retainTokens),
     thresholdRatio: compactionNumber(next?.thresholdRatio, 0.1, 0.99),
     headroomFraction: compactionNumber(next?.headroomFraction, 0, 0.5),
+    ramRagEnabled: typeof next?.ramRagEnabled === 'boolean' ? next.ramRagEnabled : null,
+    ramRagActiveTokens: ramRagActiveChoice(next?.ramRagActiveTokens),
   };
   return { ...chosen };
 }
 export const compactionChoice = () => ({ ...chosen });
+export function ramRagSettings(env = process.env) {
+  const enabled = chosen.ramRagEnabled !== null ? chosen.ramRagEnabled : env?.STRATA_RAM_RAG_COMPACTION !== '0';
+  let activeTokens = chosen.ramRagActiveTokens;
+  if (activeTokens === null) {
+    const fromEnv = ramRagActiveChoice(env?.STRATA_RAM_RAG_MAX_ACTIVE_TOKENS);
+    activeTokens = fromEnv !== null ? fromEnv : DEFAULT_RAM_RAG_ACTIVE_TOKENS;
+  }
+  return { enabled, activeTokens, savedEnabled: chosen.ramRagEnabled, savedActiveTokens: chosen.ramRagActiveTokens };
+}
 
 export function thresholdRatio(env = process.env) {
   if (chosen.thresholdRatio !== null) return chosen.thresholdRatio;
@@ -542,14 +570,16 @@ export function buildProfile({ local = [], connections = [], gate = true, tools 
     }];
   })() : [];
   const ownRows = [...own('instructions', tools.hasInstructionTools), ...own('commands', tools.hasCommandTools), ...browserRows, ...visualBrowserRows, ...memoryRows, ...adminRows];
-  // Web search: DuckDuckGo with no key unless the person chose a keyed service AND saved its key (then that one; never a half-set-up one).
+  // Web search: DuckDuckGo/Bing/open APIs with no key unless the person chose SearXNG or a keyed service with a saved key.
   const searchOn = !tools.off.has('search');
-  const keyed = ['exa', 'perplexity', 'deepseek'].includes(tools.search.provider) && tools.search.key ? tools.search.provider : null;
+  const keyed = ['tavily', 'brave', 'exa', 'perplexity', 'deepseek'].includes(tools.search.provider) && tools.search.key ? tools.search.provider : null;
+  const activeSearch = keyed ?? (tools.search.provider === 'searxng' ? 'searxng' : null);
+  const searxngUrl = tools.search.provider === 'searxng' ? (tools.search.url || 'http://127.0.0.1:8888') : null;
   if (searchOn && keyed) env.STRATA_SEARCH_KEY = tools.search.key;
-  const webRows = !searchOn ? [] : keyed === 'deepseek'
+  const webRows = !searchOn ? [] : activeSearch === 'deepseek'
     ? [{ id: 'web', config: { searchProvider: 'deepseek-official', fetchProvider: 'http' } }, { id: 'web-search-deepseek', config: { apiKeyEnv: 'STRATA_SEARCH_KEY' } }]
-    : [{ id: 'web', config: { searchProvider: keyed ?? DDG_PROVIDER_ID, fetchProvider: 'http' } }, { id: 'web-search-deepseek', disabled: true },
-      { insert: [{ id: 'strata-web-search', name: SEARCH_PLUGIN, config: { provider: keyed ?? 'duckduckgo', keyEnv: 'STRATA_SEARCH_KEY', ...(searchMock ? { mock: searchMock } : {}) } }] }];
+    : [{ id: 'web', config: { searchProvider: activeSearch ?? DDG_PROVIDER_ID, fetchProvider: 'http' } }, { id: 'web-search-deepseek', disabled: true },
+      { insert: [{ id: 'strata-web-search', name: SEARCH_PLUGIN, config: { provider: activeSearch ?? 'duckduckgo', keyEnv: 'STRATA_SEARCH_KEY', ...(searxngUrl ? { url: searxngUrl } : {}), ...(searchMock ? { mock: searchMock } : {}) } }] }];
   /** The models a helper agent may be started on: the table the model-choice plugin and the Harness's allow-list are written from. */
   const subagentRoutes = routes.map(r => ({ provider: r.route, model: r.modelId, name: r.name, connection: r.connectionName, local: r.kind === 'local' }));
   const entries = [
@@ -560,9 +590,15 @@ export function buildProfile({ local = [], connections = [], gate = true, tools 
     { id: 'subagent', config: { maxActiveSubagents: slots > 0 ? Math.max(slots, MIN_LOCAL_HELPERS) : DEFAULT_API_HELPERS } },
     // Manual asks before a change runs, so the person sees one Approve/Deny card and nothing has happened yet.
     // Its web question names the search service the person chose (a keyed one only when its key is saved), and the person's switch skips the question.
-    ...(gate ? [{ insert: [{ id: 'strata-gate', name: GATE_PLUGIN, config: { web: { provider: SEARCH_NAMES[keyed ?? 'builtin'], skipAsk: tools.webWithoutAsking === true }, blocked: tools.blockedFolders ?? [] } }] }] : []),
-    // Compaction decides from what the model server measured, and its summary requests always fit the window (plugins/strata-context.mjs).
-    { insert: [{ id: 'strata-context', name: CONTEXT_PLUGIN, config: contextOptimizer?.enabled ? { contextOptimizer } : {} }] },
+    ...(gate ? [{ insert: [{ id: 'strata-gate', name: GATE_PLUGIN, config: { web: { provider: SEARCH_NAMES[activeSearch ?? 'builtin'], skipAsk: tools.webWithoutAsking === true }, blocked: tools.blockedFolders ?? [] } }] }] : []),
+    // Compaction decides from what the model server measured, archives old context into in-RAM RAG by default (0 LLM calls), and still supports piece-splitting fallback (plugins/strata-context.mjs).
+    { insert: [{ id: 'strata-context', name: CONTEXT_PLUGIN, config: (() => {
+      const rr = ramRagSettings();
+      return {
+        ...(rr.enabled ? { ramRag: true, ramRagMaxActiveTokens: rr.activeTokens } : {}),
+        ...(contextOptimizer?.enabled ? { contextOptimizer } : {}),
+      };
+    })() }] },
     ...(workingMemory ? [{ insert: [
       { id: 'strata-working-memory', name: WORKING_MEMORY_PLUGIN, config: {} },
       { id: 'strata-edit-recovery', name: EDIT_RECOVERY_PLUGIN, config: {} },
@@ -593,7 +629,8 @@ export function buildProfile({ local = [], connections = [], gate = true, tools 
   // The approval gate's own settings are in it too (the blocked folders, the search service it names, whether web needs no question): the gate reads them once, when the
   // Harness starts, so a change in Settings -> Tools reaches the next message only if it restarts the Harness (SAFETY: a blocked folder was not enforced until the host restarted).
   const gateEntry = entries.find(e => e.insert?.some(x => x.id === 'strata-gate')) ?? null;
-  const toolsSignature = createHash('sha256').update(JSON.stringify([mcp, ownRows, webRows, entries.find(e => e.id === 'preset-standard'), gateEntry, env.STRATA_SEARCH_KEY ?? '', mcpEnv, ...(contextOptimizer?.enabled ? [contextOptimizer] : [])])).digest('hex').slice(0, 16);
+  const contextEntry = entries.find(e => e.insert?.some(x => x.id === 'strata-context')) ?? null;
+  const toolsSignature = createHash('sha256').update(JSON.stringify([mcp, ownRows, webRows, entries.find(e => e.id === 'preset-standard'), gateEntry, contextEntry, env.STRATA_SEARCH_KEY ?? '', mcpEnv, ...(contextOptimizer?.enabled ? [contextOptimizer] : [])])).digest('hex').slice(0, 16);
   return { patch, env, routes, defaultRoute, signature, toolsSignature, shapeTargets, mcpSkipped };
 }
 

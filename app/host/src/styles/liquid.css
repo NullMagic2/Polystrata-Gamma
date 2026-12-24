@@ -1463,6 +1463,25 @@ html[data-motion='reduced'] .ws__session .navsession__working svg {
   overscroll-behavior: contain;
   border-top: 1px solid var(--st-line-soft);
 }
+.fsum__list > li {
+  display: flex;
+  align-items: center;
+}
+.file-actions {
+  display: inline-flex;
+  max-width: 100%;
+  vertical-align: middle;
+  flex: none;
+  gap: 5px;
+}
+.fsum__list .file-actions {
+  padding-inline-end: 10px;
+}
+.file-actions .fcard__preview {
+  padding-inline: 8px;
+}
+.file-actions .fcard__preview:first-child { min-width: 0; flex-shrink: 1; }
+.file-actions .fcard__preview span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fsum__file {
   display: flex;
   align-items: baseline;
@@ -5166,6 +5185,25 @@ html[data-motion='reduced'] .chat-preview-toggle[data-unseen='true'] {
   color: var(--st-ink-muted);
   font-size: var(--st-fs-xs);
 }
+.vb-address--editable:focus-within {
+  border-color: var(--st-info);
+  background: var(--st-surface);
+  color: var(--st-ink);
+}
+.vb-address__input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+}
+.vb-address__input::placeholder {
+  color: var(--st-ink-muted);
+  opacity: 0.78;
+}
 .vb-address span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5222,6 +5260,31 @@ html[data-motion='reduced'] .chat-preview-toggle[data-unseen='true'] {
 }
 .vb-nav-back {
   transform: rotate(90deg);
+}
+.vb-nav-forward {
+  transform: rotate(-90deg);
+}
+.vb-tab-new {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--st-ink-muted);
+  cursor: pointer;
+  flex: none;
+  transition: background var(--st-t-control) var(--st-ease), color var(--st-t-control) var(--st-ease);
+}
+.vb-tab-new:hover {
+  background: color-mix(in srgb, var(--st-ink) 8%, transparent);
+  color: var(--st-ink);
+}
+.chat-browser-btn[data-active='true'] {
+  background: color-mix(in srgb, var(--st-info) 16%, transparent);
+  color: var(--st-info);
 }
 .vb-tabs {
   display: flex;
@@ -5337,6 +5400,50 @@ html[data-motion='reduced'] .chat-preview-toggle[data-unseen='true'] {
   height: 100%;
   color: var(--st-ink-muted);
   font-size: var(--st-fs-sm);
+}
+.vb-native-signin {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 24px;
+  background: var(--st-surface-2);
+}
+.vb-native-signin__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  max-width: 420px;
+  padding: 26px 24px;
+  border-radius: 16px;
+  border: 1px solid var(--st-glass-rim);
+  background: var(--st-surface);
+  box-shadow: var(--st-sh-card);
+}
+.vb-native-signin__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--st-info) 14%, transparent);
+  color: var(--st-info);
+}
+.vb-native-signin__card h3 {
+  margin: 0;
+  font-size: var(--st-fs-md);
+  font-weight: 600;
+  color: var(--st-ink);
+}
+.vb-native-signin__card p {
+  margin: 0 0 6px;
+  font-size: var(--st-fs-sm);
+  line-height: 1.5;
+  color: var(--st-ink-muted);
 }
 .vb-highlight {
   position: absolute;
@@ -7176,3 +7283,8 @@ input[type='checkbox']:checked,
 
 
 
+
+@media (max-width: 640px) {
+  .fcard { flex-wrap: wrap; gap: 6px; }
+  .fcard .fcard__name { flex-basis: calc(100% - 90px); }
+}

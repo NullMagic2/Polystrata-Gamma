@@ -1,7 +1,7 @@
-import { useEffect, useId, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { api } from '../lib/client';
 import { localeTag, tr } from '../lib/i18n';
-import { Btn, Icon, Select } from './ui';
+import { Icon, Select } from './ui';
 
 const fields = {
     temperature: 'Temperature',
@@ -15,6 +15,7 @@ type Values = Record<Key, number> & { model_temperature: boolean };
 const keys = Object.keys(fields) as Key[];
 const historyPresets = [-1, 0, 512, 2048, 8192];
 const endpoint = '/api/native/global-sampling';
+const AUTO_SAVE_DEBOUNCE_MS = 300;
 const tokenCount = (key: Key) => key === 'dry_allowed_length' || key === 'dry_penalty_last_n';
 const minimum = (key: Key) => key === 'dry_base' ? 1 : key === 'dry_penalty_last_n' ? -1 : 0;
 const maximum = (key: Key) => tokenCount(key) ? 2147483647 : 3.4028234e38;
@@ -22,17 +23,19 @@ const parse = (text: string) => /^-?(?:\d+[.,]?\d*|[.,]\d+)(?:e[+-]?\d+)?$/i.tes
     ? Number(text.replace(',', '.')) : NaN;
 const localized = (n: number) => String(n).replace('.', (1.1).toLocaleString(localeTag()).charAt(1));
 
-// Settings can open over the model picker. Reflect saves in both mounted forms.
-const listeners = new Set<(values: Values) => void>();
+// Settings can open over the model picker. Reflect saves in all mounted forms.
+const listeners = new Set<(values: Values, source?: object) => void>();
 
 export function GlobalSampling({ inline = false }: { inline?: boolean }) {
     const id = useId();
+    const instanceToken = useRef({});
+    const saveSeqRef = useRef(0);
     const [open, setOpen] = useState(!inline);
     const [draft, setDraft] = useState<Partial<Record<Key, string>>>({});
     const [saved, setSaved] = useState<Values>();
     const [modelTemp, setModelTemp] = useState(true);
     const [customHistory, setCustomHistory] = useState(false);
-    const [pending, setPending] = useState(false);
+    const [restoring, setRestoring] = useState(false);
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
 
@@ -45,10 +48,10 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
     }
     useEffect(() => {
         let loading = true;
-        const sync = (values: Values) => {
+        const sync = (values: Values, source?: object) => {
             loading = false;
             setSaved(values);
-            populate(values);
+            if (source !== instanceToken.current) populate(values);
         };
         listeners.add(sync);
         api.get<Values>(endpoint).then(values => {
@@ -60,11 +63,28 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
         };
     }, []);
 
+    async function persist(payload: Values) {
+        const seq = ++saveSeqRef.current;
+        setError('');
+        try {
+            const updated = await api.post<Values>(endpoint, payload);
+            if (seq !== saveSeqRef.current) return;
+            for (const sync of listeners) sync(updated, instanceToken.current);
+            setMessage('Saved');
+        } catch (err) {
+            if (seq === saveSeqRef.current) setError(err instanceof Error ? err.message : String(err));
+        }
+    }
+
     async function restore() {
-        setPending(true);
-        try { populate(await api.get<Values>(endpoint + '?defaults=1')); }
+        setRestoring(true);
+        try {
+            const defaults = await api.get<Values>(endpoint + '?defaults=1');
+            populate(defaults);
+            await persist(defaults);
+        }
         catch (err) { setError(err instanceof Error ? err.message : String(err)); }
-        finally { setPending(false); }
+        finally { setRestoring(false); }
     }
     function edit(key: Key, value: string) {
         setDraft(current => ({ ...current, [key]: value }));
@@ -73,12 +93,20 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
     }
     const value = (key: Key) => parse(draft[key] ?? '');
     const valid = (key: Key) => value(key) >= minimum(key) && value(key) <= maximum(key);
-    const dirty = saved && keys.every(valid) && (modelTemp !== saved.model_temperature || keys.some(key => value(key) !== saved[key]));
+    const dirty = !!saved && keys.every(valid) && (modelTemp !== saved.model_temperature || keys.some(key => value(key) !== saved[key]));
+    const payloadSig = dirty ? JSON.stringify([modelTemp, ...keys.map(value)]) : '';
+
+    useEffect(() => {
+        if (!dirty || !payloadSig || restoring) return;
+        const payload = { ...Object.fromEntries(keys.map(key => [key, value(key)])), model_temperature: modelTemp } as Values;
+        const timer = setTimeout(() => { void persist(payload); }, AUTO_SAVE_DEBOUNCE_MS);
+        return () => clearTimeout(timer);
+    }, [payloadSig, restoring]);
 
     function numeric(key: Key) {
         const n = value(key);
         return <input id={id + key} className="generation-number" dir="ltr" inputMode="decimal"
-            aria-label={tr(fields[key])} aria-invalid={!valid(key)} required disabled={pending}
+            aria-label={tr(fields[key])} aria-invalid={!valid(key)} required disabled={restoring}
             value={draft[key] ?? ''} onChange={e => edit(key, e.target.value)}
             onBlur={() => { if (valid(key)) edit(key, localized(n)); }}
             onKeyDown={e => {
@@ -108,7 +136,7 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
                 {temp && modelTemp ? null : numeric(key)}
             </div>
             {temp && <label className="generation-model-default">
-                <input type="checkbox" id={modelTemp ? id + key + '-range' : undefined} checked={modelTemp} disabled={pending}
+                <input type="checkbox" id={modelTemp ? id + key + '-range' : undefined} checked={modelTemp} disabled={restoring}
                     onChange={event => {
                         if (!valid('temperature')) edit('temperature', localized(saved?.temperature ?? 0.6));
                         setModelTemp(event.target.checked);
@@ -118,7 +146,7 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
             </label>}
             {!(temp && modelTemp) && <><input id={id + key + '-range'} type="range" min={0} max={max} step={0.1} value={n}
                 style={{ '--fill': Math.min(100, n * 100 / max) + '%' } as CSSProperties}
-                disabled={pending} onChange={e => edit(key, localized(e.target.valueAsNumber))}/>
+                disabled={restoring} onChange={e => edit(key, localized(e.target.valueAsNumber))}/>
             <div className="generation-scale">
                 <span>{temp ? tr('More precise') : tr('Off')}</span>
                 <span>{temp ? tr('More creative') : tr('Stronger')}</span>
@@ -133,24 +161,12 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
                 {!open && saved && <span>{tr('Temp {0} · DRY {1}', [saved.model_temperature ? tr('Model default') : saved.temperature.toLocaleString(localeTag()), saved.dry_multiplier.toLocaleString(localeTag())])}</span>}
                 <Icon name="chevron" size={14}/>
             </button> : <h3>{title}</h3>}
-            {open && saved && <button type="button" className="generation-reset" disabled={pending} onClick={restore}>
+            {open && saved && <button type="button" className="generation-reset" disabled={restoring} onClick={restore}>
                 <Icon name="refresh" size={16}/>{tr('Restore defaults')}
             </button>}
         </header>
         <div id={id + 'body'} hidden={!open}>
-            {saved && <form onSubmit={async e => {
-                e.preventDefault();
-                if (!dirty || pending) return;
-                setPending(true);
-                setError('');
-                try {
-                    const values = Object.fromEntries(keys.map(key => [key, value(key)]));
-                    const updated = await api.post<Values>(endpoint, { ...values, model_temperature: modelTemp });
-                    for (const sync of listeners) sync(updated);
-                    setMessage('Saved');
-                } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
-                finally { setPending(false); }
-            }}>
+            {saved && <form onSubmit={e => e.preventDefault()}>
                 <div className="generation-sliders">{slider('temperature')}{slider('dry_multiplier')}</div>
                 <details className="generation-advanced" open>
                     <summary><Icon name="sliders" size={16}/>{tr('DRY settings')}<Icon name="chevron" size={14}/></summary>
@@ -159,7 +175,7 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
                         <div><label htmlFor={id + 'dry_allowed_length'}>{tr(fields.dry_allowed_length)}</label>
                             {numeric('dry_allowed_length')}{effective('dry_allowed_length')}</div>
                         <div><span>{tr('History')}</span>
-                            <Select ariaLabel={tr('History')} disabled={pending}
+                            <Select ariaLabel={tr('History')} disabled={restoring}
                                 value={customHistory ? 'custom' : draft.dry_penalty_last_n ?? '-1'}
                                 options={[...historyPresets.map(n => ({ value: String(n), label: n === -1 ? tr('Full context')
                                     : n === 0 ? tr('Off') : tr('{0} tokens', [n.toLocaleString(localeTag())]) })),
@@ -175,7 +191,6 @@ export function GlobalSampling({ inline = false }: { inline?: boolean }) {
                 <footer className="generation-actions">
                     <span><Icon name="layers" size={16}/>{tr('All local models')}</span>
                     {message && <span role="status">{tr(message)}</span>}
-                    <Btn type="submit" size="sm" variant="primary" icon="check" disabled={!dirty || pending}>{tr('Save')}</Btn>
                 </footer>
             </form>}
             {error && <p role="alert">{error}</p>}

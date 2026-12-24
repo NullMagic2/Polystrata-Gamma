@@ -8,6 +8,7 @@ import { draftSize, groupFromDraft } from '../lib/draft-view';
 import type { ToolDraft } from '../lib/types';
 import { pushToast } from '../lib/store';
 import { plainFailureText } from '../lib/plain-errors';
+import { FileActions } from './FileActions';
 import { FloatingMenu } from './FloatingMenu';
 import { CopyMenuItem } from './CopyBtn';
 import { Icon } from './ui';
@@ -38,6 +39,7 @@ export function FileCard({ file, sessionId, onPreview }: { file: Deliverable; se
     <span className="fcard__type">{fileTypeLabel(file)}</span>
     <span className="fcard__name"><button type="button" className="fcard__link" disabled={busy} title={file.path} aria-label={tr("Open {0}", [file.name])} onClick={openInApp}><strong>{file.name}</strong></button><span>{dir ? <><em className="fcard__dir">{dir}</em> · </> : null}{fileSize(file.size)}{file.lines !== null && (file.added || file.removed) ? <> · <Plusminus added={file.added} removed={file.removed}/></> : null}</span></span>
     {tr(file.kind !== 'other' ? <button type="button" className="fcard__preview" title={tr("Open in sidebar")} aria-label={tr("Open {0} in sidebar", [file.name])} onClick={() => void showOf(file, sessionId, onPreview, file.kind)}><Icon name="panel" size={14}/><span>{tr("Preview")}</span></button> : null)}
+    <FileActions file={file} sessionId={sessionId}/>
     <span className="fcard__split">
       <button type="button" className="fcard__open" disabled={busy} onClick={openInApp}>{tr("Open")}</button>
       <button ref={more} type="button" className="fcard__more" aria-haspopup="menu" aria-expanded={menu} aria-label={tr("More ways to open {0}", [file.name])} onClick={() => setMenu(v => !v)}><Icon name="chevron" size={14} className="fcard__chev"/></button>
@@ -90,6 +92,7 @@ export function FilesSummary({ files, answer, sessionId, onPreview }: { files: D
       <button type="button" className="fsum__file" title={f.path} onClick={() => void showOf(f, sessionId, onPreview, f.kind)}>
         <span className="fsum__type">{fileTypeLabel(f)}</span><span className="fsum__fname">{f.name}</span>{dir ? <span className="fsum__dir">{dir}</span> : null}<span className="fsum__size">{fileSize(f.size)}</span>
       </button>
+      <FileActions file={f} sessionId={sessionId} compact/>
     </li>; })}</ul> : null}
   </section>;
 }

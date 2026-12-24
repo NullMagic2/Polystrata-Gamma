@@ -1,3 +1,5 @@
+import { linkedOutput, type Deliverable } from '../lib/deliverables';
+import { FileActions } from './FileActions';
 import { tr } from '../lib/i18n';
 import { useStore } from '../lib/store';
 import { CopyBtn } from './CopyBtn';
@@ -59,6 +61,7 @@ export function parseInlineFileRef(raw: string): InlineFileRef | null {
     return { badge, dir, name, loc };
 }
 interface FileClickHandlers {
+    outputs?: Deliverable[];
     onOpenFile?: (filePath: string, fileName: string) => void;
     onOpenFolder?: (filePath: string, dirPath: string) => void;
 }
@@ -121,6 +124,9 @@ function inlineMarks(text: string, onOpenLink?: (url: string) => void, imageSess
         if (part.startsWith('*') && part.endsWith('*'))
             return <em key={i}>{part.slice(1, -1)}</em>;
         const link = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+        const output = link && linkedOutput(link[2], handlers?.outputs);
+        if (link && output && imageSession)
+            return <FileActions key={i} file={output} label={link[1]} sessionId={imageSession}/>;
         if (link && /^file:\/\/\/?/i.test(link[2])) {
             let decoded = link[2].replace(/^file:\/\/\/?/i, '');
             try { decoded = decodeURIComponent(decoded); } catch { /* keep raw */ }
@@ -368,15 +374,16 @@ interface MarkdownProps {
     onClosePreview?: (id: string) => void;
     /** The chat whose folder a picture path in the answer is read from (the host serves only files inside it). */
     imageSession?: string | null;
+    outputs?: Deliverable[];
     onOpenFile?: (filePath: string, fileName: string) => void;
     onOpenFolder?: (filePath: string, dirPath: string) => void;
 }
 
-const MarkdownSegment = memo(function MarkdownSegment({ text, preserveLines, onOpenLink, previewId, onPreview, onClosePreview, imageSession, onOpenFile, onOpenFolder }: MarkdownProps) {
+const MarkdownSegment = memo(function MarkdownSegment({ text, preserveLines, onOpenLink, previewId, onPreview, onClosePreview, imageSession, outputs, onOpenFile, onOpenFolder }: MarkdownProps) {
     useStore(s => s.language);
     const fileHandlers: FileClickHandlers | undefined = useMemo(
-        () => (onOpenFile || onOpenFolder ? { onOpenFile, onOpenFolder } : undefined),
-        [onOpenFile, onOpenFolder],
+        () => (outputs || onOpenFile || onOpenFolder ? { outputs, onOpenFile, onOpenFolder } : undefined),
+        [outputs, onOpenFile, onOpenFolder],
     );
     const nodes: ReactNode[] = [];
     // A file written on Windows has \r\n: the \r stays at the end of every line, where `.` does not match it, so a list line was never taken and the

@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { tr } from '../lib/i18n';
+import { useImeKeys } from '../lib/ime-keys';
 import type { PreviewArtifact } from '../lib/artifacts';
-import { interactBrowser, setBrowserViewport, subscribeBrowserFrame, type BrowserViewState } from '../lib/browser-view';
-import { Dialog, Icon, IconBtn } from './ui';
+import { finishNativeBrowserSignIn, interactBrowser, openNativeBrowserSignIn, setBrowserViewport, subscribeBrowserFrame, type BrowserViewState } from '../lib/browser-view';
+import { pushToast } from '../lib/store';
+import { plainFailureText } from '../lib/plain-errors';
+import { Btn, Dialog, Icon, IconBtn } from './ui';
 
 const IGNORED_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock', 'AltGraph', 'Dead', 'Process']);
 const SPECIAL_KEYS = new Set([
@@ -54,11 +57,16 @@ export function LiveBrowserPanel({
   const stageRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const addressInputRef = useRef<HTMLInputElement>(null);
   const lastMoveAtRef = useRef(0);
+  const ime = useImeKeys();
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [stepsOpen, setStepsOpen] = useState(false);
   const [switchingVp, setSwitchingVp] = useState(false);
+  const [nativeBusy, setNativeBusy] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [editingUrl, setEditingUrl] = useState(false);
+  const [urlDraft, setUrlDraft] = useState('');
 
   useEffect(() => {
     const el = stageRef.current;
@@ -87,11 +95,30 @@ export function LiveBrowserPanel({
   }, [box.width, box.height, view.viewport.width, view.viewport.height]);
 
   const addr = formatAddress(view);
-  const statusText = view.status === 'inspecting'
-    ? tr('Inspecting')
-    : view.status === 'updating'
-      ? tr('Updating')
-      : tr('Browsing');
+  const isNativeSignIn = view.status === 'native-signin' || Boolean(view.nativeSignIn?.active);
+  const statusText = isNativeSignIn
+    ? tr('Sign in')
+    : view.isStartPage
+      ? tr('Ready')
+      : view.status === 'inspecting'
+        ? tr('Inspecting')
+        : view.status === 'updating'
+          ? tr('Updating')
+          : tr('Browsing');
+  const rawEditableUrl = view.isStartPage || view.url === 'about:blank' ? '' : (view.displayUrl || view.url || '');
+  useEffect(() => {
+    if (!editingUrl) setUrlDraft(rawEditableUrl);
+  }, [rawEditableUrl, editingUrl]);
+
+  const handleAddressSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const target = urlDraft.trim();
+    if (!target || !interactive) return;
+    setEditingUrl(false);
+    addressInputRef.current?.blur();
+    interactBrowser(view.sessionId, { type: 'navigate', url: target });
+    requestAnimationFrame(() => viewportRef.current?.focus({ preventScroll: true }));
+  };
 
   const cursorX = Math.round(view.cursor.x * geometry.scale);
   const cursorY = Math.round(view.cursor.y * geometry.scale);
@@ -180,8 +207,35 @@ export function LiveBrowserPanel({
   }, [cursorX, cursorY, view.cursor.visible, geometry.rw, geometry.rh]);
 
   const latestStep = view.steps.at(-1) ?? null;
-  const interactive = Boolean(view.active && view.frame);
+  const interactive = Boolean(view.active && view.frame && !isNativeSignIn);
   const tabs = view.tabs ?? [];
+
+  const handleOpenNativeSignIn = async () => {
+    if (nativeBusy) return;
+    setNativeBusy(true);
+    try {
+      const targetUrl = !view.isStartPage && !view.isLocalStage && view.url && /^https?:\/\//i.test(view.url)
+        ? view.url
+        : undefined;
+      await openNativeBrowserSignIn(view.sessionId, targetUrl);
+    } catch (err) {
+      pushToast('error', tr('Could not open native browser window'), plainFailureText(err instanceof Error ? err.message : String(err)).message);
+    } finally {
+      setNativeBusy(false);
+    }
+  };
+
+  const handleFinishNativeSignIn = async () => {
+    if (nativeBusy) return;
+    setNativeBusy(true);
+    try {
+      await finishNativeBrowserSignIn(view.sessionId);
+    } catch (err) {
+      pushToast('error', tr('Could not reconnect Automation Browser'), plainFailureText(err instanceof Error ? err.message : String(err)).message);
+    } finally {
+      setNativeBusy(false);
+    }
+  };
 
   // Direct DOM frame updates bypass React reconciliation so live 30-40fps streaming never re-renders Chat.
   useEffect(() => {
@@ -341,10 +395,43 @@ export function LiveBrowserPanel({
           <i className="vb-status__dot" aria-hidden="true"/>
           <span>{statusText}</span>
         </span>
-        <div className="vb-address" title={view.displayUrl || view.url}>
-          <Icon name={addr.icon} size={13}/>
-          <span>{addr.text}</span>
-        </div>
+        {!view.isLocalStage && interactive ? (
+          <form className="vb-address vb-address--editable" onSubmit={handleAddressSubmit}>
+            <Icon name={addr.icon} size={13}/>
+            <input
+              ref={addressInputRef}
+              type="text"
+              className="vb-address__input"
+              aria-label={tr('Web address')}
+              placeholder={tr('Enter a URL to sign in or browse…')}
+              spellCheck={false}
+              autoComplete="off"
+              value={editingUrl ? urlDraft : (view.isStartPage ? '' : addr.text)}
+              onFocus={e => {
+                setEditingUrl(true);
+                setUrlDraft(rawEditableUrl);
+                requestAnimationFrame(() => e.target.select());
+              }}
+              onBlur={() => setEditingUrl(false)}
+              onChange={e => setUrlDraft(e.target.value)}
+              {...ime.events}
+              onKeyDown={e => {
+                if (ime.owns(e)) return;
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setEditingUrl(false);
+                  setUrlDraft(rawEditableUrl);
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+          </form>
+        ) : (
+          <div className="vb-address" title={view.displayUrl || view.url}>
+            <Icon name={addr.icon} size={13}/>
+            <span>{addr.text}</span>
+          </div>
+        )}
         <div className="vb-controls">
           {!view.isLocalStage && interactive ? (
             <>
@@ -356,6 +443,15 @@ export function LiveBrowserPanel({
                 onClick={() => interactBrowser(view.sessionId, { type: 'back' })}
               >
                 <Icon name="chevron" size={14} className="vb-nav-back"/>
+              </button>
+              <button
+                type="button"
+                className="st-btn st-btn--icon vb-nav-btn"
+                title={tr('Forward')}
+                aria-label={tr('Forward')}
+                onClick={() => interactBrowser(view.sessionId, { type: 'forward' })}
+              >
+                <Icon name="chevron" size={14} className="vb-nav-forward"/>
               </button>
               <IconBtn name="refresh" size={14} title={tr('Refresh')} onClick={() => interactBrowser(view.sessionId, { type: 'reload' })}/>
             </>
@@ -382,6 +478,18 @@ export function LiveBrowserPanel({
               {tr('Mobile')}
             </button>
           </div>
+          {view.persistent && !view.isLocalStage && !isNativeSignIn ? (
+            <button
+              type="button"
+              className="vb-open-code"
+              disabled={nativeBusy}
+              onClick={() => void handleOpenNativeSignIn()}
+              title={tr('Open a real browser window to sign in to Google or strict sites')}
+            >
+              <Icon name="shield" size={13}/>
+              <span>{tr('Sign in')}</span>
+            </button>
+          ) : null}
           {view.isLocalStage && view.stageHtml ? (
             <button type="button" className="vb-open-code" onClick={openInCodePreview} title={tr('Open in Preview')}>
               <Icon name="file" size={13}/>
@@ -392,14 +500,16 @@ export function LiveBrowserPanel({
         </div>
       </div>
 
-      {tabs.length > 1 ? (
+      {!view.isLocalStage && interactive && tabs.length >= 1 ? (
         <div className="vb-tabs" role="tablist" aria-label={tr('Browser')}>
           {tabs.map((tab, idx) => {
             const activeTab = tab.id === view.activeTabId;
             let label = tab.title;
-            if (!label || label === 'about:blank') {
+            if (!label || label === 'about:blank' || tab.url.startsWith('data:text/html')) {
               try {
-                label = tab.url && tab.url !== 'about:blank' ? new URL(tab.url).hostname.replace(/^www\./, '') : `${tr('Browser')} ${idx + 1}`;
+                label = tab.url && tab.url !== 'about:blank' && !tab.url.startsWith('data:text/html')
+                  ? new URL(tab.url).hostname.replace(/^www\./, '')
+                  : `${tr('New tab')}`;
               } catch {
                 label = `${tr('Browser')} ${idx + 1}`;
               }
@@ -411,26 +521,37 @@ export function LiveBrowserPanel({
                   role="tab"
                   aria-selected={activeTab}
                   className="vb-tab__btn"
-                  title={tab.url || label}
+                  title={tab.url.startsWith('data:text/html') ? label : (tab.url || label)}
                   onClick={() => interactBrowser(view.sessionId, { type: 'switchTab', targetId: tab.id })}
                 >
                   <span>{label}</span>
                 </button>
-                <button
-                  type="button"
-                  className="vb-tab__close"
-                  title={tr('Close')}
-                  aria-label={tr('Close')}
-                  onClick={e => {
-                    e.stopPropagation();
-                    interactBrowser(view.sessionId, { type: 'closeTab', targetId: tab.id });
-                  }}
-                >
-                  <Icon name="x" size={11}/>
-                </button>
+                {tabs.length > 1 ? (
+                  <button
+                    type="button"
+                    className="vb-tab__close"
+                    title={tr('Close')}
+                    aria-label={tr('Close')}
+                    onClick={e => {
+                      e.stopPropagation();
+                      interactBrowser(view.sessionId, { type: 'closeTab', targetId: tab.id });
+                    }}
+                  >
+                    <Icon name="x" size={11}/>
+                  </button>
+                ) : null}
               </div>
             );
           })}
+          <button
+            type="button"
+            className="vb-tab-new"
+            title={tr('New tab')}
+            aria-label={tr('New tab')}
+            onClick={() => interactBrowser(view.sessionId, { type: 'newTab' })}
+          >
+            <Icon name="plus" size={13}/>
+          </button>
         </div>
       ) : null}
 
@@ -454,7 +575,18 @@ export function LiveBrowserPanel({
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
         >
-          {view.frame ? (
+          {isNativeSignIn ? (
+            <div className="vb-native-signin">
+              <div className="vb-native-signin__card">
+                <span className="vb-native-signin__icon"><Icon name="shield" size={22}/></span>
+                <h3>{tr('{0} window is open', [view.nativeSignIn?.browserName || 'Chrome'])}</h3>
+                <p>{tr('Sign in to Google or your other accounts in the browser window that just opened. When you close it, your logged-in session will return here automatically.')}</p>
+                <Btn size="sm" variant="primary" disabled={nativeBusy} onClick={() => void handleFinishNativeSignIn()}>
+                  {tr('Close window & reconnect')}
+                </Btn>
+              </div>
+            </div>
+          ) : view.frame ? (
             <img ref={imgRef} className="vb-frame" src={view.frame} alt={view.title} draggable={false}/>
           ) : (
             <div className="vb-empty">

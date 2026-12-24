@@ -64,6 +64,25 @@ test('a NemoChonk run config with family, nemochonk_plan, nemochonk_vision_ram_g
   assert.equal(checkRunConfig(JSON.stringify({ exe: 'e', args: ['--model', 'm.strata'], vision_device: 'auto' })).ok, false);
 });
 
+test('a custom / own-GGUF run config with own_gguf_dir and custom build metadata shows no warnings', () => {
+  const keys = ['own_gguf_dir', 'own_gguf_files', 'custom', 'display_name', 'base_family', 'base_model', 'custom_bytes', 'custom_source', 'draft_model', 'mtp', 'flash_loop'];
+  for (const key of keys) assert.ok(KNOWN_KEYS.has(key), key);
+  const text = JSON.stringify({
+    exe: 'component:strata-nemochonk',
+    arch: 'nemochonk',
+    args: ['--native', '/m/model.gguf'],
+    own_gguf_dir: '/models/nemochonk',
+    custom: true,
+    display_name: 'NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL',
+    base_family: 'nemochonk',
+    base_model: 'hf-bafdd3b429b3e277',
+    custom_bytes: 59052890624,
+    custom_source: '/models/nemochonk/model.gguf',
+    port: 8080,
+  }, null, 2);
+  assert.deepEqual(checkRunConfig(text), { ok: true, issues: [] });
+});
+
 test('every key the app edits is a known key', () => {
   for (const field of NATIVE_FIELDS) assert.ok(KNOWN_KEYS.has(field.id), field.id);
 });

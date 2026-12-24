@@ -7,7 +7,7 @@ import { tmpdir as osTmpdir } from 'node:os';
 // is /private/var/... once resolved; the tests make their folders under the resolved name (the policy itself is unchanged)
 const tmpdir = () => realpathSync(osTmpdir());
 import { join } from 'node:path';
-import { createChatFolders, openFile, openCommand, resolveChatFile, refusedFolder } from '../server/chat-files.mjs';
+import { createChatFolders, downloadChatFile, openFile, openCommand, resolveChatFile, refusedFolder } from '../server/chat-files.mjs';
 import { startScriptedWorker } from './helpers/scripted-worker.mjs';
 import { createAgentBridge } from '../server/agent/agent-bridge.mjs';
 import { resolveHarness } from '../server/agent/harness-runtime.mjs';
@@ -38,6 +38,25 @@ test('a chat folder is remembered per chat, must exist, and is never a system fo
 test('a drive the desktop mounted (/run/media/<user>/<drive>) is a fine chat folder; the rest of /run is still system', { skip: process.platform === 'win32' && 'POSIX paths' }, () => {
   for (const p of ['/run/media/ann/Backup', '/run/media/ann/Backup/projects/pagoda', '/media/ann/Backup/x', '/mnt/data/x']) assert.equal(refusedFolder(p), null, p);
   for (const p of ['/run', '/run/media', '/run/media/ann', '/run/user/1000/x', '/run/systemd', '/usr/share', '/etc', '/var/lib/x']) assert.match(refusedFolder(p), /system folder/, p);
+});
+
+test('download preserves document bytes and never overwrites files or copies outside the chat', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'gamma-document-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const root = join(home, 'work'), dest = join(home, 'Transferências');
+  mkdirSync(root);
+  const name = 'Parte 01 – 02.docx', bytes = Buffer.from([80, 75, 3, 4, 0, 255]);
+  writeFileSync(join(root, name), bytes);
+  const saved = await Promise.all([downloadChatFile(root, name, dest), downloadChatFile(root, name, dest)]);
+  assert.deepEqual(saved.map(f => f.path).sort(), [join(dest, name), join(dest, 'Parte 01 – 02 (1).docx')].sort());
+  for (const f of saved) assert.deepEqual(readFileSync(f.path), bytes);
+  await assert.rejects(downloadChatFile(root, saved[0].path, dest), /outside/);
+  await assert.rejects(downloadChatFile(root, '.', dest), /Choose a file/);
+  await assert.rejects(downloadChatFile(root, 'missing.docx', dest), /no longer there/);
+  if (process.platform !== 'win32') {
+    symlinkSync(saved[0].path, join(root, 'link.docx'));
+    await assert.rejects(downloadChatFile(root, 'link.docx', dest), /outside/);
+  }
 });
 
 test('files open by path from inside the folder only; the browser gets a file:// address', () => {

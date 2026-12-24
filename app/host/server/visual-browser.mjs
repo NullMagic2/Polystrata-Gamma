@@ -10,9 +10,9 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { findBrowser } from './agent/browser-probe.mjs';
@@ -37,6 +37,84 @@ export const SCREENCAST_IDLE_MS = 30_000;
 export const FRAME_EMIT_MIN_INTERVAL_MS = 24;
 export const TEMP_DIR_MAX_AGE_MS = 2 * 3600_000;
 const IDLE_TTL_MS = 5 * 60 * 1000;
+const PERSISTENT_IDLE_TTL_MS = 30 * 60 * 1000;
+
+function renderAutomationStartHtml() {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Automation Browser</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #0f172a;
+    color: #e2e8f0;
+    padding: 32px;
+  }
+  @media (prefers-color-scheme: light) {
+    body { background: #f8fafc; color: #0f172a; }
+    .card { background: #ffffff; border-color: #e2e8f0; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08); }
+    .muted { color: #475569; }
+    .step { background: #f1f5f9; border-color: #e2e8f0; }
+    .badge { background: #e0f2fe; color: #0369a1; }
+  }
+  .card {
+    max-width: 540px;
+    width: 100%;
+    padding: 32px;
+    border-radius: 18px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(30, 41, 59, 0.85);
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.35);
+  }
+  .badge {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.16);
+    color: #38bdf8;
+    margin-bottom: 14px;
+  }
+  h1 { margin: 0 0 10px; font-size: 24px; font-weight: 650; letter-spacing: -0.02em; }
+  p { margin: 0 0 22px; font-size: 15px; line-height: 1.55; }
+  .muted { color: #94a3b8; }
+  .steps { display: grid; gap: 10px; }
+  .step {
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    background: rgba(15, 23, 42, 0.55);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .step strong { display: block; margin-bottom: 2px; font-weight: 600; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <span class="badge">Persistent Session</span>
+    <h1>Automation Browser</h1>
+    <p class="muted">Sign in to your websites here so the assistant can inspect pages and act on your behalf. Cookies and logins stay saved on this computer.</p>
+    <div class="steps">
+      <div class="step"><strong>1. Enter a URL above</strong>Type any web address into the address bar and press Enter.</div>
+      <div class="step"><strong>2. Sign in yourself</strong>Click and type directly here — or click <em>Sign in</em> in the top bar to open a real Chrome window for Google, passkeys, and 2FA.</div>
+      <div class="step"><strong>3. Ask the assistant to continue</strong>Tell the assistant in chat to read or act on the page you opened.</div>
+    </div>
+  </main>
+</body>
+</html>`;
+}
 /** The first navigation of a browser that was just started also starts its renderer helper for the first time. On a cold machine (a new Chrome the system has not
  *  verified yet, a CI virtual machine with two busy cores) that takes far longer than any later navigation, so it gets a longer wait than the 20 s of an ordinary command. */
 export const FIRST_NAVIGATE_TIMEOUT_MS = 75_000;
@@ -66,6 +144,97 @@ export function sweepTempDirs({ baseDir = tmpdir(), maxAgeMs = TEMP_DIR_MAX_AGE_
     } catch { /* in use or already gone */ }
   }
   return swept;
+}
+
+const SINGLETON_FILES = ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'DevToolsActivePort'];
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function readLinuxCmdline(pid) {
+  if (process.platform !== 'linux') return null;
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+function unlinkSingletonFiles(profileDir) {
+  for (const name of SINGLETON_FILES) {
+    try { rmSync(join(profileDir, name), { force: true }); } catch {}
+  }
+}
+
+/**
+ * Inspect a persistent Chromium profile directory before launching headless CDP.
+ * Clears stale `SingletonLock` files (dead PID, mismatched host, or recycled PID),
+ * reaps orphaned headless Chromium processes left behind by a prior host crash/restart,
+ * and detects an active visible user browser without killing it.
+ */
+export async function preparePersistentProfile(profileDir, { reapOrphanHeadless = true } = {}) {
+  mkdirSync(profileDir, { recursive: true });
+  try { rmSync(join(profileDir, 'DevToolsActivePort'), { force: true }); } catch {}
+  const lockPath = join(profileDir, 'SingletonLock');
+  let target = null;
+  try {
+    const st = lstatSync(lockPath);
+    if (st.isSymbolicLink()) target = readlinkSync(lockPath);
+  } catch {
+    // No SingletonLock: remove any orphaned socket/cookie leftovers.
+    for (const name of ['SingletonSocket', 'SingletonCookie']) {
+      try { rmSync(join(profileDir, name), { force: true }); } catch {}
+    }
+    return { status: 'clean' };
+  }
+
+  const m = typeof target === 'string' ? target.match(/^(.*)-(\d+)$/) : null;
+  if (!m) {
+    unlinkSingletonFiles(profileDir);
+    return { status: 'cleared-stale' };
+  }
+  const lockHost = m[1];
+  const pid = Number(m[2]);
+  if ((lockHost && lockHost !== hostname()) || !isPidAlive(pid)) {
+    unlinkSingletonFiles(profileDir);
+    return { status: 'cleared-stale', pid };
+  }
+
+  const cmdline = readLinuxCmdline(pid);
+  if (cmdline) {
+    const usesProfile = cmdline.some(arg => arg.includes(profileDir));
+    if (!usesProfile) {
+      unlinkSingletonFiles(profileDir);
+      return { status: 'cleared-stale', pid };
+    }
+    const isHeadless = cmdline.some(arg => arg.startsWith('--headless'));
+    if (!isHeadless) {
+      return { status: 'busy-visible', pid };
+    }
+    if (reapOrphanHeadless) {
+      try { process.kill(pid, 'SIGTERM'); } catch {}
+      const deadline = Date.now() + 1500;
+      while (Date.now() < deadline && isPidAlive(pid)) await sleep(80);
+      if (isPidAlive(pid)) {
+        try { process.kill(pid, 'SIGKILL'); } catch {}
+        const killDeadline = Date.now() + 500;
+        while (Date.now() < killDeadline && isPidAlive(pid)) await sleep(50);
+      }
+      if (!isPidAlive(pid)) {
+        unlinkSingletonFiles(profileDir);
+        return { status: 'reaped-orphan', pid };
+      }
+    }
+    return { status: 'busy-headless', pid };
+  }
+  return { status: 'busy-unknown', pid };
 }
 const BLOCKED_HOSTS = new Set([
   '169.254.169.254',
@@ -363,12 +532,15 @@ export function createVisualBrowserManager({
   publish = () => {},
   publishFrame = null,
   findBrowserImpl = findBrowser,
+  spawnImpl = spawn,
   searcher = createDuckDuckGoSearch(),
   animationDelayMs = 560,
   maxSessions = MAX_SESSIONS,
   screencastIdleMs = SCREENCAST_IDLE_MS,
   sweepOnInit = true,
+  automationProfileDir = null,
 } = {}) {
+  const persistentProfileDir = automationProfileDir ? resolve(String(automationProfileDir)) : null;
   if (sweepOnInit) {
     try { sweepTempDirs(); } catch { /* best effort */ }
   }
@@ -376,6 +548,46 @@ export function createVisualBrowserManager({
   const sessions = new Map();
   /** @type {Map<string, { sessionId: string, html: string, title: string }>} */
   const stagePages = new Map();
+  /** @type {{ sessionId: string, proc: any, returnUrl: string | null, browserName: string, startedAt: number, reconnecting: boolean } | null} */
+  let nativeSignIn = null;
+  let lifecycleChain = Promise.resolve();
+  function runLifecycle(fn) {
+    const p = lifecycleChain.then(fn, fn);
+    lifecycleChain = p.then(() => {}, () => {});
+    return p;
+  }
+
+  function nativeSignInView(sessionId = null) {
+    if (!nativeSignIn) return null;
+    const sid = sessionId ? String(sessionId) : nativeSignIn.sessionId;
+    return {
+      sessionId: sid,
+      active: true,
+      status: 'native-signin',
+      url: nativeSignIn.returnUrl || 'about:blank',
+      displayUrl: nativeSignIn.returnUrl || '',
+      title: nativeSignIn.browserName || 'Chrome',
+      isLocalStage: false,
+      isStartPage: false,
+      persistent: true,
+      nativeSignIn: {
+        active: true,
+        browserName: nativeSignIn.browserName,
+        returnUrl: nativeSignIn.returnUrl,
+        startedAt: nativeSignIn.startedAt,
+      },
+      stageHtml: null,
+      viewport: { ...VIEWPORT_PRESETS.desktop },
+      cursor: { x: 640, y: 360, visible: false, label: null, clicking: false, clickSeq: 0 },
+      highlight: null,
+      tabs: [],
+      activeTabId: null,
+      steps: [],
+      consoleErrors: [],
+      updatedAt: Date.now(),
+      frame: null,
+    };
+  }
 
   function publicTabs(sess) {
     return (sess.tabs ?? []).map(t => ({
@@ -394,6 +606,9 @@ export function createVisualBrowserManager({
       displayUrl: sess.displayUrl,
       title: sess.title,
       isLocalStage: sess.isLocalStage,
+      isStartPage: Boolean(sess.isStartPage),
+      persistent: Boolean(sess.persistentProfile),
+      nativeSignIn: null,
       stageHtml: sess.isLocalStage ? sess.stageHtml : null,
       viewport: sess.viewport,
       cursor: sess.cursor,
@@ -463,7 +678,8 @@ export function createVisualBrowserManager({
 
   function touchIdle(sess) {
     if (sess.idleTimer) clearTimeout(sess.idleTimer);
-    sess.idleTimer = setTimeout(() => { void closeSession(sess.sessionId); }, IDLE_TTL_MS);
+    const ttl = sess.persistentProfile ? PERSISTENT_IDLE_TTL_MS : IDLE_TTL_MS;
+    sess.idleTimer = setTimeout(() => { void closeSession(sess.sessionId); }, ttl);
     sess.idleTimer.unref?.();
   }
 
@@ -563,25 +779,37 @@ export function createVisualBrowserManager({
     }
 
     const tab = sess.tabs.find(t => t.targetId === targetId);
+    const isStartUrl = u => typeof u === 'string' && u.startsWith('data:text/html');
     if (isPopup) {
       sess.isLocalStage = false;
+      sess.isStartPage = isStartUrl(tab?.url);
       sess.stageHtml = null;
       sess.highlight = null;
       sess.cursor = { ...sess.cursor, visible: false, clicking: false, label: null };
-      if (tab?.url && tab.url !== 'about:blank' && !tab.url.includes('/api/visual-browser/stage/')) {
+      if (sess.isStartPage) {
+        sess.url = 'about:blank';
+        sess.displayUrl = '';
+        sess.title = 'Automation Browser';
+      } else if (tab?.url && tab.url !== 'about:blank' && !tab.url.includes('/api/visual-browser/stage/')) {
         sess.url = tab.url;
         sess.displayUrl = tab.url;
       }
-      if (tab?.title) sess.title = tab.title;
+      if (!sess.isStartPage && tab?.title) sess.title = tab.title;
       addStep(sess, 'open', 'Opened new window', tab?.title || tab?.url || '');
     } else if (tab) {
-      const staged = tab.url.includes('/api/visual-browser/stage/');
+      const isStart = isStartUrl(tab.url);
+      const staged = tab.url.includes('/api/visual-browser/stage/') && !isStart;
       sess.isLocalStage = staged && Boolean(sess.stageHtml);
-      if (!staged && tab.url && tab.url !== 'about:blank') {
+      sess.isStartPage = isStart;
+      if (isStart) {
+        sess.url = 'about:blank';
+        sess.displayUrl = '';
+        sess.title = 'Automation Browser';
+      } else if (!staged && tab.url && tab.url !== 'about:blank') {
         sess.url = tab.url;
         sess.displayUrl = tab.url;
       }
-      if (tab.title) sess.title = tab.title;
+      if (!isStart && tab.title) sess.title = tab.title;
     }
 
     await cdp.send('Page.enable');
@@ -630,7 +858,16 @@ export function createVisualBrowserManager({
       const curTab = sess.tabs.find(t => t.targetId === targetId);
       if (curTab) curTab.url = frame.url;
       if (sess.isLocalStage) return;
+      if (frame.url.startsWith('data:text/html')) {
+        sess.isStartPage = true;
+        sess.url = 'about:blank';
+        sess.displayUrl = '';
+        sess.title = 'Automation Browser';
+        emit(sess, false);
+        return;
+      }
       if (frame.url === 'about:blank' || frame.url.includes('/api/visual-browser/stage/')) return;
+      sess.isStartPage = false;
       if (sess.url !== frame.url) {
         sess.url = frame.url;
         sess.displayUrl = frame.url;
@@ -645,7 +882,12 @@ export function createVisualBrowserManager({
           const curTab = sess.tabs.find(t => t.targetId === targetId);
           if (meta?.url) {
             if (curTab) curTab.url = meta.url;
-            if (!sess.isLocalStage && !meta.url.includes('/api/visual-browser/stage/')) {
+            if (meta.url.startsWith('data:text/html')) {
+              sess.isStartPage = true;
+              sess.url = 'about:blank';
+              sess.displayUrl = '';
+            } else if (!sess.isLocalStage && !meta.url.includes('/api/visual-browser/stage/')) {
+              sess.isStartPage = false;
               sess.url = meta.url;
               sess.displayUrl = meta.url;
             }
@@ -711,18 +953,15 @@ export function createVisualBrowserManager({
     if (sess.steps.length > 24) sess.steps.shift();
   }
 
-  async function spawnCdpSession(sess) {
-    const found = findBrowserImpl();
-    if (!found.found || !found.path) {
-      throw new Error('No Chrome, Microsoft Edge, or Chromium browser was found on this computer.');
-    }
-    const profileDir = mkdtempSync(join(tmpdir(), 'strata-vbrowser-'));
+  async function launchChromiumProcess(found, sess, profileDir, isPersistent) {
     sess.profileDir = profileDir;
+    sess.persistentProfile = isPersistent;
     const args = [
       '--headless=new',
       '--remote-debugging-port=0',
       '--remote-allow-origins=*',
       `--user-data-dir=${profileDir}`,
+      ...(isPersistent && process.platform === 'linux' ? ['--password-store=basic'] : []),
       `--window-size=${sess.viewport.width},${sess.viewport.height}`,
       '--no-first-run',
       '--no-default-browser-check',
@@ -740,30 +979,83 @@ export function createVisualBrowserManager({
       '--disable-gpu-sandbox',
       'about:blank',
     ];
-    const proc = spawn(found.path, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawnImpl(found.path, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     sess.proc = proc;
     sess.browserLog = '';                                  // the end of what the browser printed: said with a navigation that timed out
-    proc.stderr.on('data', chunk => { sess.browserLog = (sess.browserLog + chunk.toString('utf8')).slice(-2000); });
+    proc.stderr?.on('data', chunk => { sess.browserLog = (sess.browserLog + chunk.toString('utf8')).slice(-2000); });
 
-    const browserWsUrl = await new Promise((resolvePromise, rejectPromise) => {
-      let stderr = '', settled = false;
-      const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); clearInterval(poll); proc.stderr.off('data', onData); fn(value); };
-      const timer = setTimeout(() => finish(rejectPromise, new Error(`${found.name} did not open its DevTools port in time.`)), 15_000);
-      const onData = chunk => {
-        stderr += chunk.toString('utf8');
-        const m = stderr.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/[^\r\n]+)/i);
-        if (m) finish(resolvePromise, m[1].trim());
-      };
-      /* A browser with a pending update (Chrome or Edge that was updated while it kept running) hands the start over to a new process and the first one
-       * exits with code 0, so its stderr never says "DevTools listening". The browser always writes DevToolsActivePort into its profile folder: read that too. */
-      const poll = setInterval(() => { const url = readDevToolsPortFile(profileDir); if (url) finish(resolvePromise, url); }, 100);
-      proc.stderr.on('data', onData);
-      proc.once('error', err => finish(rejectPromise, err));
-      proc.once('exit', code => {
-        if (code === 0) return;                          /* a hand-over, not a failure: the port file or the timeout decides */
-        finish(rejectPromise, new Error(`${found.name} exited early (code ${code}).`));
+    try {
+      return await new Promise((resolvePromise, rejectPromise) => {
+        let stderr = '', settled = false;
+        const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); clearInterval(poll); proc.stderr?.off('data', onData); fn(value); };
+        const timer = setTimeout(() => finish(rejectPromise, new Error(`${found.name} did not open its DevTools port in time.`)), 15_000);
+        const onData = chunk => {
+          stderr += chunk.toString('utf8');
+          const m = stderr.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/[^\r\n]+)/i);
+          if (m) finish(resolvePromise, m[1].trim());
+        };
+        /* A browser with a pending update (Chrome or Edge that was updated while it kept running) hands the start over to a new process and the first one
+         * exits with code 0, so its stderr never says "DevTools listening". The browser always writes DevToolsActivePort into its profile folder: read that too. */
+        const poll = setInterval(() => { const url = readDevToolsPortFile(profileDir); if (url) finish(resolvePromise, url); }, 100);
+        proc.stderr?.on('data', onData);
+        proc.once('error', err => finish(rejectPromise, err));
+        proc.once('exit', code => {
+          if (code === 0) return;                          /* a hand-over, not a failure: the port file or the timeout decides */
+          const tail = stderr.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0] ?? '';
+          const err = new Error(tail ? `${found.name} exited early (code ${code}): ${tail}` : `${found.name} exited early (code ${code}).`);
+          err.exitCode = code;
+          finish(rejectPromise, err);
+        });
       });
-    });
+    } catch (err) {
+      if (proc.exitCode === null) {
+        try { proc.kill('SIGKILL'); } catch {}
+      }
+      if (sess.proc === proc) sess.proc = null;
+      throw err;
+    }
+  }
+
+  async function spawnCdpSession(sess) {
+    const found = findBrowserImpl();
+    if (!found.found || !found.path) {
+      throw new Error('No Chrome, Microsoft Edge, or Chromium browser was found on this computer.');
+    }
+
+    let browserWsUrl;
+    if (persistentProfileDir) {
+      const prep = await preparePersistentProfile(persistentProfileDir);
+      if (prep.status === 'busy-visible') {
+        const tempDir = mkdtempSync(join(tmpdir(), 'strata-vbrowser-'));
+        browserWsUrl = await launchChromiumProcess(found, sess, tempDir, false);
+      } else {
+        try {
+          browserWsUrl = await launchChromiumProcess(found, sess, persistentProfileDir, true);
+        } catch (err) {
+          if (err?.exitCode !== 21) throw err;
+          // Exit code 21 (RESULT_CODE_PROFILE_IN_USE): clean up any stale lock or orphaned headless
+          // Chromium once; if the persistent profile is still held by another browser, fall back cleanly
+          // to a fresh temporary profile so browsing never fails with code 21.
+          await sleep(250);
+          const retryPrep = await preparePersistentProfile(persistentProfileDir);
+          if (retryPrep.status === 'cleared-stale' || retryPrep.status === 'reaped-orphan' || retryPrep.status === 'clean') {
+            try {
+              browserWsUrl = await launchChromiumProcess(found, sess, persistentProfileDir, true);
+            } catch (retryErr) {
+              if (retryErr?.exitCode !== 21) throw retryErr;
+              const tempDir = mkdtempSync(join(tmpdir(), 'strata-vbrowser-'));
+              browserWsUrl = await launchChromiumProcess(found, sess, tempDir, false);
+            }
+          } else {
+            const tempDir = mkdtempSync(join(tmpdir(), 'strata-vbrowser-'));
+            browserWsUrl = await launchChromiumProcess(found, sess, tempDir, false);
+          }
+        }
+      }
+    } else {
+      const tempDir = mkdtempSync(join(tmpdir(), 'strata-vbrowser-'));
+      browserWsUrl = await launchChromiumProcess(found, sess, tempDir, false);
+    }
 
     const parsedBrowserWs = new URL(browserWsUrl);
     sess.cdpWsOrigin = `${parsedBrowserWs.protocol}//${parsedBrowserWs.host}`;
@@ -807,7 +1099,8 @@ export function createVisualBrowserManager({
       upsertTab(sess, info);
       if (info.targetId === sess.activeTargetId && !sess.isLocalStage) {
         let changed = false;
-        if (info.url && info.url !== 'about:blank' && !info.url.includes('/api/visual-browser/stage/') && sess.url !== info.url) {
+        if (info.url && info.url !== 'about:blank' && !info.url.startsWith('data:text/html') && !info.url.includes('/api/visual-browser/stage/') && sess.url !== info.url) {
+          sess.isStartPage = false;
           sess.url = info.url;
           sess.displayUrl = info.url;
           changed = true;
@@ -846,69 +1139,102 @@ export function createVisualBrowserManager({
     sess.initialTargetReady = true;
   }
 
+  function adoptPersistentSession(targetSessionId) {
+    if (!persistentProfileDir) return null;
+    const existing = [...sessions.values()].find(s => s.persistentProfile);
+    if (!existing) return null;
+    if (existing.sessionId !== targetSessionId) {
+      sessions.delete(existing.sessionId);
+      existing.sessionId = targetSessionId;
+      sessions.set(targetSessionId, existing);
+      const staged = stagePages.get(existing.stageToken);
+      if (staged) staged.sessionId = targetSessionId;
+      const startStaged = stagePages.get(existing.startPageToken);
+      if (startStaged) startStaged.sessionId = targetSessionId;
+    }
+    return existing;
+  }
+
   async function ensureSession(sessionId) {
-    const id = String(sessionId || 'default');
-    let sess = sessions.get(id);
-    if (!sess) {
-      while (sessions.size >= maxSessions) {
-        const oldest = [...sessions.values()].sort((a, b) => a.updatedAt - b.updatedAt)[0];
-        if (!oldest) break;
-        await closeSession(oldest.sessionId);
+    return runLifecycle(async () => {
+      if (nativeSignIn) {
+        throw new Error(`A native ${nativeSignIn.browserName || 'Chrome'} window is currently open for sign-in. Close that window when done so the Automation Browser can reconnect with your saved session.`);
       }
-      const stageToken = randomBytes(16).toString('hex');
-      sess = {
-        sessionId: id,
-        stageToken,
-        active: true,
-        status: 'browsing',
-        url: 'about:blank',
-        displayUrl: '',
-        title: 'Live Browser',
-        isLocalStage: false,
-        stageHtml: null,
-        viewport: { ...VIEWPORT_PRESETS.desktop },
-        cursor: { x: 640, y: 360, visible: false, label: null, clicking: false, clickSeq: 0 },
-        highlight: null,
-        frame: null,
-        frameSeq: 0,
-        firstFrameEmitted: false,
-        frameFlushTimer: null,
-        fallbackCaptureTimer: null,
-        tabs: [],
-        activeTargetId: null,
-        cdpOrigin: null,
-        cdpWsOrigin: null,
-        browserCdp: null,
-        initialTargetReady: false,
-        switchSeq: 0,
-        switchChain: Promise.resolve(),
-        steps: [],
-        consoleErrors: [],
-        updatedAt: Date.now(),
-        lastFrameEmitAt: 0,
-        cdp: null,
-        proc: null,
-        profileDir: null,
-        idleTimer: null,
-        screencastTimer: null,
-        screencastActive: false,
-        inputChain: Promise.resolve(),
-        starting: null,
-      };
-      sessions.set(id, sess);
-    }
-    sess.active = true;
-    touchIdle(sess);
-    if (!sess.cdp || sess.cdp.closed) {
-      if (!sess.starting) {
-        sess.starting = spawnCdpSession(sess).finally(() => { sess.starting = null; });
+      const id = String(sessionId || 'default');
+      let sess = sessions.get(id) ?? adoptPersistentSession(id);
+      if (!sess) {
+        while (sessions.size >= maxSessions) {
+          const oldest = [...sessions.values()].sort((a, b) => a.updatedAt - b.updatedAt)[0];
+          if (!oldest) break;
+          await closeSession(oldest.sessionId);
+        }
+        const stageToken = randomBytes(16).toString('hex');
+        const startPageToken = randomBytes(16).toString('hex');
+        sess = {
+          sessionId: id,
+          stageToken,
+          startPageToken,
+          active: true,
+          status: 'browsing',
+          url: 'about:blank',
+          displayUrl: '',
+          title: persistentProfileDir ? 'Automation Browser' : 'Live Browser',
+          isLocalStage: false,
+          isStartPage: false,
+          persistentProfile: Boolean(persistentProfileDir),
+          stageHtml: null,
+          viewport: { ...VIEWPORT_PRESETS.desktop },
+          cursor: { x: 640, y: 360, visible: false, label: null, clicking: false, clickSeq: 0 },
+          highlight: null,
+          frame: null,
+          frameSeq: 0,
+          firstFrameEmitted: false,
+          frameFlushTimer: null,
+          fallbackCaptureTimer: null,
+          tabs: [],
+          activeTargetId: null,
+          cdpOrigin: null,
+          cdpWsOrigin: null,
+          browserCdp: null,
+          initialTargetReady: false,
+          switchSeq: 0,
+          switchChain: Promise.resolve(),
+          steps: [],
+          consoleErrors: [],
+          updatedAt: Date.now(),
+          lastFrameEmitAt: 0,
+          cdp: null,
+          proc: null,
+          profileDir: null,
+          idleTimer: null,
+          screencastTimer: null,
+          screencastActive: false,
+          inputChain: Promise.resolve(),
+          starting: null,
+        };
+        sessions.set(id, sess);
       }
-      await sess.starting;
-    } else {
-      await sess.switchChain;
-      await ensureScreencast(sess);
-    }
-    return sess;
+      sess.active = true;
+      touchIdle(sess);
+      if (!sess.cdp || sess.cdp.closed) {
+        if (!sess.starting) {
+          sess.starting = spawnCdpSession(sess).finally(() => { sess.starting = null; });
+        }
+        try {
+          await sess.starting;
+        } catch (err) {
+          if (!sess.cdp || sess.cdp.closed) {
+            sess.active = false;
+            if (sessions.get(sess.sessionId) === sess) sessions.delete(sess.sessionId);
+          }
+          throw err;
+        }
+      } else {
+        await sess.switchChain;
+        await ensureScreencast(sess);
+      }
+      return sess;
+    });
   }
 
   async function captureFrame(sess) {
@@ -1086,6 +1412,7 @@ export function createVisualBrowserManager({
   async function openStageHtml(sess, { html, title = 'HTML Preview', filePath = null, stepLabel = 'Loaded HTML preview' }) {
     stagePages.set(sess.stageToken, { sessionId: sess.sessionId, html: String(html), title });
     sess.isLocalStage = true;
+    sess.isStartPage = false;
     sess.stageHtml = String(html);
     sess.displayUrl = filePath ? String(filePath) : `${title}.html`;
     sess.title = title;
@@ -1103,7 +1430,18 @@ export function createVisualBrowserManager({
     return snap;
   }
 
-  async function closeSession(sessionId) {
+  async function waitProcessExit(proc, timeoutMs) {
+    if (!proc || proc.exitCode !== null || proc.killed) return;
+    await new Promise(resolvePromise => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; clearTimeout(t); proc.off('exit', finish); resolvePromise(); } };
+      const t = setTimeout(finish, timeoutMs);
+      t.unref?.();
+      proc.once('exit', finish);
+    });
+  }
+
+  async function closeSession(sessionId, { silent = false } = {}) {
     const sess = sessions.get(String(sessionId));
     if (!sess) return;
     sessions.delete(String(sessionId));
@@ -1117,30 +1455,140 @@ export function createVisualBrowserManager({
     sess.status = 'idle';
     sess.highlight = null;
     sess.cursor = { ...sess.cursor, visible: false, clicking: false, label: null };
+    const closeTimeout = sess.persistentProfile ? 1500 : 400;
     if (sess.browserCdp && !sess.browserCdp.closed) {
-      try { await sess.browserCdp.call('Browser.close', {}, 400); } catch {}
+      try { await sess.browserCdp.call('Browser.close', {}, closeTimeout); } catch {}
     } else if (sess.cdp && !sess.cdp.closed) {
-      try { await sess.cdp.call('Browser.close', {}, 400); } catch {}
+      try { await sess.cdp.call('Browser.close', {}, closeTimeout); } catch {}
     }
     try { sess.cdp?.close(); } catch {}
     try { sess.browserCdp?.close(); } catch {}
     if (sess.proc) {
+      if (sess.persistentProfile) {
+        // Give Chromium a moment to flush SQLite cookie/storage files cleanly before signaling.
+        await waitProcessExit(sess.proc, 1800);
+      }
       const pid = sess.proc.pid;
-      try { sess.proc.kill(); } catch {}
-      if (process.platform === 'win32' && Number.isInteger(pid) && pid > 0 && sess.proc.exitCode === null) {
-        let alive = false;
-        try { process.kill(pid, 0); alive = true; } catch { alive = false; }
-        if (alive) {
-          try { spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 }); } catch {}
+      if (sess.proc.exitCode === null) {
+        try { sess.proc.kill(); } catch {}
+        await waitProcessExit(sess.proc, sess.persistentProfile ? 900 : 400);
+      }
+      if (sess.proc.exitCode === null) {
+        if (process.platform === 'win32' && Number.isInteger(pid) && pid > 0) {
+          let alive = false;
+          try { process.kill(pid, 0); alive = true; } catch { alive = false; }
+          if (alive) {
+            try { spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 }); } catch {}
+          }
+        } else {
+          try { sess.proc.kill('SIGKILL'); } catch {}
+          await waitProcessExit(sess.proc, 500);
         }
       }
     }
     if (sess.profileDir) {
-      const userDataDir = sess.profileDir;
-      setTimeout(() => { try { rmSync(userDataDir, { recursive: true, force: true }); } catch {} }, 800).unref?.();
-      setTimeout(() => { try { rmSync(userDataDir, { recursive: true, force: true }); } catch {} }, 3000).unref?.();
+      if (sess.persistentProfile) {
+        try { rmSync(join(sess.profileDir, 'DevToolsActivePort'), { force: true }); } catch {}
+        if (!sess.proc || sess.proc.exitCode !== null) {
+          await preparePersistentProfile(sess.profileDir, { reapOrphanHeadless: false }).catch(() => {});
+        }
+      } else {
+        const userDataDir = sess.profileDir;
+        setTimeout(() => { try { rmSync(userDataDir, { recursive: true, force: true }); } catch {} }, 800).unref?.();
+        setTimeout(() => { try { rmSync(userDataDir, { recursive: true, force: true }); } catch {} }, 3000).unref?.();
+      }
     }
-    emit(sess, false);
+    if (!silent) emit(sess, false);
+  }
+
+  async function stopNativeSignIn({ emitInactive = false } = {}) {
+    const cur = nativeSignIn;
+    if (!cur) return null;
+    nativeSignIn = null;
+    const proc = cur.proc;
+    if (proc && proc.exitCode === null) {
+      try { proc.kill(); } catch {}
+      await waitProcessExit(proc, 2000);
+      if (process.platform === 'win32' && Number.isInteger(proc.pid) && proc.pid > 0 && proc.exitCode === null) {
+        try { spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 }); } catch {}
+      }
+    }
+    if (emitInactive) {
+      publish({
+        sessionId: cur.sessionId,
+        active: false,
+        status: 'idle',
+        url: 'about:blank',
+        displayUrl: '',
+        title: 'Automation Browser',
+        isLocalStage: false,
+        isStartPage: false,
+        persistent: true,
+        nativeSignIn: null,
+        stageHtml: null,
+        viewport: { ...VIEWPORT_PRESETS.desktop },
+        cursor: { x: 640, y: 360, visible: false, label: null, clicking: false, clickSeq: 0 },
+        highlight: null,
+        tabs: [],
+        activeTabId: null,
+        steps: [],
+        consoleErrors: [],
+        updatedAt: Date.now(),
+      });
+    }
+    return cur;
+  }
+
+  const startPageDataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(renderAutomationStartHtml())}`;
+
+  async function openInteractiveImpl(sessionId, { url = null, workspacePath = null } = {}) {
+    if (nativeSignIn) {
+      nativeSignIn.sessionId = String(sessionId || nativeSignIn.sessionId);
+      const view = nativeSignInView(nativeSignIn.sessionId);
+      if (view) publish(view);
+      return view;
+    }
+    const sess = await ensureSession(sessionId);
+    const raw = String(url ?? '').trim();
+    if (raw) {
+      const checked = validateBrowserTarget(raw, {
+        hostPort: typeof hostPort === 'function' ? hostPort() : hostPort,
+        forbiddenPorts: typeof forbiddenPorts === 'function' ? forbiddenPorts() : forbiddenPorts,
+        workspacePath,
+      });
+      sess.isLocalStage = false;
+      sess.isStartPage = false;
+      sess.stageHtml = null;
+      sess.url = checked.url;
+      sess.displayUrl = checked.displayUrl;
+      sess.status = 'browsing';
+      sess.consoleErrors = [];
+      sess.highlight = null;
+      sess.cursor = { ...sess.cursor, visible: false, clicking: false, label: null };
+      emit(sess, false);
+      await navigate(sess, checked.url);
+      await waitForLoad(sess, 9000);
+      try {
+        const meta = await evaluate(sess, '({ url: location.href, title: document.title })');
+        if (meta?.url) { sess.url = meta.url; sess.displayUrl = meta.url; }
+        if (meta?.title) sess.title = meta.title;
+      } catch { /* ignore */ }
+    } else if (!sess.navigated || sess.url === 'about:blank') {
+      sess.isLocalStage = false;
+      sess.isStartPage = true;
+      sess.stageHtml = null;
+      sess.url = 'about:blank';
+      sess.displayUrl = '';
+      sess.title = 'Automation Browser';
+      sess.status = 'browsing';
+      sess.highlight = null;
+      sess.cursor = { ...sess.cursor, visible: false, clicking: false, label: null };
+      await navigate(sess, startPageDataUrl);
+      await waitForLoad(sess, 4000);
+    }
+    await captureFrame(sess);
+    emit(sess, true);
+    return publicView(sess, true);
   }
 
   return {
@@ -1153,17 +1601,144 @@ export function createVisualBrowserManager({
     },
 
     getState(sessionId) {
+      if (nativeSignIn && String(sessionId) === nativeSignIn.sessionId) {
+        return nativeSignInView(sessionId);
+      }
       const sess = sessions.get(String(sessionId));
       return sess ? publicView(sess, true) : null;
     },
 
+    hasActiveSession(sessionId) {
+      if (nativeSignIn) return true;
+      const direct = sessions.get(String(sessionId));
+      if (direct?.active) return true;
+      if (!persistentProfileDir) return false;
+      return [...sessions.values()].some(s => s.persistentProfile && s.active && !s.isStartPage && s.url && s.url !== 'about:blank');
+    },
+
+    openInteractive(sessionId, opts) {
+      return openInteractiveImpl(sessionId, opts);
+    },
+
+    async openNativeSignIn(sessionId, { url = null, workspacePath = null } = {}) {
+      if (!persistentProfileDir) {
+        throw new Error('Persistent Automation Browser profile is not configured.');
+      }
+      const id = String(sessionId || 'default');
+      if (nativeSignIn) {
+        nativeSignIn.sessionId = id;
+        const view = nativeSignInView(id);
+        if (view) publish(view);
+        return view;
+      }
+      const found = findBrowserImpl();
+      if (!found.found || !found.path) {
+        throw new Error('No Chrome, Microsoft Edge, or Chromium browser was found on this computer.');
+      }
+
+      const existing = sessions.get(id) ?? [...sessions.values()].find(s => s.persistentProfile) ?? null;
+      let targetUrl = 'https://accounts.google.com';
+      let returnUrl = null;
+      const raw = String(url ?? '').trim();
+      if (raw) {
+        const checked = validateBrowserTarget(raw, {
+          hostPort: typeof hostPort === 'function' ? hostPort() : hostPort,
+          forbiddenPorts: typeof forbiddenPorts === 'function' ? forbiddenPorts() : forbiddenPorts,
+          workspacePath,
+        });
+        targetUrl = checked.url;
+        returnUrl = checked.url;
+      } else if (existing && !existing.isLocalStage && !existing.isStartPage && existing.url && /^https?:\/\//i.test(existing.url)) {
+        targetUrl = existing.url;
+        returnUrl = existing.url;
+      }
+
+      // Cleanly close any headless CDP instance first so Chromium releases the profile lock and flushes cookies.
+      await runLifecycle(async () => {
+        const persistentIds = [...sessions.values()].filter(s => s.persistentProfile).map(s => s.sessionId);
+        for (const sid of persistentIds) {
+          await closeSession(sid, { silent: true });
+        }
+        await preparePersistentProfile(persistentProfileDir);
+      });
+
+      // Launch the real, unmodified browser window with NO headless or remote-debugging flags so Google Sign-In,
+      // passkeys, 2FA, and strict SSO work natively.
+      const args = [
+        `--user-data-dir=${persistentProfileDir}`,
+        '--no-first-run',
+        '--no-default-browser-check',
+        ...(process.platform === 'linux' ? ['--password-store=basic'] : []),
+        targetUrl,
+      ];
+      const proc = spawnImpl(found.path, args, { stdio: 'ignore', detached: false });
+      const state = {
+        sessionId: id,
+        proc,
+        returnUrl,
+        browserName: found.name || 'Chrome',
+        startedAt: Date.now(),
+        reconnecting: false,
+      };
+      nativeSignIn = state;
+
+      const view = nativeSignInView(id);
+      if (view) publish(view);
+
+      proc.once('exit', () => {
+        if (nativeSignIn !== state || state.reconnecting) return;
+        nativeSignIn = null;
+        // Reconnect the embedded Automation Browser automatically with the freshly saved cookies/logins.
+        setTimeout(() => {
+          void openInteractiveImpl(state.sessionId, { url: state.returnUrl }).catch(() => {});
+        }, 250).unref?.();
+      });
+
+      return view;
+    },
+
+    async finishNativeSignIn(sessionId) {
+      const id = String(sessionId || nativeSignIn?.sessionId || 'default');
+      const cur = nativeSignIn;
+      if (!cur) {
+        return openInteractiveImpl(id);
+      }
+      cur.reconnecting = true;
+      const returnUrl = cur.returnUrl;
+      await stopNativeSignIn({ emitInactive: false });
+      await sleep(200);
+      return openInteractiveImpl(id, { url: returnUrl });
+    },
+
+    async clearProfile() {
+      await stopNativeSignIn({ emitInactive: true });
+      const persistentIds = [...sessions.values()].filter(s => s.persistentProfile).map(s => s.sessionId);
+      for (const sid of persistentIds) {
+        await closeSession(sid);
+      }
+      if (persistentProfileDir && existsSync(persistentProfileDir)) {
+        for (let attempt = 0; attempt < 5; attempt++) {
+          try {
+            rmSync(persistentProfileDir, { recursive: true, force: true });
+            if (!existsSync(persistentProfileDir)) break;
+          } catch { /* wait briefly for OS handles to release */ }
+          await sleep(180);
+        }
+      }
+      return { cleared: true };
+    },
+
     async close(sessionId) {
+      if (!sessionId || (nativeSignIn && String(sessionId) === nativeSignIn.sessionId)) {
+        await stopNativeSignIn({ emitInactive: true });
+      }
       if (sessionId) await closeSession(sessionId);
       else await Promise.allSettled([...sessions.keys()].map(id => closeSession(id)));
     },
 
     async interact(sessionId, input = {}) {
-      const sess = sessions.get(String(sessionId));
+      const id = String(sessionId);
+      const sess = sessions.get(id) ?? adoptPersistentSession(id);
       if (!sess || !sess.active || !sess.cdp || sess.cdp.closed) {
         throw new Error('No active browser session to interact with.');
       }
@@ -1271,6 +1846,45 @@ export function createVisualBrowserManager({
             await sess.cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id });
           }
           fallbackDelayMs = 260;
+        } else if (type === 'forward') {
+          const hist = await sess.cdp.send('Page.getNavigationHistory', {});
+          const idx = Number(hist?.currentIndex ?? 0);
+          const entry = Array.isArray(hist?.entries) && idx + 1 < hist.entries.length ? hist.entries[idx + 1] : null;
+          if (entry?.id !== undefined) {
+            await sess.cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+          }
+          fallbackDelayMs = 260;
+        } else if (type === 'navigate') {
+          const checked = validateBrowserTarget(input.url, {
+            hostPort: typeof hostPort === 'function' ? hostPort() : hostPort,
+            forbiddenPorts: typeof forbiddenPorts === 'function' ? forbiddenPorts() : forbiddenPorts,
+          });
+          sess.isLocalStage = false;
+          sess.isStartPage = false;
+          sess.stageHtml = null;
+          sess.url = checked.url;
+          sess.displayUrl = checked.displayUrl;
+          sess.status = 'browsing';
+          sess.consoleErrors = [];
+          sess.highlight = null;
+          emit(sess, false);
+          await navigate(sess, checked.url);
+          fallbackDelayMs = 450;
+        } else if (type === 'newTab') {
+          let targetUrl = startPageDataUrl;
+          if (input.url && String(input.url).trim()) {
+            const checked = validateBrowserTarget(input.url, {
+              hostPort: typeof hostPort === 'function' ? hostPort() : hostPort,
+              forbiddenPorts: typeof forbiddenPorts === 'function' ? forbiddenPorts() : forbiddenPorts,
+            });
+            targetUrl = checked.url;
+          }
+          if (sess.browserCdp && !sess.browserCdp.closed) {
+            await sess.browserCdp.send('Target.createTarget', { url: targetUrl });
+            await sleep(80);
+            await sess.switchChain;
+          }
+          fallbackDelayMs = 220;
         } else if (type === 'switchTab') {
           const targetId = String(input.targetId ?? '').trim();
           if (targetId && sess.tabs.some(t => t.targetId === targetId)) {
@@ -1334,6 +1948,13 @@ export function createVisualBrowserManager({
         return { snapshot: snap, text: formatSnapshotForModel(snap, sess.consoleErrors) };
       }
       const raw = String(url ?? '').trim();
+      if (raw.toLowerCase() === 'current' || raw.toLowerCase() === 'current_page') {
+        if (sess.url && sess.url !== 'about:blank' && !sess.isStartPage) {
+          const snap = await takeSnapshot(sess);
+          return { snapshot: snap, text: formatSnapshotForModel(snap, sess.consoleErrors) };
+        }
+        throw new Error('No website is open in the Automation Browser yet. Pass a URL to open, or ask the user to navigate to a site first.');
+      }
       if (workspacePath && raw && !/^https?:\/\//i.test(raw)) {
         const root = realpathSync(workspacePath);
         const candidate = resolve(root, raw);
@@ -1352,6 +1973,7 @@ export function createVisualBrowserManager({
         workspacePath,
       });
       sess.isLocalStage = false;
+      sess.isStartPage = false;
       sess.stageHtml = null;
       sess.url = checked.url;
       sess.displayUrl = checked.displayUrl;

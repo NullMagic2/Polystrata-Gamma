@@ -124,11 +124,11 @@ function classifyStep(
       badge,
     };
   }
-  if (/^(?:generating|writing answer)\b/i.test(lower)) {
+  if (/^(?:generating|writing (?:the )?answer)\b/i.test(lower)) {
     return {
       kind: 'write',
       icon: 'pencil',
-      title: isLiveLast ? 'Writing answer…' : 'Wrote answer',
+      title: isLiveLast ? 'Writing the answer…' : 'Writing the answer',
       badge,
     };
   }
@@ -261,12 +261,19 @@ export function hasMeaningfulWorkSteps(steps: readonly WorkLogStep[] | undefined
   });
 }
 
+// Completed steps lose the live ellipsis, but the catalog may only have the live label.
+export function workStepTitle(title: string, translate: (key: string) => string): string {
+  const text = translate(title);
+  if (text !== title || title.endsWith('…')) return text;
+  return translate(title + '…').replace(/(?:…|\.{3})$/, '').trimEnd();
+}
+
 /** Compact step duration formatter (`0.8s`, `23s`, `1m 12s`). */
-export function formatStepDuration(ms: number | undefined): string {
+export function formatStepDuration(ms: number | undefined, locale = 'en'): string {
   if (!ms || !Number.isFinite(ms) || ms < 250) return '';
   if (ms < 10_000) {
     const tenths = Math.round(ms / 100) / 10;
-    return Number.isInteger(tenths) ? `${tenths}s` : `${tenths.toFixed(1)}s`;
+    return Number.isInteger(tenths) ? `${tenths}s` : `${tenths.toLocaleString(locale)}s`;
   }
   const secs = Math.round(ms / 1000);
   if (secs < 60) return `${secs}s`;

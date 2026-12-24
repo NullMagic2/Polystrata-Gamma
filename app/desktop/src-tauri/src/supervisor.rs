@@ -7,15 +7,9 @@
 //!   shell    (this module; no GTK, no WebKit)  starts the host, writes the session file, starts the window process, and watches both
 //!   window   (`--window-child`; Tauri + WebKitGTK) shows the page, registers the app updater with the host, and nothing else
 //!
-//! If the window process dies for any reason except the person closing the window (a signal such as SIGSEGV, an abort, a failed
-//! start, a missing library), the shell keeps the host running, tells the host to open the page in the default browser and to
-//! show one notification, and prints the same sentence on the terminal. This is "browser mode"; `--browser` or STRATA_UI=browser
-//! starts in it on purpose. In browser mode closing the tab does not stop the engine: the page has "Quit PolyStrata", and `--quit`
-//! ends a running PolyStrata from the command line. The host listens on 127.0.0.1 only (the shell sets STRATA_BIND itself).
-//!
-//! The session file (`~/.strata/app-session.json`, mode 0600: process id, port, the secret only this user can read, the mode) is how
-//! a second start finds the first one: it focuses the window (window mode) or opens another tab (browser mode) instead of
-//! starting a second host.
+//! A failed window is replaced against the same host. If the display is still unavailable, a later launch
+//! can reconnect from the new desktop session. Only --browser or STRATA_UI=browser opens a browser.
+//! The private session file locates the original host across launches.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -25,7 +19,7 @@ use std::time::{Duration, Instant};
 use crate::desktoplog::{self, say, Log, Ring};
 use crate::renderer_choice;
 
-pub const BROWSER_NOTICE: &str = "PolyStrata opened in your browser because the app window couldn't start on this computer.";
+const WINDOW_NOTICE: &str = "The desktop window could not open. Your session is still running. Launch Polystrata-γ again to reconnect.";
 
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -140,7 +134,7 @@ pub fn remove_session(only_if_pid: u32) {
     }
 }
 
-fn pid_alive(pid: u32) -> bool {
+pub(crate) fn pid_alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
         std::path::Path::new(&format!("/proc/{pid}")).exists()
@@ -182,9 +176,9 @@ fn opened(answer: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(body.trim()).ok().and_then(|v| v["opened"].as_bool()).unwrap_or(false)
 }
 
-/// Tell the host: everyone uses a browser tab now (and open it, and show `notice`). Prints what happened.
-pub fn switch_host_to_browser(port: u16, token: &str, reason: &str, notice: &str) {
-    let body = serde_json::json!({ "mode": "browser", "reason": reason, "notice": notice, "open": true });
+/// Open browser mode only when the user explicitly requests it.
+fn switch_host_to_browser(port: u16, token: &str) {
+    let body = serde_json::json!({ "mode": "browser", "reason": "chosen", "open": true });
     match host_post(port, token, "/api/control/ui", &body) {
         Ok(answer) => {
             if !opened(&answer) {
@@ -388,18 +382,29 @@ pub fn restart_after_update() -> i32 {
 
 // ------------------------------------------------------------------------------------------------ the shell
 
-fn spawn_window(port: u16, token: &str) -> std::io::Result<Child> {
-    let exe = std::env::current_exe()?;
-    let mut cmd = Command::new(exe);
-    renderer_choice::configure_window(&mut cmd, false);
+fn window_command(port: u16, token: &str, software: bool) -> std::io::Result<Command> {
+    let mut cmd = Command::new(std::env::current_exe()?);
+    renderer_choice::configure_window(&mut cmd, software);
     cmd.arg("--window-child")
         .env("STRATA_WINDOW_PORT", port.to_string())
         .env("STRATA_SHUTDOWN_TOKEN", token)
         .env(SHELL_PID_ENV, std::process::id().to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
+        .stdin(Stdio::null());
+    Ok(cmd)
+}
+
+/// A lost desktop connection can happen hours after startup. Reconnect normally in that case.
+/// A window that fails during startup gets one software attempt, never an endless restart loop.
+fn retry_renderer(starting: bool, software: bool) -> Option<bool> {
+    match (starting, software) {
+        (false, _) => Some(false),
+        (true, false) => Some(true),
+        (true, true) => None,
+    }
+}
+
+fn notify_window_failure() {
+    let _ = Command::new("notify-send").args(["Polystrata-γ", WINDOW_NOTICE]).status();
 }
 
 /// `--quit`: end a running PolyStrata (the window, the host, the engines it started) and wait for it.
@@ -428,27 +433,30 @@ pub fn quit_running() -> i32 {
     1
 }
 
-/// A second start while PolyStrata already runs: focus the window, or open another tab. Starts no second host.
+/// The current launch decides how to display the session, even for an old browser fallback.
 fn join_running(s: &Session, browser: bool) -> i32 {
-    if browser || s.mode == "browser" {
-        println!("PolyStrata is already running. Opening it in your browser.");
+    if browser {
         open_page_only(s.port, &s.token);
         return 0;
     }
-    // window mode: the window process's single-instance check brings the open window forward and exits at once
-    match spawn_window(s.port, &s.token).and_then(|mut c| c.wait()) {
-        Ok(status) if status.success() => 0,
-        Ok(status) => {
-            eprintln!("[strata] The app window stopped ({}). Opening PolyStrata in your browser.", describe_exit(&status));
-            open_page_only(s.port, &s.token);
-            0
+    // The single-instance plugin focuses an existing window and exits without opening a new one.
+    let mut software = false;
+    loop {
+        let started = Instant::now();
+        match window_command(s.port, &s.token, software).and_then(|mut cmd| cmd.status()) {
+            Ok(status) if status.success() => return 0,
+            Ok(status) => eprintln!("[strata] The app window stopped ({}).", describe_exit(&status)),
+            Err(e) => {
+                eprintln!("[strata] Could not start the app window ({e}).");
+                break;
+            }
         }
-        Err(e) => {
-            eprintln!("[strata] could not start the app window ({e}). Opening PolyStrata in your browser.");
-            open_page_only(s.port, &s.token);
-            0
-        }
+        let Some(next) = retry_renderer(started.elapsed() < renderer_choice::STARTUP, software) else { break };
+        software = next;
     }
+    eprintln!("[strata] {WINDOW_NOTICE}");
+    notify_window_failure();
+    1
 }
 
 /// Start a child with its output copied to the terminal, the log and a ring (for the crash log).
@@ -464,8 +472,8 @@ fn spawn_logged(cmd: &mut Command, who: &'static str, ring: &Ring, log: &Log) ->
     Ok(child)
 }
 
-/// The window process died without being closed: say so in plain words, write the crash log, move everyone to the browser.
-fn window_failed(why: &str, window_pid: u32, window_ring: &Ring, host_ring: &Ring, log: &Log, port: u16, token: &str) {
+/// Keep the host reachable for a later desktop launch if the display is still unavailable.
+fn window_failed(why: &str, window_pid: u32, window_ring: &Ring, host_ring: &Ring, log: &Log) {
     say(log, &format!("The app window crashed ({why})."));
     // let the copy threads read the last lines the dead process wrote
     std::thread::sleep(Duration::from_millis(300));
@@ -473,8 +481,8 @@ fn window_failed(why: &str, window_pid: u32, window_ring: &Ring, host_ring: &Rin
         Some(path) => say(log, &format!("The crash log is {}. To collect the logs for us: {} --save-logs", path.display(), command_name())),
         None => say(log, &format!("The crash log could not be written. To collect the logs for us: {} --save-logs", command_name())),
     }
-    say(log, BROWSER_NOTICE);
-    switch_host_to_browser(port, token, "window-failed", BROWSER_NOTICE);
+    say(log, WINDOW_NOTICE);
+    notify_window_failure();
 }
 
 /// The shell. Returns the process exit code.
@@ -548,26 +556,21 @@ pub fn run(opts: &Options) -> i32 {
     write_session(&Session { pid: me, port, token: token.clone(), mode: mode.into() });
 
     let start_window = |software: bool, ring: &Ring| {
-        let mut c = Command::new(std::env::current_exe()?);
-        c.arg("--window-child").env("STRATA_WINDOW_PORT", port.to_string()).env("STRATA_SHUTDOWN_TOKEN", &token)
-            .env(SHELL_PID_ENV, me.to_string()).stdin(Stdio::null());
-        renderer_choice::configure_window(&mut c, software);
-        spawn_logged(&mut c, "window", ring, &log)
+        spawn_logged(&mut window_command(port, &token, software)?, "window", ring, &log)
     };
     let mut window: Option<Child> = None;
-    let mut retried = false;
+    let mut software = false;
     let mut started_at = Instant::now();
     if opts.browser {
         say(&log, &browser_chosen_line(port));
-        switch_host_to_browser(port, &token, "chosen", "");
+        switch_host_to_browser(port, &token);
     } else {
         log.line("shell", "Window rendering: automatic WebKit selection");
         let started = start_window(false, &window_ring);
         match started {
             Ok(c) => window = Some(c),
             Err(e) => {
-                window_failed(&format!("it could not be started: {e}"), 0, &window_ring, &host_ring, &log, port, &token);
-                write_session(&Session { pid: me, port, token: token.clone(), mode: "browser".into() });
+                window_failed(&format!("it could not be started: {e}"), 0, &window_ring, &host_ring, &log);
             }
         }
     }
@@ -605,19 +608,18 @@ pub fn run(opts: &Options) -> i32 {
             crate::stop_host_child(&mut host, Some(port), Some(&token));
             break 0;
         }
-        if starting && !retried {
-            retried = true;
-            say(&log, &format!("Window startup failed ({}). Retrying once with software rendering.", describe_exit(&status)));
+        if let Some(next) = retry_renderer(starting, software) {
+            software = next;
+            let action = if software { "Retrying once with software rendering" } else { "Reopening the desktop window" };
+            say(&log, &format!("Window stopped ({}). {action}.", describe_exit(&status)));
             window_ring = Ring::default();
             started_at = Instant::now();
-            match start_window(true, &window_ring) {
+            match start_window(software, &window_ring) {
                 Ok(child) => { window = Some(child); continue; }
-                Err(e) => say(&log, &format!("Could not start the software window: {e}")),
+                Err(e) => say(&log, &format!("Could not start the replacement window: {e}")),
             }
         }
-        // The window stopped without being closed: keep PolyStrata running and move to the browser.
-        window_failed(&describe_exit(&status), window_pid, &window_ring, &host_ring, &log, port, &token);
-        write_session(&Session { pid: me, port, token: token.clone(), mode: "browser".into() });
+        window_failed(&describe_exit(&status), window_pid, &window_ring, &host_ring, &log);
     };
     remove_session(me);
     code
@@ -647,8 +649,15 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_message_is_the_plain_sentence_and_names_the_way_out() {
-        assert_eq!(BROWSER_NOTICE, "PolyStrata opened in your browser because the app window couldn't start on this computer.");
+    fn a_late_disconnect_reopens_the_window_and_startup_retries_are_bounded() {
+        assert_eq!(retry_renderer(false, false), Some(false));
+        assert_eq!(retry_renderer(false, true), Some(false));
+        assert_eq!(retry_renderer(true, false), Some(true));
+        assert_eq!(retry_renderer(true, true), None);
+    }
+
+    #[test]
+    fn explicit_browser_mode_names_the_way_out() {
         let line = browser_chosen_line(47831);
         assert!(line.contains("http://127.0.0.1:47831/") && line.contains("--quit") && line.contains("Quit PolyStrata"));
         assert!(open_by_hand_line(47831).contains("127.0.0.1:47831"));

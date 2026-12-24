@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { tr } from '../lib/i18n';
+import { localeTag, tr } from '../lib/i18n';
 import type { ChatMessage } from '../lib/types';
 import { atBottom, lastReasoningLine, thoughtDuration } from '../lib/reasoning';
-import { formatStepDuration, hasMeaningfulWorkSteps, type WorkLogStep } from '../lib/work-log';
+import { workStepTitle, formatStepDuration, hasMeaningfulWorkSteps, type WorkLogStep } from '../lib/work-log';
 import { Icon } from './ui';
 
 /**
@@ -50,7 +50,7 @@ export function ReasoningBlock({
       {liveTook ? <span className="rz__time">{liveTook}</span> : null}
       <Icon name="chevron" size={12} className="rz__chev"/>
       {!thinking && actionSteps.length > 0 ? (
-        <span className="rz__steps">{tr(actionSteps.length === 1 ? '1 step' : '{0} steps', [actionSteps.length])}</span>
+        <span className="rz__steps">{' '}{tr(actionSteps.length === 1 ? '1 step' : '{0} steps', [actionSteps.length])}</span>
       ) : null}
     </summary>
     <div className="rz__panel">
@@ -59,9 +59,9 @@ export function ReasoningBlock({
           {tr(actionSteps.map(step => (
             <li key={step.key} className="rz__stepitem">
               <Icon name={step.icon} size={12}/>
-              <span>{tr(step.title)}</span>
+              <span>{workStepTitle(step.title, tr)}</span>
               {step.badge ? <code className="rz__stepbadge">{tr(step.badge)}</code> : null}
-              {step.durationMs ? <span className="rz__stepdur">{formatStepDuration(step.durationMs)}</span> : null}
+              {step.durationMs ? <span className="rz__stepdur">{' '}{formatStepDuration(step.durationMs, localeTag())}</span> : null}
             </li>
           )))}
         </ol>

@@ -8,6 +8,7 @@ import { tr } from '../lib/i18n';
 import { useEffect, useState } from 'react';
 import { useImeKeys } from '../lib/ime-keys';
 import { api } from '../lib/client';
+import { clearAutomationBrowserProfile } from '../lib/browser-view';
 import { pushToast } from '../lib/store';
 import { Btn, Dialog, ErrorNotice, Field, Icon, Select } from './ui';
 
@@ -35,7 +36,7 @@ export interface CustomTool {
 }
 export interface ToolsState {
   groups: ToolGroup[];
-  search: { provider: 'builtin' | 'exa' | 'perplexity' | 'deepseek'; keySet: boolean };
+  search: { provider: 'builtin' | 'tavily' | 'brave' | 'searxng' | 'exa' | 'perplexity' | 'deepseek'; keySet: boolean; url?: string };
   /** Skip the once-per-chat question before the first web search or page in Manual mode. Off unless the person turned it on. */
   webWithoutAsking: boolean;
   browser: { enabled: boolean; found: boolean; name: string | null; missing?: 'component' };
@@ -53,6 +54,9 @@ const AREAS: { id: ToolGroup['area']; title: string }[] = [
 ];
 const SEARCH_CHOICES = [
   { value: 'builtin', label: 'DuckDuckGo (no key)' },
+  { value: 'tavily', label: 'Tavily (your own key)' },
+  { value: 'brave', label: 'Brave Search (your own key)' },
+  { value: 'searxng', label: 'Local SearXNG (no key)' },
   { value: 'exa', label: 'Exa (your own key)' },
   { value: 'perplexity', label: 'Perplexity (your own key)' },
   { value: 'deepseek', label: 'DeepSeek (your own key)' },
@@ -80,15 +84,22 @@ export function SettingsTools({ preview }: { preview?: ToolsState }) {
   const [state, setState] = useState<ToolsState | null>(preview ?? null);
   const [error, setError] = useState('');
   const [key, setKey] = useState('');
+  const [searxngUrl, setSearxngUrl] = useState(preview?.search.url ?? '');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [formError, setFormError] = useState('');
   const [remove, setRemove] = useState<CustomTool | null>(null);
   const [busy, setBusy] = useState(false);
+  const [clearingBrowser, setClearingBrowser] = useState(false);
   const [blockedDraft, setBlockedDraft] = useState('');
   const ime = useImeKeys();
 
   async function load() {
-    try { setState(await api.get<ToolsState>('/api/agent/tools')); setError(''); }
+    try {
+      const next = await api.get<ToolsState>('/api/agent/tools');
+      setState(next);
+      setSearxngUrl(next.search.url ?? 'http://127.0.0.1:8888');
+      setError('');
+    }
     catch (e) { setError(e instanceof Error ? e.message : 'The tool list could not be loaded.'); }
   }
   useEffect(() => { if (!preview) void load(); }, []);
@@ -122,7 +133,8 @@ export function SettingsTools({ preview }: { preview?: ToolsState }) {
   }
 
   if (!state) return <div className="stack stack--lg settings-models">{error ? <ErrorNotice message={tr(error)} onRetry={() => void load()} /> : <p className="small muted">{tr('Loading the tool list…')}</p>}</div>;
-  const keyed = state.search.provider !== 'builtin';
+  const isSearxng = state.search.provider === 'searxng';
+  const keyed = state.search.provider !== 'builtin' && !isSearxng;
   // #5737: blocked folders. A full path only (a drive, a folder on one, a network share; from / elsewhere): the server checks it again.
   const blockedList = state.blockedFolders ?? [];
   const isWindowsPath = state.runAsAdmin?.available === true;
@@ -145,9 +157,15 @@ export function SettingsTools({ preview }: { preview?: ToolsState }) {
     <section className="settings-section">
       <h2 className="h4" style={{ marginBottom: 10 }}>{tr('Web search')}</h2>
       <div className="st-card st-card--flush">
-        <Field label={tr('Where results come from')} hint={tr(keyed ? 'Searches use your own account with this service.' : 'Results come from DuckDuckGo, or from Bing when DuckDuckGo is busy. You do not need an account or a key.')}>
-          <Select ariaLabel={tr('Where results come from')} value={state.search.provider} options={SEARCH_CHOICES} onChange={value => { setKey(''); void save({ search: { provider: value } }); }} />
+        <Field label={tr('Where results come from')} hint={tr(keyed ? 'Searches use your own account with this service.' : isSearxng ? 'Searches use your local SearXNG instance JSON API with no CAPTCHAs or API key.' : 'Results come from DuckDuckGo and Bing first, with automatic fallback to official open APIs (Wikipedia, OpenLibrary). You do not need an account or a key.')}>
+          <Select ariaLabel={tr('Where results come from')} value={state.search.provider} options={SEARCH_CHOICES} onChange={value => { setKey(''); if (value === 'searxng' && !searxngUrl) setSearxngUrl('http://127.0.0.1:8888'); void save({ search: { provider: value } }); }} />
         </Field>
+        {isSearxng ? <Field label={tr('SearXNG address')} hint={tr('URL of your local or self-hosted SearXNG instance with JSON format enabled.')}>
+          <div className="row">
+            <input className="st-input" style={{ width: 220 }} type="url" aria-label={tr('SearXNG address')} spellCheck={false} placeholder="http://127.0.0.1:8888" value={searxngUrl} onChange={e => setSearxngUrl(e.target.value)} />
+            <Btn size="sm" disabled={busy || !searxngUrl.trim()} onClick={() => { void save({ search: { provider: 'searxng', url: searxngUrl.trim() } }); pushToast('success', tr('Address saved')); }}>{tr('Save address')}</Btn>
+          </div>
+        </Field> : null}
         {keyed ? <Field label={tr('Your key')} hint={tr(state.search.keySet ? 'A key is saved on this computer. Enter a new one to replace it.' : 'Saved on this computer only. PolyStrata never shows it again.')}>
           <div className="row">
             <input className="st-input" style={{ width: 190 }} type="password" aria-label={tr('Your key')} autoComplete="new-password" spellCheck={false} placeholder={tr(state.search.keySet ? 'Leave blank to keep the saved key' : 'Paste your key')} value={key} onChange={e => setKey(e.target.value)} />
@@ -165,6 +183,26 @@ export function SettingsTools({ preview }: { preview?: ToolsState }) {
       <div className="st-card st-card--flush">
         <Field label={tr('Use a web browser')} hint={state.browser.found ? tr('The assistant can open pages, click and type in {0}. In Manual mode every action asks first.', [state.browser.name ?? tr('your browser')]) : tr(state.browser.missing === 'component' ? 'The browser tool is not part of this installation.' : 'Chrome or Edge was not found on this computer. Install one, then come back and turn this on.')}>
           <button className="st-toggle" role="switch" aria-checked={state.browser.enabled && state.browser.found} aria-label={tr('Use a web browser')} disabled={busy || !state.browser.found} onClick={() => void save({ browser: { enabled: !state.browser.enabled } })} />
+        </Field>
+        <Field label={tr('Automation browser data')} hint={tr('Cookies and logins saved in the built-in Automation Browser stay on this computer so the assistant can work in sites you sign into.')}>
+          <Btn
+            size="sm"
+            disabled={busy || clearingBrowser}
+            onClick={async () => {
+              if (preview) return;
+              setClearingBrowser(true);
+              try {
+                await clearAutomationBrowserProfile();
+                pushToast('success', tr('Browser data cleared'));
+              } catch {
+                pushToast('error', tr('Could not clear browser data'));
+              } finally {
+                setClearingBrowser(false);
+              }
+            }}
+          >
+            {tr('Clear browser data')}
+          </Btn>
         </Field>
       </div>
     </section>

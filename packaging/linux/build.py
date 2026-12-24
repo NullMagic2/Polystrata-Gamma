@@ -16,7 +16,7 @@ from sampling.lifecycle import integrate_lifecycle
 from distro_packages import TARGETS, VERSION, checksums, compile_guard, digest, normalize_payload, package
 
 POLY_COMMIT = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d"
-DESKTOP_SHA = "bcac6276f3f131f69cf163eb8ee229d5258c9926f98b6fdca1d380a474dbacf3"
+DESKTOP_SHA = "239428dfc98d725902470ff1d7403c9c975661521b597648235f5885be250f6b"
 POLY_TAG = "v0.2.20-poly.14"
 SEED = "560f0a72c65311e280c11359215faa073180accbc8a2727fc35b168af433811f"
 HERE = Path(__file__).resolve().parent
@@ -174,7 +174,7 @@ def build(seed, output, ui_dist, *, unpacked=False):
             target.write_text(target.read_text().replace(old, '.name in ("strata-poly", "maya-nemochonk"):'))
         desktop = lib / "polystrata-desktop"
         shell = desktop.with_suffix(".new")
-        subprocess.run(["zstd", "-qd", f"--patch-from={desktop}", HERE / "desktop.zst", "-o", shell], check=True)
+        subprocess.run(["zstd", "-qd", HERE / "desktop.zst", "-o", shell], check=True)
         if digest(shell) != DESKTOP_SHA:
             raise ValueError("Desktop shell checksum mismatch")
         shell.chmod(0o755)

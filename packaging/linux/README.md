@@ -15,6 +15,8 @@ If `app/host/node_modules` is missing, the scripts run `npm ci`. They reuse exis
 
 The checksummed seed supplies the native GUI dependencies. The build overlays the current PolyStrata source and Gamma changes, shares Python between both interfaces, and removes the GPU runtime and all model-resource weights before packaging each target.
 
+The Linux window launcher is stored in `packaging/linux/desktop.zst`. After changing the Rust shell, run `cargo build --release --locked --manifest-path app/desktop/src-tauri/Cargo.toml`, compress the resulting `strata-desktop` executable with `zstd -19 -f -o packaging/linux/desktop.zst`, and set `DESKTOP_SHA` in `packaging/linux/build.py` to the SHA-256 of the uncompressed executable.
+
 Local builds use the host compiler and dpkg-deb. For published builds, the workflow compiles the memory guard and runs dpkg-deb inside the Ubuntu 24.04, Linux Mint 22.3 and Debian 13 images. The GUI and engine binaries are shared. APT resolves the declared dependencies from the installed distribution. The workflow tests each package in a fresh container, including a second test on Ubuntu 26.04 for the Ubuntu package, before publishing a single release. These checks cover installation, loading the memory guard and starting the application host. They do not exercise a real desktop or GPU inference.
 
 `packaging/linux/model-resources.json` pins the optional DFlash2, Loop and MTP sources. The launcher creates a per-user cache, and the model loader requests only the resources selected for that model. Conversion runs without loading the base model. Canceling preparation waits for its child to exit.

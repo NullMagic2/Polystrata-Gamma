@@ -28,11 +28,19 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
-- **Faster Live Sidebar Visual Browser & Multi-Window / Popup Support**:
-  - Added browser-level CDP target tracking (`Target.setDiscoverTargets`) so clicking `window.open(...)` or `target="_blank"` controls (such as file manager popups) automatically attaches and switches to the new window while keeping the parent window (`window.opener`) alive, with a compact tab strip for switching/closing tabs and a Back navigation button.
-  - Eliminated per-input `Page.captureScreenshot` compositor stalls in `interact()`, moved live screencast updates to a dedicated `browser-frame` SSE channel (~42 FPS cap with trailing-edge flush) that updates the viewport `<img>` directly without re-rendering the chat tree, and added Chromium non-throttling flags with viewport-matched JPEG streaming.
-- **Includes all Revision 83–84 upgrades**:
-  - Direct pointer, keyboard, paste, wheel scroll, and password-safe form interaction inside the Live Sidebar Visual Browser.
+- **Configurable Active Text-Only RAM-RAG Context Cap (`context_recall`)**:
+  - Configurable **Active context cap (RAM-RAG)** directly in **Settings → Chat → Summarize older messages** (`Automatic (24K)`, `12K`–`128K` presets, custom token limit `8,192`–`131,072`, or `Off`), plus an **Advanced** toggle for RAM-RAG archiving.
+  - Keeps local-model prompts fast by archiving older turns, bulky tool dumps (>18 KB), and older screenshots (as text-only pointers) into an in-RAM SQLite FTS5 + 256-dim Int8 vector store in **< 25 ms with 0 LLM calls**, preserving 99%+ KV cache reuse between rollovers.
+  - Registers a read-only `context_recall` tool (auto-allowed in Manual/Plan modes, hidden before first archive) for lossless hybrid keyword+semantic or `#cN` chunk retrieval.
+- **Persistent Automation Browser & Native Chrome Sign-In**:
+  - One-click **Open Automation Browser** button in the chat toolbar with editable URL bar, Back/Forward/Refresh, tab strip with **`+` New tab**, and persistent `<dataDir>/automation-browser-profile` so cookies and logins survive closing the browser, switching chats, and restarting the app.
+  - **Sign in** button opens a real, unmodified Chrome / Edge / Chromium window (zero `--headless` / `--remote-debugging-port` flags) on the shared profile so Google Sign-In, passkeys, 2FA, and strict SSO work natively, automatically reconnecting the sidebar browser when closed.
+  - AI tools (`browser_open({{"url": "current"}})` / `browser_snapshot`) act directly on your logged-in session while keeping password fields blocked for AI typing; **Clear browser data** is available under **Settings → Tools → Web browser**.
+- **Model Settings Fixes**:
+  - Silenced false `"ignored setting"` warnings in the run-config validator for custom / Hugging Face / local GGUF metadata (`own_gguf_dir`, `own_gguf_files`, `custom`, `display_name`, `base_family`, `base_model`, `custom_bytes`, `custom_source`, `draft_model`, `mtp`, `flash_loop`).
+  - Fixed vertical alignment between **Context memory** and **Low-RAM mode** in Expert model settings.
+- **Includes all Revision 83–85 upgrades**:
+  - Interactive, 40 FPS zero-rerender Live Sidebar Visual Browser with multi-window / popup (`window.open` / `target="_blank"`) tab strip and Back/Refresh controls.
   - **NemoChonk Nano 95B (`maya-nemochonk` 1.2.35-gamma)**: parallel `MADV_HUGEPAGE` RAM loading, two-shot cold-session hot-expert VRAM rebalancing + periodic `.nc_eprof` saving (`59.1–73.3 tok/s` decode and `465–518 tok/s` prefill on RX 7900 XTX + Ryzen 7 8700G, `UD-Q4_K_XL` at 204.8K context), and automatic `--kv q8` above 32K context.
   - **Muse Glimmer 1.5 30B (`strata-poly` DFlash2 + RDNA3 `Q4_K` verify)**: `hidden_size=6656` DFlash2 fixes, BF16 selector codebooks, auto `Q4_0` draft head, dense-GPU verify slope tuning, and RDNA3 LDS-staged `Q4_K`/`Q5_K` verification (`46.6–50.4 tok/s` with `68–73%` draft acceptance on RX 7900 XTX).
   - **Agent context & stability**: bundled `strata-vision-muse`, Muse Glimmer thinking/vision support, improved context-window budgeting, automatic conversation parking, and IPv4/SSL retry for model resource downloads.

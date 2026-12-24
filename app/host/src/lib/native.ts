@@ -18,6 +18,8 @@ export interface NativeState {
   lora?:LoraFolderState;
   /** The host has not had an answer from Control yet (it is still starting): not "nothing installed". */
   checking?: boolean;
+  /** The model ID most recently loaded or selected as active default on this computer. */
+  lastLoadedModel?: string | null;
   /** The picture reader (strata-vision) is installed with the engine, so models marked for pictures can read them here. */
   /** PolyStrata Control's view of the engine for this computer (the app): usable false = none found or recognised; `notice` says why in plain words. */
   engine?:{usable:boolean;notice?:string|null;wrongMake?:boolean;version?:string|null;/** Installed shape engines (e.g. strata-inkling, strata-hy4) reported by Control. */shapes?:{shape:string;component:string;usable:boolean;version?:string|null;backend?:string|null;notice?:string|null}[];/** What the last update check found newer (kept on this PC, read without the network): the engine, the app. */updateAvailable?:{engine?:string|null;app?:string|null}|null};

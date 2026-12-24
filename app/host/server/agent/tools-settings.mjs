@@ -15,8 +15,9 @@ import { join } from 'node:path';
 import { GROUP_IDS, TOOL_GROUPS } from './tools-catalog.mjs';
 import { SHELLS, clampTimeoutSec } from './custom-command-run.mjs';
 import { MAX_BLOCKED, blockedForms, checkFolder } from './blocked-folders.mjs';
+import { DEFAULT_SEARXNG_URL, normalizeSearxngUrl } from '../web-search-keyed.mjs';
 
-export const SEARCH_PROVIDERS = ['builtin', 'exa', 'perplexity', 'deepseek'];
+export const SEARCH_PROVIDERS = ['builtin', 'tavily', 'brave', 'searxng', 'exa', 'perplexity', 'deepseek'];
 const KINDS = ['instructions', 'command', 'server'];
 const NAME = /^[A-Za-z][A-Za-z0-9 _-]{0,39}$/;
 const MAX_CUSTOM = 40;
@@ -32,7 +33,11 @@ function normalize(raw, platform = process.platform) {
   const search = r.search && typeof r.search === 'object' ? r.search : {};
   return {
     off: [...new Set((Array.isArray(r.off) ? r.off : []).filter(id => GROUP_IDS.includes(id)))],
-    search: { provider: SEARCH_PROVIDERS.includes(search.provider) ? search.provider : 'builtin', key: typeof search.key === 'string' ? search.key : '' },
+    search: {
+      provider: SEARCH_PROVIDERS.includes(search.provider) ? search.provider : 'builtin',
+      key: typeof search.key === 'string' ? search.key : '',
+      url: typeof search.url === 'string' && search.url.trim() ? (normalizeSearxngUrl(search.url) ?? '') : '',
+    },
     browser: { enabled: r.browser?.enabled === true },
     // Manual mode asks once per chat before the first web search or page. This switch (off unless the person turned it on) skips that question.
     webWithoutAsking: r.webWithoutAsking === true,
@@ -126,7 +131,7 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
     const probe = browser();
     return {
       groups: TOOL_GROUPS.map(g => ({ id: g.id, name: g.name, about: g.about, area: g.area, asks: g.asks, enabled: !s.off.includes(g.id) })),
-      search: { provider: s.search.provider, keySet: !!s.search.key },
+      search: { provider: s.search.provider, keySet: !!s.search.key, ...(s.search.provider === 'searxng' && s.search.url ? { url: s.search.url } : {}) },
       webWithoutAsking: s.webWithoutAsking,
       runAsAdmin: { enabled: s.runAsAdmin, available: platform === 'win32' },
       blockedFolders: s.blockedFolders,
@@ -184,12 +189,18 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
         const provider = change.search.provider;
         if (provider !== undefined) {
           if (!SEARCH_PROVIDERS.includes(provider)) throw new Error('Choose one of the listed search services.');
-          if (provider !== s.search.provider) s.search = { provider, key: '' };   // a key belongs to its service
+          if (provider !== s.search.provider) s.search = { provider, key: '', url: provider === 'searxng' ? (s.search.url || DEFAULT_SEARXNG_URL) : s.search.url };   // a key belongs to its service
         }
         if (change.search.key !== undefined) {
           const key = String(change.search.key).trim();
           if (!key || key.length > 500 || /[\s\0]/.test(key)) throw new Error('That key does not look right. Paste it again without spaces.');
           s.search = { ...s.search, key };
+        }
+        if (change.search.url !== undefined) {
+          const rawUrl = String(change.search.url).trim();
+          const cleaned = rawUrl ? normalizeSearxngUrl(rawUrl) : DEFAULT_SEARXNG_URL;
+          if (!cleaned) throw new Error('Enter a valid http:// or https:// address for SearXNG.');
+          s.search = { ...s.search, url: cleaned };
         }
       }
       if (typeof change?.webWithoutAsking === 'boolean') s.webWithoutAsking = change.webWithoutAsking;

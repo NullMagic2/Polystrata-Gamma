@@ -683,7 +683,8 @@ html[data-motion='reduced'] .task-tree-row[data-leaving] { opacity: 0; }
 .native-toggle > span { flex:1; min-width:0; }
 .native-toggle strong { display:block; font-size:13px; font-weight:600; line-height:1.35; }
 .native-toggle small { display:block; margin-top:4px; line-height:1.5; color:var(--st-ink-muted); font-size:12px; }
-.native-field-grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:0; padding:16px 0; border-top:1px solid var(--st-line-soft); }
+.native-field-grid { display:grid; grid-template-columns:1fr 1fr; align-items:start; gap:16px; margin-top:0; padding:16px 0; border-top:1px solid var(--st-line-soft); }
+.native-field-grid:not([data-single]) > .input-field { align-content:start; }
 .native-field-grid[data-single] { grid-template-columns:1fr; }
 .native-field-grid[data-single] > .input-field { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(170px,210px); align-items:center; gap:20px; }
 .native-settings-file { border-top:1px solid var(--st-line-soft); padding:15px 0; display:grid; gap:12px; }

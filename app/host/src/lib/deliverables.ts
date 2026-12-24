@@ -160,7 +160,18 @@ export async function previewOf(sessionId: string, file: { path: string; name: s
   throw new Error(a.note || 'This file has no preview. Open it in its own app.');
 }
 
+// Only link to files Gamma actually tracked for this answer. Never resolve a guessed host path.
+export function linkedOutput(href: string, files?: Deliverable[]) {
+  if (!files?.length) return;
+  let path: string;
+  try { path = decodeURIComponent(href.replace(/^file:\/\//i, '').replace(/^sandbox:\/mnt\/data\//i, '')); }
+  catch { return; }
+  path = path.replace(/^\.\//, '');
+  return files.find(file => file.path === path || file.abs === path);
+}
+
 export const fileAction = {
+  download: (sessionId: string, path: string) => api.post<{ path: string }>('/api/files/download', { sessionId, path }),
   open: (sessionId: string, path: string, how: 'browser' | 'app' | 'folder') => api.post('/api/files/open', { sessionId, path, how }),
   fullPath: async (sessionId: string, path: string) => (await api.get<{ path: string }>(`/api/files/path?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`)).path,
   attach: (sessionId: string, path: string) => api.post('/api/chat/attachments', { sessionId, path }),

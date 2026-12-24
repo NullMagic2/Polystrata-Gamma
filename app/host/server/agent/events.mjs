@@ -55,6 +55,7 @@ const WORDS = {
   'mcp__strata-admin__run_as_administrator': a => ['Runs a command as administrator. Windows asks you first.', a.command],
   'mcp__strata-memory__memory_remember': a => ['Saves a durable note to memory.', a.title ?? a.content],
   'mcp__strata-memory__memory_recall': a => ['Searches saved memory.', a.query ?? a.kind ?? ''],
+  context_recall: a => ['Searches archived chat context in RAM.', a.query ?? (a.chunk_id !== undefined ? `#c${a.chunk_id}` : '')],
   'mcp__strata-memory__memory_list': () => ['Lists saved memories.', ''],
   'mcp__strata-memory__memory_forget': a => ['Removes a saved memory.', a.id ?? a.query ?? ''],
   'mcp__strata-memory__workspace_search': a => ['Searches the codebase (hybrid BM25 + semantic + symbols).', a.query],
@@ -103,6 +104,7 @@ const VERBS = {
   job_list: ['Checking background tasks', 'Checked background tasks', "Couldn't check background tasks"],
   job_output: ['Reading a background task', 'Read a background task', "Couldn't read the background task"],
   job_kill: ['Stopping a background task', 'Stopped a background task', "Couldn't stop the background task"],
+  context_recall: ['Recalling archived context', 'Recalled archived context', "Couldn't recall archived context"],
 };
 const GENERIC_VERBS = ['Using a tool', 'Used a tool', 'The tool failed'];
 /** The browser tool server's tools (Settings -> Tools): the card says what happened to the page, not the tool's internal name. */

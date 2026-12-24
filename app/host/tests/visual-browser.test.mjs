@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createVisualBrowserManager, validateBrowserTarget, readDevToolsPortFile } from '../server/visual-browser.mjs';
+import { createVisualBrowserManager, validateBrowserTarget, readDevToolsPortFile, preparePersistentProfile } from '../server/visual-browser.mjs';
 import {
   extractLatestHtmlFromHistory,
   shouldUseVisualBrowser,
@@ -208,5 +208,247 @@ test('headless CDP visual browser opens staged HTML, snapshots @eN refs, glides 
   } finally {
     await manager.close();
     await new Promise(r => server.close(r));
+  }
+});
+
+test('persistent Automation Browser keeps cookies across restarts, adopts across chats, and supports navigate/forward/newTab/clearProfile', async t => {
+  const browser = findBrowser();
+  if (!browser.found) {
+    t.skip('No Chrome/Edge/Chromium installed in this environment');
+    return;
+  }
+
+  const { createServer } = await import('node:http');
+  const { mkdtempSync, existsSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const profileDir = mkdtempSync(join(tmpdir(), 'strata-autoprofile-test-'));
+
+  const server = createServer((req, res) => {
+    if (req.url === '/login') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html><head><title>Account Portal</title></head><body>
+        <h1>Account Portal</h1>
+        <button id="signin" style="position:absolute;left:24px;top:64px;width:140px;height:36px" onclick="document.cookie='strata_auth=ok_42; max-age=3600; path=/'; document.getElementById('status').textContent='SIGNED_IN:' + document.cookie;">Sign In</button>
+        <div id="status" style="margin-top:120px">STATUS:</div>
+        <script>document.getElementById('status').textContent = 'COOKIE:' + (document.cookie || 'none');</script>
+      </body></html>`);
+      return;
+    }
+    if (req.url === '/page2') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><head><title>Dashboard Page 2</title></head><body><h1>Dashboard Page 2</h1></body></html>');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const manager1 = createVisualBrowserManager({
+    hostPort: () => 1,
+    automationProfileDir: profileDir,
+    animationDelayMs: 0,
+  });
+  let manager2 = null;
+
+  try {
+    // 1. User opens Automation Browser proactively -> starts on built-in start page
+    const startState = await manager1.openInteractive('chat-A');
+    assert.equal(startState.persistent, true);
+    assert.equal(startState.isStartPage, true);
+    assert.ok(startState.frame, 'start page renders a live frame');
+
+    // 2. User navigates via address bar to /login and signs in (sets persistent cookie)
+    await manager1.interact('chat-A', { type: 'navigate', url: `http://127.0.0.1:${port}/login` });
+    for (let i = 0; i < 40; i++) {
+      if (manager1.getState('chat-A')?.title === 'Account Portal') break;
+      await new Promise(r => setTimeout(r, 80));
+    }
+    await manager1.interact('chat-A', { type: 'click', x: 90, y: 80 });
+    const afterLogin = await manager1.snapshot('chat-A');
+    assert.match(afterLogin.text, /strata_auth=ok_42/, 'cookie is set after user signs in');
+
+    // 3. AI in a DIFFERENT chat adopts the live persistent session via url="current"
+    assert.equal(manager1.hasActiveSession('chat-B'), true, 'persistent session visible across chats');
+    const aiCurrent = await executeVisualBrowserTool(manager1, {
+      sessionId: 'chat-B',
+      name: 'browser_open',
+      args: { url: 'current' },
+    });
+    assert.match(aiCurrent.text, /Account Portal/, 'AI reads user logged-in page via url="current"');
+    assert.match(aiCurrent.text, /strata_auth=ok_42/);
+
+    // 4. Back / Forward and New Tab controls work
+    await manager1.interact('chat-B', { type: 'navigate', url: `http://127.0.0.1:${port}/page2` });
+    for (let i = 0; i < 40; i++) {
+      if (manager1.getState('chat-B')?.title === 'Dashboard Page 2') break;
+      await new Promise(r => setTimeout(r, 80));
+    }
+    await manager1.interact('chat-B', { type: 'back' });
+    for (let i = 0; i < 40; i++) {
+      if (manager1.getState('chat-B')?.title === 'Account Portal') break;
+      await new Promise(r => setTimeout(r, 80));
+    }
+    assert.match(manager1.getState('chat-B').url, /\/login/);
+    await manager1.interact('chat-B', { type: 'forward' });
+    for (let i = 0; i < 40; i++) {
+      if (manager1.getState('chat-B')?.title === 'Dashboard Page 2') break;
+      await new Promise(r => setTimeout(r, 80));
+    }
+    assert.match(manager1.getState('chat-B').url, /\/page2/);
+
+    await manager1.interact('chat-B', { type: 'newTab' });
+    assert.ok(manager1.getState('chat-B').tabs.length >= 2, 'newTab opens a second tab');
+
+    // 5. Close browser cleanly (simulating app restart) and reopen with same automationProfileDir
+    await manager1.close();
+    assert.equal(existsSync(profileDir), true, 'persistent profile directory is preserved on close');
+
+    manager2 = createVisualBrowserManager({
+      hostPort: () => 1,
+      automationProfileDir: profileDir,
+      animationDelayMs: 0,
+    });
+    await manager2.openInteractive('chat-C', { url: `http://127.0.0.1:${port}/login` });
+    const reopenedSnap = await manager2.snapshot('chat-C');
+    assert.match(reopenedSnap.text, /COOKIE:strata_auth=ok_42/, 'persistent cookie survived closing and restarting Chromium');
+
+    // 6. Clear browser data removes the persistent profile cleanly
+    await manager2.clearProfile();
+    assert.equal(existsSync(profileDir), false, 'clearProfile wipes persistent browser data');
+  } finally {
+    await manager1.close();
+    if (manager2) await manager2.close();
+    try { rmSync(profileDir, { recursive: true, force: true }); } catch {}
+    await new Promise(r => server.close(r));
+  }
+});
+
+test('openNativeSignIn launches unmodified real browser on persistent profile with zero headless/CDP flags', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const profileDir = mkdtempSync(join(tmpdir(), 'strata-native-signin-test-'));
+  const spawned = [];
+  const published = [];
+
+  const fakeSpawn = (bin, args, opts) => {
+    const proc = Object.assign(new EventEmitter(), {
+      pid: 42424,
+      exitCode: null,
+      killed: false,
+      kill() {
+        this.killed = true;
+        this.exitCode = 0;
+        queueMicrotask(() => this.emit('exit', 0));
+      },
+    });
+    spawned.push({ bin, args, opts, proc });
+    return proc;
+  };
+
+  const manager = createVisualBrowserManager({
+    automationProfileDir: profileDir,
+    findBrowserImpl: () => ({ found: true, name: 'Google Chrome', path: '/usr/bin/google-chrome' }),
+    spawnImpl: fakeSpawn,
+    publish: v => published.push(v),
+    sweepOnInit: false,
+  });
+
+  try {
+    const view = await manager.openNativeSignIn('chat-google');
+    assert.equal(view.status, 'native-signin');
+    assert.equal(view.nativeSignIn?.active, true);
+    assert.equal(view.nativeSignIn?.browserName, 'Google Chrome');
+    assert.equal(spawned.length, 1);
+
+    const { bin, args } = spawned[0];
+    assert.equal(bin, '/usr/bin/google-chrome');
+    assert.ok(args.includes(`--user-data-dir=${profileDir}`), 'shares persistent automation profile dir');
+    assert.ok(args.includes('https://accounts.google.com'), 'defaults to Google Sign-In URL');
+    assert.equal(args.some(a => a.includes('headless')), false, 'must NOT pass --headless');
+    assert.equal(args.some(a => a.includes('remote-debugging')), false, 'must NOT pass --remote-debugging-port');
+    assert.equal(args.some(a => a.includes('AutomationControlled')), false, 'must NOT pass automation flags');
+    if (process.platform === 'linux') {
+      assert.ok(args.includes('--password-store=basic'), 'Linux uses matching cookie store for headless/headed handoff');
+    }
+
+    // While native sign-in window is open, headless CDP tools refuse with a clear message instead of clobbering the profile
+    await assert.rejects(
+      () => manager.snapshot('chat-google'),
+      /native Google Chrome window is currently open/i,
+    );
+
+    await manager.close('chat-google');
+    assert.equal(spawned[0].proc.killed, true, 'closing session terminates native sign-in process cleanly');
+  } finally {
+    await manager.close();
+    try { rmSync(profileDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('preparePersistentProfile clears stale SingletonLock and recovers from Chromium exit code 21', async () => {
+  const { existsSync, symlinkSync } = await import('node:fs');
+  const { hostname } = await import('node:os');
+  const { EventEmitter } = await import('node:events');
+  const dir = mkdtempSync(join(tmpdir(), 'strata-vb-lock-'));
+  try {
+    // 1. Stale SingletonLock pointing to a dead PID is cleared before launching Chromium
+    symlinkSync(`${hostname()}-999999999`, join(dir, 'SingletonLock'));
+    writeFileSync(join(dir, 'SingletonCookie'), 'stale');
+    writeFileSync(join(dir, 'DevToolsActivePort'), '12345\n/devtools/browser/stale');
+    const res = await preparePersistentProfile(dir);
+    assert.equal(res.status, 'cleared-stale');
+    assert.equal(existsSync(join(dir, 'SingletonLock')), false);
+    assert.equal(existsSync(join(dir, 'SingletonCookie')), false);
+    assert.equal(existsSync(join(dir, 'DevToolsActivePort')), false);
+
+    // 2. If Chromium still exits with code 21 (RESULT_CODE_PROFILE_IN_USE) on the persistent profile,
+    //    the manager falls back to a fresh temporary profile instead of failing with code 21.
+    const seenDirs = [];
+    const fakeSpawn = (_bin, args) => {
+      const ud = args.find(a => a.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length) ?? '';
+      seenDirs.push(ud);
+      const stderr = new EventEmitter();
+      const proc = Object.assign(new EventEmitter(), {
+        pid: 50000 + seenDirs.length,
+        exitCode: null,
+        stderr,
+        kill() {
+          this.exitCode = 0;
+          queueMicrotask(() => this.emit('exit', 0));
+        },
+      });
+      if (ud === dir) {
+        queueMicrotask(() => {
+          proc.exitCode = 21;
+          proc.emit('exit', 21);
+        });
+      } else {
+        // Trigger a recognizable non-21 exit so we don't need a real CDP socket, proving fallback ran with a temp dir!
+        queueMicrotask(() => {
+          stderr.emit('data', Buffer.from('mock fallback reached\n'));
+          proc.exitCode = 42;
+          proc.emit('exit', 42);
+        });
+      }
+      return proc;
+    };
+
+    const mgr = createVisualBrowserManager({
+      automationProfileDir: dir,
+      findBrowserImpl: () => ({ found: true, name: 'Chromium', path: '/usr/bin/chromium' }),
+      spawnImpl: fakeSpawn,
+      sweepOnInit: false,
+    });
+    await assert.rejects(() => mgr.openInteractive('chat-code21'), /code 42.*mock fallback reached/);
+    assert.ok(seenDirs.length >= 2, 'attempted persistent profile then fell back after code 21');
+    assert.equal(seenDirs[0], dir);
+    assert.notEqual(seenDirs.at(-1), dir, 'fallback used a separate temporary user-data-dir');
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
   }
 });

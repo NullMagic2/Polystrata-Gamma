@@ -263,7 +263,7 @@ pub fn crash_report(what: &str, pid: u32, window_tail: &[String], host_tail: &[S
     t.push_str("PolyStrata app window crash\n=======================\n\n");
     t.push_str(&format!("When:     {} UTC\n", stamp(SystemTime::now())));
     t.push_str(&format!("What:     the app window process (pid {pid}) stopped without being closed: {what}\n"));
-    t.push_str("Effect:   PolyStrata kept running and opened in the web browser instead (browser mode); nothing was lost.\n");
+    t.push_str("Effect:   The host is still running. Launch Polystrata-γ again to reconnect.\n");
     t.push_str(&format!("App:      PolyStrata desktop {app_version}\n"));
     t.push_str(&format!("System:   {} / {}\n", os_pretty_name(), first_line("/proc/version").unwrap_or_default()));
     if let Some(v) = first_line("/proc/driver/nvidia/version") {
@@ -560,7 +560,7 @@ mod tests {
     #[test]
     fn the_crash_report_says_what_happened_in_plain_words_and_has_the_tails() {
         let text = crash_report("signal 11 (segmentation fault)", 4242, &["window said a".into(), "window said b".into()], &["host said x".into()], None, "0.2.0-beta", Some(Path::new("/x/desktop-1.log")));
-        for needle in ["signal 11 (segmentation fault)", "pid 4242", "opened in the web browser instead", "0.2.0-beta", "window said b", "host said x", "/x/desktop-1.log", "none kept by this system"] {
+        for needle in ["signal 11 (segmentation fault)", "pid 4242", "Launch Polystrata-γ again to reconnect", "0.2.0-beta", "window said b", "host said x", "/x/desktop-1.log", "none kept by this system"] {
             assert!(text.contains(needle), "{needle}");
         }
         let with = crash_report("x", 1, &[], &[], Some("#0 AcceleratedBackingStore::update"), "1", None);

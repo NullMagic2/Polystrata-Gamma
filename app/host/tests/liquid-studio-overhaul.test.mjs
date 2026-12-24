@@ -263,6 +263,16 @@ test('Work log coalesces spammy progressive status frames into clean timed timel
   const code = result.outputFiles[0].text;
   const workLogMod = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 
+  const en = JSON.parse(read('src/locales/en.json'));
+  const pt = JSON.parse(read('src/locales/pt.json'));
+  const labels = new Map(Object.entries(en).map(([key, text]) => [text, pt[key]]));
+  const activity = workLogMod.summarizeWorkLog([
+    { text: 'Writing the answer…', at: 0 }, { text: 'Working out the next step…', at: 1600 },
+  ], false);
+  assert.deepEqual(activity.steps.map(s => workLogMod.workStepTitle(s.title, key => labels.get(key) ?? key)),
+    ['Escrevendo a resposta', 'Pensando no próximo passo']);
+  assert.equal(workLogMod.formatStepDuration(1600, 'pt-BR'), '1,6s');
+
   const rawEntries = [
     { text: 'Starting...', at: 1000 },
     { text: 'Read your message', at: 1050 },

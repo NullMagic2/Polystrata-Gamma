@@ -21,11 +21,11 @@ export const VISUAL_BROWSER_TOOLS = Object.freeze([
   },
   {
     name: 'browser_open',
-    description: 'Open a URL (https://..., http://localhost:...), a workspace HTML file path, or "current_html" (loads the latest HTML page from this conversation) in the live sidebar browser.',
+    description: 'Open a URL (https://..., http://localhost:...), "current" (inspect the page the user already has open or logged into in the persistent Automation Browser), a workspace HTML file path, or "current_html" (loads the latest HTML page from this conversation) in the live sidebar browser. For web searches, use web_search or browser_search instead of opening google.com or bing.com search pages (which trigger CAPTCHAs).',
     parameters: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'URL to open, workspace relative .html path, or "current_html" to load the chat’s latest HTML page.' },
+        url: { type: 'string', description: 'URL to open, "current" for the user’s currently open Automation Browser page, workspace relative .html path, or "current_html" to load the chat’s latest HTML page.' },
         html: { type: 'string', description: 'Optional raw HTML document to load directly into the live browser stage.' },
         title: { type: 'string', description: 'Optional title when loading raw HTML.' },
       },
@@ -34,7 +34,7 @@ export const VISUAL_BROWSER_TOOLS = Object.freeze([
   },
   {
     name: 'browser_snapshot',
-    description: 'Read the current page title, URL, @e1..@eN interactive elements with (x,y,w,h) coordinates, console errors, and visible text.',
+    description: 'Read the current page title, URL, @e1..@eN interactive elements with (x,y,w,h) coordinates, console errors, and visible text. Call this first when the user already opened or logged into a website in the Automation Browser.',
     parameters: {
       type: 'object',
       properties: {},
@@ -203,7 +203,7 @@ export function shouldUseVisualBrowser({ message = '', history = [], hasActiveBr
   if (/\b(visually\s+(improve|check|inspect|test|audit|fix|refine|redesign|review)|improve\s+(the\s+|this\s+)?(website|html|page|ui|landing\s+page|design)|redesign\s+(the\s+|this\s+)?(html|page|website)|check\s+(the\s+)?(contrast|layout|mobile\s+view|responsive|design)\s+(in|of|on))\b/i.test(text)) {
     return true;
   }
-  if (hasActiveBrowser && /\b(click|scroll|hover|type|mobile|desktop|tablet|contrast|header|button|hero|navbar|footer|page|link|tab|result|design|html|css|layout)\b/i.test(text)) {
+  if (hasActiveBrowser && /\b(click|scroll|hover|type|mobile|desktop|tablet|contrast|header|button|hero|navbar|footer|page|link|tab|result|design|html|css|layout|login|logged\s+in|sign\s+in|signed\s+in|account|site|website|browser|form|submit|fill|download|check|read|continue|go\s+ahead|behalf|inbox|dashboard)\b/i.test(text)) {
     return true;
   }
   const hasPriorHtml = Boolean(extractLatestHtmlFromHistory(history));

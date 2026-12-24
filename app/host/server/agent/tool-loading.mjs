@@ -87,9 +87,11 @@ export const loader = {
 export function projectTools(options) {
   const { tools, messages } = options;
   if (!tools?.some(t => t.name === loader.name)) return options;
-  const catalog = tools.filter(t => t.name !== loader.name && t.name !== clock.name);
+  const catalog = tools.filter(t => t.name !== loader.name && t.name !== clock.name && t.name !== 'context_recall');
   const time = tools.find(t => t.name === clock.name && !t.deferLoading);
-  const full = { ...options, tools: time && !options.purpose ? [...catalog, time] : catalog };
+  const recall = tools.find(t => t.name === 'context_recall' && !t.deferLoading);
+  const always = [time, recall].filter(Boolean);
+  const full = { ...options, tools: always.length && !options.purpose ? [...catalog, ...always] : catalog };
   if (!options.provider?.startsWith('strata-local') || options.purpose || !messages?.length) return full;
   const start = messages.findLastIndex(m => m.role === 'user' && m.source?.kind === 'user' &&
     !m.source.rpcId?.startsWith('steer-'));
@@ -128,6 +130,7 @@ export function projectTools(options) {
   const visible = enabled.filter(t => selected.has(group(t.name)) || direct(t.name))
     .map(t => selected.has(group(t.name)) ? t : starter(t));
   if (time) visible.push(time);
+  if (recall) visible.push(recall);
   if (remaining.length) visible.push({
     name: loader.name, description: loader.description,
     parameters: { ...loader.parameters, properties: { group: { type: 'string', enum: remaining } } },
