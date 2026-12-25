@@ -82,5 +82,6 @@
  "ui81": "Adresse SearXNG",
  "ui82": "URL de votre instance SearXNG locale ou auto-hébergée avec le format JSON activé.",
  "ui83": "Enregistrer l’adresse",
- "ui84": "Adresse enregistrée"
+ "ui84": "Adresse enregistrée",
+ "ui85": "Ce site bloque la connexion dans les navigateurs intégrés. Ouvrez une vraie fenêtre de navigateur pour vous connecter et conserver votre session."
 }

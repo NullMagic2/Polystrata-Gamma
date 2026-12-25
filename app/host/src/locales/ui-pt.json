@@ -82,5 +82,6 @@
  "ui81": "Endereço do SearXNG",
  "ui82": "URL da sua instância local ou própria do SearXNG com formato JSON ativado.",
  "ui83": "Salvar endereço",
- "ui84": "Endereço salvo"
+ "ui84": "Endereço salvo",
+ "ui85": "Este site bloqueia o login em navegadores embutidos. Abra uma janela real do navegador para entrar e manter sua sessão."
 }

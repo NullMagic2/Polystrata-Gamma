@@ -96,6 +96,7 @@ import { createChatFolders, chatRootOf, openFile, downloadChatFile, resolveChatF
 import { createUserRules, rulesFile } from './user-rules.mjs';
 import { createLlmProxy, samplingFromExpert } from './agent/llm-shape.mjs';
 import { isLing32Instance, ling32EffortWord } from './ling32.mjs';
+import { isMuseGlimmer, museEffortWord } from './muse-glimmer-effort.mjs';
 import { isNemoChonk, nemoEffortWord } from './nemochonk-effort.mjs';
 import { isQwen4Instance, qwen4EffortWord } from './qwen4.mjs';
 import { engineFirstRun } from './updates.mjs';
@@ -878,7 +879,7 @@ async function runTurn({ message, history = [], onFrame, signal, client, workspa
       (instance.arch === 'nemochonk' || isQwen4Instance(instance))
       ? {id:randomBytes(24).toString('hex'),instance} : null;
     if (live) liveChats.set(sessionId,live);
-    try{serving.mark(entry.id,{state:'generating'});const applied=selectSkills(skillState,message,workspaceId);const hy4Local=instance.arch==='hy4flash'||/^hy4-flash/i.test(String(instance.model??instance.apiModelId??''));const inklingLocal=instance.arch==='inkling2_loop'||/^inkling-2-mini/i.test(String(instance.model??instance.apiModelId??''));const lingLocal=isLing32Instance(instance),q4Local=isQwen4Instance(instance);const thinkKey=String(thinking).toLowerCase();const effortWord=q4Local?qwen4EffortWord(thinkKey):isNemoChonk(instance)?nemoEffortWord(thinkKey):lingLocal?ling32EffortWord(thinkKey):hy4Local?(thinkKey==='xhigh'?'max':({off:'none',minimal:'high',low:'high',medium:'high',high:'high',max:'max'}[String(thinking).toLowerCase()]??'high')):inklingLocal?({off:'none',xhigh:'max',minimal:'minimal'}[thinkKey]??thinkKey):({off:'none',max:'high'}[String(thinking).toLowerCase()]??(thinkKey==='xhigh'?'high':thinkKey));const result=await proxyCompletion({nativeModel:true,baseUrl:`http://127.0.0.1:${instance.port}/v1`,modelId:instance.apiModelId,authorization:instance.key,message:withSkills(skillState,message,workspaceId),history:historyWithSkills(skillState,history,workspaceId),images,extra:{...(live?{gamma_live_id:live.id}:{}),strata_mcp:useTools===true,...(thinkingBudget>0&&String(thinking).toLowerCase()!=='off'?{reasoning_budget_tokens:thinkingBudget}:{}),reasoning_effort:effortWord},systemPrompt:[SYSTEM_PROMPT,userRules.promptBlock()].filter(Boolean).join('\n\n'),signal:signal?AbortSignal.any([signal,cancel.signal]):cancel.signal,onFrame:frame=>onFrame({...frame,requestId:entry.id,model:instance.label,contextMax:instance.metrics?.engine?.max_context??instance.context,skills:applied.map(s=>s.name)})});serving.mark(entry.id,{...result,usageSource:result.usageSource});serving.finish(entry.id,{tokensOut:result.tokensOut,durationMs:Date.now()-started});return result;}catch(e){serving.finish(entry.id,{durationMs:Date.now()-started,error:e.message});onFrame({type:'error',message:e.message,requestId:entry.id});return {error:e.message};}
+    try{serving.mark(entry.id,{state:'generating'});const applied=selectSkills(skillState,message,workspaceId);const hy4Local=instance.arch==='hy4flash'||/^hy4-flash/i.test(String(instance.model??instance.apiModelId??''));const inklingLocal=instance.arch==='inkling2_loop'||/^inkling-2-mini/i.test(String(instance.model??instance.apiModelId??''));const lingLocal=isLing32Instance(instance),q4Local=isQwen4Instance(instance),museLocal=isMuseGlimmer(instance),nemoLocal=isNemoChonk(instance);const effectiveThinking=thinking??(lingLocal?'off':nemoLocal?'low':museLocal?'medium':'high');const thinkKey=String(effectiveThinking).toLowerCase();const effortWord=q4Local?qwen4EffortWord(thinkKey):museLocal?museEffortWord(thinkKey):nemoLocal?nemoEffortWord(thinkKey):lingLocal?ling32EffortWord(thinkKey):hy4Local?(thinkKey==='xhigh'?'max':({off:'none',minimal:'high',low:'high',medium:'high',high:'high',max:'max'}[thinkKey]??'high')):inklingLocal?({off:'none',xhigh:'max',minimal:'minimal'}[thinkKey]??thinkKey):({off:'none',max:'high'}[thinkKey]??(thinkKey==='xhigh'?'high':thinkKey));const result=await proxyCompletion({nativeModel:true,baseUrl:`http://127.0.0.1:${instance.port}/v1`,modelId:instance.apiModelId,authorization:instance.key,message:withSkills(skillState,message,workspaceId),history:historyWithSkills(skillState,history,workspaceId),images,extra:{...(live?{gamma_live_id:live.id}:{}),strata_mcp:useTools===true,...(thinkingBudget>0&&thinkKey!=='off'?{reasoning_budget_tokens:thinkingBudget}:{}),reasoning_effort:effortWord},systemPrompt:[SYSTEM_PROMPT,userRules.promptBlock()].filter(Boolean).join('\n\n'),signal:signal?AbortSignal.any([signal,cancel.signal]):cancel.signal,onFrame:frame=>onFrame({...frame,requestId:entry.id,model:instance.label,contextMax:instance.metrics?.engine?.max_context??instance.context,skills:applied.map(s=>s.name)})});serving.mark(entry.id,{...result,usageSource:result.usageSource});serving.finish(entry.id,{tokensOut:result.tokensOut,durationMs:Date.now()-started});return result;}catch(e){serving.finish(entry.id,{durationMs:Date.now()-started,error:e.message});onFrame({type:'error',message:e.message,requestId:entry.id});return {error:e.message};}
     finally { if (live && liveChats.get(sessionId)===live) liveChats.delete(sessionId); }
   }
   runtimeState();
@@ -2929,10 +2930,13 @@ async function api(req, res, path, method, url) {
             const inklingLocal = instance.arch === 'inkling2_loop' || /^inkling-2-mini/i.test(String(instance.model ?? instance.apiModelId ?? ''));
             const lingLocal = isLing32Instance(instance);
             const q4Local = isQwen4Instance(instance);   // Qwen4-35B-A3B: four levels (off, low, high, xhigh), sent as they are
-            const thinkKey = String(body.thinking ?? (lingLocal ? 'off' : 'high')).toLowerCase();
+            const museLocal = isMuseGlimmer(instance);
+            const nemoLocal = isNemoChonk(instance);
+            const thinkKey = String(body.thinking ?? (lingLocal ? 'off' : nemoLocal ? 'low' : museLocal ? 'medium' : 'high')).toLowerCase();
             const effortWord = q4Local
               ? qwen4EffortWord(thinkKey)
-              : isNemoChonk(instance) ? nemoEffortWord(thinkKey)
+              : museLocal ? museEffortWord(thinkKey)
+              : nemoLocal ? nemoEffortWord(thinkKey)
               : lingLocal
               ? ling32EffortWord(thinkKey)
               : hy4Local
@@ -3022,7 +3026,7 @@ async function api(req, res, path, method, url) {
       sessionId: typeof body.sessionId === 'string' ? body.sessionId : null,
       remoteModel: body.remoteModel ?? null,
       nativeModelId:body.nativeModelId,
-      images,useTools:body.useTools===true,thinking:body.thinking??'high',thinkingBudget:Number.isInteger(body.thinkingBudget)&&body.thinkingBudget>0?Math.min(body.thinkingBudget,262144):0,
+      images,useTools:body.useTools===true,thinking:body.thinking??null,thinkingBudget:Number.isInteger(body.thinkingBudget)&&body.thinkingBudget>0?Math.min(body.thinkingBudget,262144):0,
     });
     res.end();
     return undefined;

@@ -113,6 +113,7 @@ class MuseGlimmerPackagingTests(unittest.TestCase):
         cfg = json.loads((self.install / f"strata-{run_id}.json").read_text())
         self.assertEqual(cfg["arch"], "muse-glimmer")
         self.assertEqual(cfg["backend"], "hip")
+        self.assertEqual(cfg["drafting"], "auto")
         self.assertEqual(cfg["display_name"], "Muse-Glimmer-1.5-30B-UD-Q4_K_XL")
         self.assertIn("--kv", cfg["args"])
         self.assertIn("q8_0", cfg["args"])

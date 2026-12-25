@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createVisualBrowserManager, validateBrowserTarget, readDevToolsPortFile, preparePersistentProfile } from '../server/visual-browser.mjs';
+import { createVisualBrowserManager, validateBrowserTarget, readDevToolsPortFile, preparePersistentProfile, resolveBrowserStoragePaths } from '../server/visual-browser.mjs';
 import {
   extractLatestHtmlFromHistory,
   shouldUseVisualBrowser,
@@ -451,4 +451,25 @@ test('preparePersistentProfile clears stale SingletonLock and recovers from Chro
   } finally {
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
   }
+});
+
+test('resolveBrowserStoragePaths relocates Snap Chromium profiles out of hidden $HOME dot-folders into ~/snap/chromium/common', () => {
+  const snap = resolveBrowserStoragePaths('/snap/bin/chromium', '/home/alice/.strata/data/automation-browser-profile', {
+    platform: 'linux',
+    homeDir: '/home/alice',
+    tempDir: '/tmp',
+  });
+  assert.equal(snap.isSnapChromium, true);
+  assert.equal(snap.profileDir, '/home/alice/snap/chromium/common/polystrata-automation-profile');
+  assert.equal(snap.tempBaseDir, '/home/alice/snap/chromium/common');
+
+  // Non-Snap Google Chrome keeps the configured profile path untouched
+  const chrome = resolveBrowserStoragePaths('/usr/bin/google-chrome', '/home/alice/.strata/data/automation-browser-profile', {
+    platform: 'linux',
+    homeDir: '/home/alice',
+    tempDir: '/tmp',
+  });
+  assert.equal(chrome.isSnapChromium, false);
+  assert.equal(chrome.profileDir, '/home/alice/.strata/data/automation-browser-profile');
+  assert.equal(chrome.tempBaseDir, '/tmp');
 });

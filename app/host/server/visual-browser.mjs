@@ -12,7 +12,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { hostname, tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { findBrowser } from './agent/browser-probe.mjs';
@@ -125,6 +125,39 @@ export function readDevToolsPortFile(profileDir) {
     const [port, path] = readFileSync(join(profileDir, 'DevToolsActivePort'), 'utf8').split(/\r?\n/);
     return /^\d{2,5}$/.test(port ?? '') && /^\/devtools\/browser\/[\w-]+$/.test(path ?? '') ? `ws://127.0.0.1:${port}${path}` : null;
   } catch { return null; }
+}
+
+/**
+ * Resolve profile and temp directories that the detected browser binary can actually read/write.
+ * Ubuntu's Snap Chromium (`/snap/bin/chromium`) is blocked by AppArmor from hidden dot-folders under
+ * `$HOME` (like `~/.strata/...`) and has a private `/tmp` namespace; placing its profile and temp
+ * folders inside `~/snap/chromium/common/` lets both headless CDP and native Sign-In share cookies
+ * cleanly without requiring Google Chrome.
+ */
+export function resolveBrowserStoragePaths(
+  browserPath,
+  configuredProfileDir,
+  { platform = process.platform, homeDir = homedir(), tempDir = tmpdir() } = {},
+) {
+  const isSnapChromium = platform === 'linux'
+    && typeof browserPath === 'string'
+    && /(?:^|\/)snap\/bin\/chromium\b|\/snap\/chromium\//.test(browserPath);
+  if (!isSnapChromium || !homeDir) {
+    return { profileDir: configuredProfileDir, tempBaseDir: tempDir, isSnapChromium: false };
+  }
+  const snapCommon = join(homeDir, 'snap', 'chromium', 'common');
+  if (!configuredProfileDir) {
+    return { profileDir: null, tempBaseDir: snapCommon, isSnapChromium: true };
+  }
+  const absHome = resolve(homeDir);
+  const absProfile = resolve(configuredProfileDir);
+  const relToHome = absProfile.startsWith(absHome + sep) ? absProfile.slice(absHome.length + 1) : null;
+  const blockedBySnap = !relToHome || relToHome.startsWith('.');
+  return {
+    profileDir: blockedBySnap ? join(snapCommon, 'polystrata-automation-profile') : absProfile,
+    tempBaseDir: snapCommon,
+    isSnapChromium: true,
+  };
 }
 
 /** Delete stale `strata-vbrowser-*` folders in `tmpdir()` older than `maxAgeMs` (default 2 hours). */
@@ -541,8 +574,18 @@ export function createVisualBrowserManager({
   automationProfileDir = null,
 } = {}) {
   const persistentProfileDir = automationProfileDir ? resolve(String(automationProfileDir)) : null;
+  const storageForBrowser = (browserPath = null) => resolveBrowserStoragePaths(browserPath, persistentProfileDir);
+  const makeTempProfileDir = (browserPath = null) => {
+    const base = storageForBrowser(browserPath).tempBaseDir;
+    mkdirSync(base, { recursive: true });
+    return mkdtempSync(join(base, 'strata-vbrowser-'));
+  };
   if (sweepOnInit) {
     try { sweepTempDirs(); } catch { /* best effort */ }
+    try {
+      const snapBase = storageForBrowser(findBrowserImpl()?.path).tempBaseDir;
+      if (snapBase !== tmpdir()) sweepTempDirs({ baseDir: snapBase });
+    } catch { /* best effort */ }
   }
   /** @type {Map<string, any>} */
   const sessions = new Map();
@@ -1022,38 +1065,39 @@ export function createVisualBrowserManager({
       throw new Error('No Chrome, Microsoft Edge, or Chromium browser was found on this computer.');
     }
 
+    const { profileDir: activePersistentDir } = storageForBrowser(found.path);
     let browserWsUrl;
-    if (persistentProfileDir) {
-      const prep = await preparePersistentProfile(persistentProfileDir);
+    if (activePersistentDir) {
+      const prep = await preparePersistentProfile(activePersistentDir);
       if (prep.status === 'busy-visible') {
-        const tempDir = mkdtempSync(join(tmpdir(), 'strata-vbrowser-'));
+        const tempDir = makeTempProfileDir(found.path);
         browserWsUrl = await launchChromiumProcess(found, sess, tempDir, false);
       } else {
         try {
-          browserWsUrl = await launchChromiumProcess(found, sess, persistentProfileDir, true);
+          browserWsUrl = await launchChromiumProcess(found, sess, activePersistentDir, true);
         } catch (err) {
           if (err?.exitCode !== 21) throw err;
           // Exit code 21 (RESULT_CODE_PROFILE_IN_USE): clean up any stale lock or orphaned headless
           // Chromium once; if the persistent profile is still held by another browser, fall back cleanly
           // to a fresh temporary profile so browsing never fails with code 21.
           await sleep(250);
-          const retryPrep = await preparePersistentProfile(persistentProfileDir);
+          const retryPrep = await preparePersistentProfile(activePersistentDir);
           if (retryPrep.status === 'cleared-stale' || retryPrep.status === 'reaped-orphan' || retryPrep.status === 'clean') {
             try {
-              browserWsUrl = await launchChromiumProcess(found, sess, persistentProfileDir, true);
+              browserWsUrl = await launchChromiumProcess(found, sess, activePersistentDir, true);
             } catch (retryErr) {
               if (retryErr?.exitCode !== 21) throw retryErr;
-              const tempDir = mkdtempSync(join(tmpdir(), 'strata-vbrowser-'));
+              const tempDir = makeTempProfileDir(found.path);
               browserWsUrl = await launchChromiumProcess(found, sess, tempDir, false);
             }
           } else {
-            const tempDir = mkdtempSync(join(tmpdir(), 'strata-vbrowser-'));
+            const tempDir = makeTempProfileDir(found.path);
             browserWsUrl = await launchChromiumProcess(found, sess, tempDir, false);
           }
         }
       }
     } else {
-      const tempDir = mkdtempSync(join(tmpdir(), 'strata-vbrowser-'));
+      const tempDir = makeTempProfileDir(found.path);
       browserWsUrl = await launchChromiumProcess(found, sess, tempDir, false);
     }
 
@@ -1654,18 +1698,19 @@ export function createVisualBrowserManager({
       }
 
       // Cleanly close any headless CDP instance first so Chromium releases the profile lock and flushes cookies.
+      const { profileDir: activePersistentDir } = storageForBrowser(found.path);
       await runLifecycle(async () => {
         const persistentIds = [...sessions.values()].filter(s => s.persistentProfile).map(s => s.sessionId);
         for (const sid of persistentIds) {
           await closeSession(sid, { silent: true });
         }
-        await preparePersistentProfile(persistentProfileDir);
+        await preparePersistentProfile(activePersistentDir);
       });
 
       // Launch the real, unmodified browser window with NO headless or remote-debugging flags so Google Sign-In,
       // passkeys, 2FA, and strict SSO work natively.
       const args = [
-        `--user-data-dir=${persistentProfileDir}`,
+        `--user-data-dir=${activePersistentDir}`,
         '--no-first-run',
         '--no-default-browser-check',
         ...(process.platform === 'linux' ? ['--password-store=basic'] : []),
@@ -1716,11 +1761,13 @@ export function createVisualBrowserManager({
       for (const sid of persistentIds) {
         await closeSession(sid);
       }
-      if (persistentProfileDir && existsSync(persistentProfileDir)) {
+      const dirsToClear = new Set([persistentProfileDir, storageForBrowser(findBrowserImpl()?.path).profileDir].filter(Boolean));
+      for (const dir of dirsToClear) {
+        if (!existsSync(dir)) continue;
         for (let attempt = 0; attempt < 5; attempt++) {
           try {
-            rmSync(persistentProfileDir, { recursive: true, force: true });
-            if (!existsSync(persistentProfileDir)) break;
+            rmSync(dir, { recursive: true, force: true });
+            if (!existsSync(dir)) break;
           } catch { /* wait briefly for OS handles to release */ }
           await sleep(180);
         }

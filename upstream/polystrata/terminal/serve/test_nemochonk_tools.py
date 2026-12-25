@@ -118,3 +118,151 @@ class NemoTools(unittest.TestCase):
         disabled = post(choice="none")
         self.assertFalse(disabled["message"].get("tool_calls"))
         self.assertNotIn("[AVAILABLE_TOOLS]", tok.decode(engine.last_prompt))
+
+    def test_unclosed_array_repair_and_broken_call_recovery_11230(self):
+        todo_tool = {
+            "name": "todo",
+            "description": "Manage todo list",
+            "parameters": {"type": "object", "properties": {"op": {"type": "string"}, "list": {"type": "array"}}},
+        }
+        todo = '[TOOL_CALLS]todo[ARGS]{"op": "init", "list": [{"phase": "Fix ]}", "items": ["Read", "Edit [x"}, {"phase": "Test", "items": ["Run"}]}'
+        expected_todo = {
+            "op": "init",
+            "list": [{"phase": "Fix ]}", "items": ["Read", "Edit [x"]}, {"phase": "Test", "items": ["Run"]}],
+        }
+        for after, extra_calls in (
+            ("", []),
+            ("\n", []),
+            ("[THINK]ok[/THINK]", []),
+            (CALL, [("lookup", {"key": "apple"})]),
+        ):
+            full = todo + after
+            for step in (1, 3, 7, len(full)):
+                parser = NemoChonkOutputParser(tools=[LOOKUP, todo_tool], declared_only=True, stream_tools=True)
+                evs = []
+                for i in range(0, len(full), step):
+                    evs.extend(parser.feed(full[i:i + step]))
+                evs.extend(parser.finish("stop"))
+                calls = [(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"]
+                self.assertEqual(calls, [("todo", expected_todo), *extra_calls], (after, step))
+
+        # Broken / ambiguous calls must NOT be guessed and must NOT swallow valid calls after them.
+        for bad in (
+            '{"list": ["a", "b"}, "op": "init"}',
+            '{"list": [[1, 2]}',
+            '{"list": ["a", {"b": 1',
+            '{"list": ["a"}, "text": "[TOOL_CALLS]rm[ARGS]{}"]',
+            '{"op": "init"]\nNow the 5" case. ',
+        ):
+            full = "[TOOL_CALLS]todo[ARGS]" + bad + CALL + " done"
+            for step in (1, 5, len(full)):
+                parser = NemoChonkOutputParser(tools=[LOOKUP, todo_tool], declared_only=True, stream_tools=True)
+                evs = []
+                for i in range(0, len(full), step):
+                    evs.extend(parser.feed(full[i:i + step]))
+                evs.extend(parser.finish("stop"))
+                calls = [(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"]
+                content = "".join(e.text for e in evs if e.kind == "content")
+                self.assertEqual(calls, [("lookup", {"key": "apple"})], (bad, step))
+                self.assertEqual(content, "[TOOL_CALLS]todo[ARGS]" + bad + " done", (bad, step))
+
+        # Cut-off replies ("length", "cancel") must never auto-close open lists.
+        for reason in ("length", "cancel"):
+            parser = NemoChonkOutputParser(tools=[LOOKUP, todo_tool], declared_only=True, stream_tools=True)
+            evs = parser.feed('[TOOL_CALLS]todo[ARGS]{"list": ["a", "b"}') + parser.finish(reason)
+            self.assertEqual([e.call for e in evs if e.kind == "tool_call"], [])
+
+    def test_nemochonk_effort_preserve_thinking_hold_and_loop_wrap(self):
+        import threading
+        from serve.frontend import effort_kwargs, use_family
+        from serve.server import HOLD_KEY, model_settings
+
+        full_tpl = (
+            "{{ bos_token }}"
+            "[MODEL_SETTINGS]{\"reasoning_effort\": \"{{ reasoning_effort | default('high', true) }}\"}[/MODEL_SETTINGS]"
+            "{% for m in messages %}"
+            "{% if m.role == 'user' %}[INST]{{ m.content }}[/INST]"
+            "{% elif m.role == 'assistant' %}"
+            "{% set r = m.reasoning_content or m.reasoning %}"
+            "{% if r %}[THINK]{{ r }}[/THINK]{% endif %}"
+            "{{ m.content }}{{ eos_token }}"
+            "{% endif %}{% endfor %}"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "chat_template.jinja"
+            p.write_text(full_tpl, encoding="utf-8")
+            tpl = ChatTemplate(p)
+
+            class NemoHoldTok(ByteTokenizer):
+                SPECIALS = ["<s>", "</s>", "[INST]", "[/INST]", "[MODEL_SETTINGS]", "[/MODEL_SETTINGS]", "[THINK]", "[/THINK]"]
+                special_ids = {"tokenizer.ggml.bos_token_id": 256, "tokenizer.ggml.eos_token_id": 257}
+
+            tok = NemoHoldTok()
+            think_end_id = tok.encode("[/THINK]", parse_special=True)
+            self.assertEqual(len(think_end_id), 1)
+
+            seen_samplings = []
+
+            class HoldEngine:
+                batch = 0
+                can_hold = True
+                can_hold_batch = False
+                max_context = 16384
+                last = {}
+
+                def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+                    seen_samplings.append(dict(sampling or {}))
+                    if len(seen_samplings) == 1:
+                        out = tok.encode("[THINK]" + ("a" * 30) + "[/THINK]unused</s>", parse_special=True)
+                    else:
+                        out = tok.encode("Concise answer.</s>", parse_special=True)
+                    hold = (sampling or {}).get(HOLD_KEY)
+                    limit = hold[0] if isinstance(hold, tuple) else max_new
+                    emitted = out[:min(max_new, limit)]
+                    for t in emitted:
+                        yield t
+                    self.last = {"finish": "hold" if isinstance(hold, tuple) else "stop", "generated": len(emitted)}
+
+            svc = Service(HoldEngine(), tok, tpl, model_name="nemochonk-test")
+            svc.apply_settings(model_settings({"arch": "nemochonk", "preserve_thinking": False}, {}))
+            self.assertEqual(svc.think_end, "[/THINK]")
+            use_family("nemochonk")
+            self.assertEqual(effort_kwargs("medium"), {"reasoning_effort": "low"})
+            self.assertEqual(effort_kwargs("high"), {"reasoning_effort": "high"})
+            self.assertEqual(effort_kwargs("xhigh"), {"reasoning_effort": "max"})
+
+            history = [
+                {"role": "user", "content": "q1"},
+                {"role": "assistant", "reasoning_content": "PRIOR_TURN_THINK_BLOCK", "content": "a1"},
+                {"role": "user", "content": "q2"},
+                {"role": "assistant", "reasoning_content": "ACTIVE_STEP_THINK_BLOCK", "content": "step1"},
+            ]
+            rendered = svc.render_prompt(history, None, {"reasoning_effort": "medium"})
+            self.assertIn('"reasoning_effort": "low"', rendered)
+            self.assertNotIn("PRIOR_TURN_THINK_BLOCK", rendered)
+            self.assertIn("ACTIVE_STEP_THINK_BLOCK", rendered)
+
+            ids, thinking, max_new = svc.prepare([{"role": "user", "content": "solve"}], None, {"reasoning_effort": "medium"}, 128)
+            evs = [
+                payload
+                for kind, payload in svc.run(ids, thinking, None, max_new, {"reasoning_budget_tokens": 8}, threading.Event())
+                if kind == "event"
+            ]
+            self.assertEqual(seen_samplings[0].get(HOLD_KEY), (8, think_end_id[0]))
+            self.assertIn("Concise answer.", "".join(e.text for e in evs if e.kind == "content" and e.text))
+
+            # Periodic CJK/token reasoning loop wraps cleanly via reasoning_token_loop_period + [/THINK]
+            unit = "让我再仔细核对一次刚才的中间步骤是否有遗漏或者偏差，确认逻辑链路完整无误。"
+            loop_eng = MockEngine(tok, ["[THINK]" + (unit * 15), "42.</s>"], max_context=16384)
+            loop_svc = Service(loop_eng, tok, tpl, model_name="nemochonk-loop")
+            loop_svc.apply_settings(model_settings({"arch": "nemochonk", "reasoning_loop_recovery": "wrap", "answer_room": False}, {}))
+            l_ids, l_think, l_max = loop_svc.prepare([{"role": "user", "content": "21+21"}], None, {}, 4096)
+            l_out = list(loop_svc.run(l_ids, l_think, None, l_max, {}, threading.Event()))
+            self.assertEqual(l_out[-1][1]["reasoning_recoveries"], 1)
+            self.assertEqual(l_out[-1][1]["finish"], "stop")
+            l_content = "".join(p.text for k, p in l_out if k == "event" and p.kind == "content" and p.text)
+            self.assertEqual(l_content, "42.")
+
+
+if __name__ == "__main__":
+    unittest.main()

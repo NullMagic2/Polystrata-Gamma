@@ -178,3 +178,33 @@ test('Muse Glimmer exposes museVision reader and DFlash2 draft configuration', (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Muse Glimmer exposes four native effort levels and defaults to Medium', async () => {
+  const { MUSE_EFFORT_MENU, isMuseGlimmer, museEffortLabel, museEffortWord } = await import('../server/muse-glimmer-effort.mjs');
+  const { buildProfile, effortOf } = await import('../server/agent/profile.mjs');
+  assert.deepEqual(MUSE_EFFORT_MENU, ['Low', 'Medium', 'High', 'X-High']);
+  assert.deepEqual([undefined, 'Off', 'Low', 'Medium', 'High', 'Max', 'X-High'].map(museEffortLabel),
+    ['Medium', 'Low', 'Low', 'Medium', 'High', 'X-High', 'X-High']);
+  assert.equal(isMuseGlimmer({ arch: 'qwen4exp', modelId: 'thinkingcap-qwen4' }), false);
+  for (const local of [{ arch: 'muse-glimmer', modelId: 'custom-glimmer' }, { modelId: 'muse-glimmer-hf-872f3f43db6aa275' }]) {
+    assert.ok(isMuseGlimmer(local));
+    const profile = buildProfile({ local: [{ id: 'test', baseUrl: 'http://localhost:1/v1', context: 65536, ...local }] });
+    const entries = JSON.parse(profile.patch.slice(profile.patch.indexOf('\n') + 1));
+    const providers = entries.find(e => e.id === 'llm-pi-ai').config.providers;
+    const efforts = Object.values(providers)[0].models[0].reasoningEfforts;
+    for (const [label, expected] of [['Low', 'low'], ['Medium', 'medium'], ['High', 'high'], ['X-High', 'xhigh']]) {
+      assert.equal(efforts[effortOf(label)], expected);
+      assert.equal(museEffortWord(label), expected);
+    }
+  }
+});
+
+test('Muse Glimmer defaults vision max_tokens to 2048 and native-control omits --prompt-cache-spread for strata-poly', async () => {
+  const { readFileSync } = await import('node:fs');
+  const mrSrc = readFileSync(new URL('../server/model-resources.mjs', import.meta.url), 'utf8');
+  assert.match(mrSrc, /if\s*\(muse\)\s*return\s*\{[^}]*max_tokens:\s*config\.vision\?\.max_tokens\s*\?\?\s*2048\b/);
+
+  const ncSrc = readFileSync(new URL('../server/native-control.mjs', import.meta.url), 'utf8');
+  assert.match(ncSrc, /if\(!isNativeStrata\(launch\)&&!isPolyConfig\(launch\)&&Array\.isArray\(launch\.args\)\)/);
+  assert.match(ncSrc, /else if\(isPolyConfig\(launch\)&&Array\.isArray\(launch\.args\)\)\{\s*launch\.args=withoutPromptCacheSpread\(launch\.args\);/);
+});

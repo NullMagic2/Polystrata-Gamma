@@ -140,7 +140,8 @@ class NemoChonkTest(unittest.TestCase):
         path = self.root / "chat_template.jinja"
         path.write_text("[MODEL_SETTINGS]{{ reasoning_effort }}[/MODEL_SETTINGS][INST]{{ messages[0].content }}[/INST]")
         template = ChatTemplate(path)
-        self.assertIn("]high[", template.render([dict(role="user", content="Hello")], reasoning_effort="medium"))
+        self.assertIn("]low[", template.render([dict(role="user", content="Hello")], reasoning_effort="medium"))
+        self.assertIn("]high[", template.render([dict(role="user", content="Hello")], reasoning_effort="high"))
         for chunks, expected in [(["[TH","INK]x[/TH","INK]y"], [("reasoning","x"),("content","y")]),
                                  (["hello"], [("content","hello")])]:
             parser = parser_for_template(template.source)()

@@ -82,5 +82,6 @@
  "ui81": "Dirección de SearXNG",
  "ui82": "URL de tu instancia local o autoalojada de SearXNG con formato JSON activado.",
  "ui83": "Guardar dirección",
- "ui84": "Dirección guardada"
+ "ui84": "Dirección guardada",
+ "ui85": "Este sitio bloquea el inicio de sesión en navegadores integrados. Abre una ventana real del navegador para iniciar sesión y conservar tu sesión."
 }

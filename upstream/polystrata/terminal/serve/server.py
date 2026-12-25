@@ -107,6 +107,7 @@ from serve.server_parts.base import (  # noqa: F401  (moved unchanged, file spli
     LOOP_HISTORY_WORDS,
     LOOP_TAIL_CHARS,
     LOOP_TAIL_PERIOD,
+    LOOP_TOKEN_KEEP,
     LOW_EFFORT,
     PAR_COUNTERS,
     PICTURE_FORMATS,
@@ -131,6 +132,7 @@ from serve.server_parts.base import (  # noqa: F401  (moved unchanged, file spli
     listen_problem,
     reasoning_hesitation_score,
     reasoning_repeat_coverage,
+    reasoning_token_loop_period,
     rttime_limit_note,
     write_temporary,
 )
@@ -337,8 +339,8 @@ from serve.server_parts.openai_api import (  # noqa: F401  (moved unchanged, fil
     logprob_span,
     openai_collect,
 )
-from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_END, ChatTemplate, Event, OutputParser,  # noqa: E402
-                            InklingOutputParser, MuseOutputParser, INK_END, INK_MSG, INK_TEXT_OPEN, inkling_forced_call,
+from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, MUSE_WRAP_UP, THINK_END, ChatTemplate, Event, OutputParser,  # noqa: E402
+                            InklingOutputParser, MuseOutputParser, INK_END, INK_MSG, INK_TEXT_OPEN, inkling_forced_call, muse_forced_call,
                             parser_for_template, anthropic_to_messages, anthropic_tools, _filter_empty_turns, _text_of,
                             forced_call, gemma_model_turn, images_of, literal_tags, mark_think_literals, openai_to_messages, require_messages,
                             tool_choice_of, unmark_think_literals)
@@ -5689,6 +5691,8 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
     if poly:
         # strata-poly manages its own embedded MTP (--no-draft) and external drafter (--draft-model, e.g. Inkling
         # DSpark / Qwen4 DFlash2 safetensors); Flash-Next's drafting.apply() would strip --draft-model as unsupported.
+        # Omit --prompt-cache-spread (#10921): that flag belongs to native `strata`, not `strata-poly`.
+        args = [x for x in args if x != "--prompt-cache-spread"]
         asked = drafting.normalize(cfg.get("drafting"))
         if asked == "off" or cfg.get("mtp") is False:
             args = drafting.strip_draft_flags(args)
@@ -5707,8 +5711,9 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
             args = [x for x in args if x != "--no-draft"]
             decision = drafting.Decision(asked, "mtp")
         else:
+            has_df2 = "--draft-model" in args or "--dflash2" in args
             decision = drafting.Decision(
-                asked, "dflash2" if asked == "dflash2" and ("--draft-model" in args or "--dflash2" in args) else "mtp"
+                asked, "dflash2" if (asked in ("dflash2", "auto") and has_df2) else ("off" if "--no-draft" in args else "mtp")
             )
     else:
         shaped = {**cfg, "args": args, **({"user_args": mine} if mine else {})}
@@ -6717,6 +6722,8 @@ class Service:
         self.drop_oldest = False                      # #17 (opt-in): a conversation too long loses its oldest turns
         self.truncate_middle = False                  # opt-in: keep a prompt's beginning and ending when it will not fit
         self.preserve_thinking = False                # #25 (opt-in): earlier turns keep their thinking in the prompt
+        self.preserve_thinking_configured = False     # the config explicitly set preserve_thinking (true or false)
+        self.think_end = THINK_END
         self.reasoning_memory: collections.OrderedDict[str, str] = collections.OrderedDict()   # remember_reasoning()
         self.aliases: list[str] = []                  # #297: other names of the model (the config's `aliases`)
         self.strict_model: bool = os.environ.get("STRATA_STRICT_MODEL", "").strip().lower() in ("1", "true", "yes", "on")
@@ -6916,6 +6923,7 @@ class Service:
             self._force_text = inkling_forced_call
         elif self.call_format == "muse":
             self.parser_cls = MuseOutputParser
+            self._force_text = muse_forced_call
             for end in ("<|eot|>", "<|end_of_text|>"):
                 ids = tokenizer.encode(end, parse_special=True)
                 self.stop_ids |= set(ids if len(ids) == 1 else [])
@@ -7006,6 +7014,7 @@ class Service:
         if family is None and getattr(self, "parser_cls", None) is _frontend.NemoChonkOutputParser:
             family = "nemochonk"
         self.family = family
+        self.think_end = "[/THINK]" if family == "nemochonk" else THINK_END
         _frontend.use_family(family)
 
     _force_text = None
@@ -7550,6 +7559,8 @@ class Service:
             return ["none", "high", "max"]
         if self.call_format == "inkling":
             return ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        if self.call_format == "muse":
+            return ["low", "medium", "high", "xhigh"]
         if self.family == "nemochonk":
             return ["low", "high", "max"]
         if self.qwen4:
@@ -8942,6 +8953,23 @@ class Service:
                     self._tpl_cache_put(self._render_inc_cache, (n_msg, cache_key), (_freeze_val(filtered), prompt[:-len(gen_suffix)]))
         return prompt
 
+    def _preserve_thinking_default_kw(self) -> dict[str, bool]:
+        if self.preserve_thinking:
+            return {"preserve_thinking": True}
+        if getattr(self, "preserve_thinking_configured", False):
+            return {"preserve_thinking": False}
+        return {}
+
+    def _effective_preserve_thinking(self, kwargs: dict) -> bool:
+        req = kwargs.get("preserve_thinking")
+        if isinstance(req, bool):
+            return req
+        if self.preserve_thinking:
+            return True
+        if getattr(self, "preserve_thinking_configured", False):
+            return False
+        return bool(self.qwen4)
+
     def render_prompt(self, messages, tools, kwargs) -> str:
         """The template rendered.  #458: with `effort_end`, a request with a non-default effort (low, medium or no
         thinking) is rendered as a default one up to the answer - the same prompt start, so the conversation cache
@@ -8954,8 +8982,8 @@ class Service:
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False or str(effort or "").strip().lower() in ("off", "none")
         # said either way: Gemma's template thinks only when told to, the others unless told not to.  The config's
-        # preserve_thinking is the default; a request's chat_template_kwargs can still turn it off.
-        kwargs = {**self.template_tokens, **({"preserve_thinking": True} if self.preserve_thinking else {}), **kwargs,
+        # preserve_thinking is the default; a request's chat_template_kwargs can still override it.
+        kwargs = {**self.template_tokens, **self._preserve_thinking_default_kw(), **kwargs,
                   "enable_thinking": not off}
         if off:
             kwargs.pop("reasoning_effort", None)
@@ -9011,18 +9039,24 @@ class Service:
         A control token's text (<|im_start|>, <|im_end|>, <|endoftext|>, ...) inside a message is text as well: only
         the control tokens the template writes are control tokens.  `store=False` (a token count) reuses the kept
         prompts without adding or replacing one."""
+        return self._encode_prompt(messages, tools, kwargs, store)[0]
+
+    def _encode_prompt(self, messages, tools, kwargs, store: bool = True) -> tuple[list[int], bool]:
+        """Return prompt IDs and whether the template already closed reasoning (#11216)."""
         exact_key = (self._prompt_cache_scope(), _freeze_val(messages), _freeze_val(tools), _freeze_val(kwargs),
-                     bool(self.effort_end), bool(self.preserve_thinking))
+                     bool(self.effort_end), bool(self.preserve_thinking),
+                     bool(getattr(self, "preserve_thinking_configured", False)))
         with self._prompt_cache_lock:
             hit = self._exact_prompt_cache.get(exact_key)
             if hit is not None:
                 self._exact_prompt_cache.move_to_end(exact_key)
                 if self.prompts is not None:
                     self.prompts.last_reused = hit[1]
-                return list(hit[0])
+                return list(hit[0]), bool(hit[2]) if len(hit) > 2 else False
         marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals,
                                                             keep_tool_wrap=not self.qwen4)
         prompt = self.render_prompt(marked, marked_tools, kwargs)
+        closed = prompt.rstrip().endswith((THINK_END, "[/THINK]"))
         plain = ()
         if changed:
             prompt, plain = unmark_think_literals(prompt, self.literals)
@@ -9032,8 +9066,8 @@ class Service:
             ids = self.tok.encode(prompt, parse_special=True, plain=plain) if plain else \
                 self.tok.encode(prompt, parse_special=True)
         if store:
-            self._tpl_cache_put(self._exact_prompt_cache, exact_key, (list(ids), len(prompt)))
-        return ids
+            self._tpl_cache_put(self._exact_prompt_cache, exact_key, (list(ids), len(prompt), closed))
+        return ids, closed
 
     @contextlib.contextmanager
     def _turn(self, cancel=None):
@@ -9168,12 +9202,18 @@ class Service:
         fetched = self._note_unreadable_tool_images(messages, cancel)
         if self.preserve_thinking and kwargs.get("preserve_thinking") is not False:
             messages = self.restore_reasoning(messages)
-        ids = encoded_ids = self.encode_prompt(messages, tools, kwargs)
+        if "encode_prompt" in self.__dict__:
+            ids, closed = self.encode_prompt(messages, tools, kwargs), False
+        else:
+            ids, closed = self._encode_prompt(messages, tools, kwargs)
+        encoded_ids = ids
         if self.drop_oldest:
             messages, ids = self.drop_oldest_turns(messages, tools, kwargs, ids, max_new)
             encoded_ids = ids
         thinking_on = (kwargs.get("enable_thinking", True) is not False
                        and str(kwargs.get("reasoning_effort") or "").strip().lower() not in ("off", "none"))
+        if thinking_on and closed:
+            thinking_on = False
         if force and self.family == "nemochonk":
             # NemoChonk opens its own thinking block. A forced call already
             # starts the assistant reply and must be read by the parser too.
@@ -9372,9 +9412,9 @@ class Service:
         elif self.hy4:
             kw = hy4_dialect.template_kwargs(kwargs)
         elif effort_at_end:
-            kw = {**self.template_tokens, **({"preserve_thinking": True} if self.preserve_thinking else {}), **kw}
+            kw = {**self.template_tokens, **self._preserve_thinking_default_kw(), **kw}
         else:
-            kw = {**self.template_tokens, **({"preserve_thinking": True} if self.preserve_thinking else {}), **kw,
+            kw = {**self.template_tokens, **self._preserve_thinking_default_kw(), **kw,
                   "enable_thinking": not off}
             if off:
                 kw.pop("reasoning_effort", None)
@@ -9742,11 +9782,15 @@ class Service:
         # the model card's sampling for this thinking state, then the config's block, then the settings shared with
         # apps; the request's own fields win over all of them
         # #3354: when MTP drafting is active (has_mtp) and the request does not explicitly ask for sampling,
-        # retain the greedy fallback on engines that require it. NemoChonk and Qwen4 support sampled drafting.
+        # retain the greedy fallback on engines that require it. NemoChonk supports sampled drafting.
         explicit_thinking = self._explicitly_asked_thinking(sampling)
         if isinstance(sampling, dict) and "_strata_effort_defaulted" in sampling:
             sampling = {k: v for k, v in sampling.items() if k != "_strata_effort_defaulted"}
-        mtp_greedy = self.has_mtp and self.model_arch not in ("nemochonk", "qwen4exp") and not request_asks_sampling(sampling, self.shared, self.sampling_defaults)
+        mtp_greedy = (
+            self.has_mtp
+            and self.model_arch not in ("nemochonk", "muse-glimmer", "muse_glimmer")
+            and not request_asks_sampling(sampling, self.shared, self.sampling_defaults)
+        )
         card = {} if mtp_greedy else model_card_sampling(
             self.model_arch, thinking,
             greedy=asks_greedy(sampling, self.shared, self.sampling_defaults),
@@ -9850,9 +9894,14 @@ class Service:
         nf_retried = False                              # #879: the request was sent again after non-finite logits
         timings, before = None, None                    # this request's timings; the engine's `last` before it
         recovery_count, reasoning_text, repeat_coverage = 0, "", 0.0
-        loop_check_step = LOOP_WRAP_CHECK_EVERY if self.reasoning_loop_recovery == "wrap" else LOOP_CHECK_EVERY
+        reasoning_ids: list[int] = []
+        loop_recovery = self.reasoning_loop_recovery
+        if loop_recovery == "recover" and (self.family == "nemochonk" or self.call_format in ("muse", "inkling")):
+            loop_recovery = "wrap"
+        wrap_loops = loop_recovery == "wrap"
+        loop_check_step = LOOP_WRAP_CHECK_EVERY if wrap_loops else LOOP_CHECK_EVERY
         looped, next_loop_check = False, loop_check_step        # #728: reasoning that repeats whole passages
-        loop_wrap, hesitation_score = False, 0.0
+        loop_wrap, hesitation_score, loop_wrap_period = False, 0.0, None
         loop_guard = DegenerateLoopGuard(self.tok) if self.degenerate_loop_guard else None
         degenerate_loop: str | None = None
         last_unread = 0
@@ -9986,8 +10035,8 @@ class Service:
                             and (not getattr(self.engine, "batch", 0) or getattr(self.engine, "can_hold_batch", False) is True)
                             and getattr(self.engine, "split_engine", False) is not True
                             and getattr(self.engine, "hy4_engine", False) is not True     # (the split & Hy4 parsers refuse hold=)
-                            and self.call_format != "inkling"):     # Inkling 2's thinking ends with no </think> to hold on
-                        te = self.tok.encode(THINK_END, parse_special=True)
+                            and self.call_format not in ("inkling", "muse")):   # Inkling 2 & Muse have no dedicated </think> token to hold on
+                        te = self.tok.encode(self.think_end, parse_special=True)
                         hold_end = te[0] if len(te) == 1 else None
                     for ev in opening:
                         yield "event", ev
@@ -10079,7 +10128,7 @@ class Service:
                                             cap_n = max(0, max_new - n)
                                             if (
                                                 field == "reasoning_content"
-                                                and self.reasoning_loop_recovery
+                                                and loop_recovery
                                                 and not recovery_count
                                             ):
                                                 cap_n = min(cap_n, max(0, next_loop_check - n - 1))
@@ -10120,8 +10169,12 @@ class Service:
                                                         run_tok = tid
                                                     if field == "reasoning_content":
                                                         thinking_n += consumed
-                                                        if self.reasoning_loop_recovery:
+                                                        if loop_recovery:
                                                             reasoning_text += joined
+                                                        if wrap_loops:
+                                                            reasoning_ids.extend(used)
+                                                            if len(reasoning_ids) > LOOP_TOKEN_KEEP * 2:
+                                                                del reasoning_ids[:-LOOP_TOKEN_KEEP]
                                                     else:
                                                         hold.record_plain_sent(joined)
                                                         answered = True
@@ -10192,6 +10245,13 @@ class Service:
                                     tail = (tail + piece)[-2:]
                                     prev_state = parser.state
                                     evs = cut(parser.feed(piece))
+                                    if wrap_loops:
+                                        if parser.state in ("reasoning", "rcall"):
+                                            reasoning_ids.append(t)
+                                            if len(reasoning_ids) > LOOP_TOKEN_KEEP * 2:
+                                                del reasoning_ids[:-LOOP_TOKEN_KEEP]
+                                        elif reasoning_ids:
+                                            reasoning_ids.clear()
                                     if evs:
                                         pending_note_evs.extend(evs)
                                     now_pc = time.perf_counter()
@@ -10203,7 +10263,7 @@ class Service:
                                         last_print = self._progress(last_print, st=st)
                                         last_print_pc = now_pc
                                     for ev in evs:
-                                        if self.reasoning_loop_recovery and ev.kind == "reasoning":
+                                        if loop_recovery and ev.kind == "reasoning":
                                             reasoning_text += ev.text or ""
                                         if ev.kind in ("content", "tool_start", "tool_call"):
                                             answered = True
@@ -10266,19 +10326,37 @@ class Service:
                                                 finish = "length"
                                                 stop_gen = True
                                                 break
-                                    if (self.reasoning_loop_recovery and not recovery_count and parser.state == "reasoning"
-                                            and n >= next_loop_check and not parser.buf and not parser.pending
+                                    if budget and parser.state == "reasoning":
+                                        thought += 1
+                                        # at a clean point: no tag held back, no character split across tokens
+                                        if thought >= budget and parser.clean and not detok.pending():
+                                            wrap = True
+                                            stop_gen = True
+                                            break
+                                    if (loop_recovery and not recovery_count and parser.state == "reasoning"
+                                            and n >= next_loop_check and parser.clean and not parser.pending
                                             and not detok.pending()):
                                         next_loop_check = n + loop_check_step
                                         repeat_coverage = reasoning_repeat_coverage(reasoning_text)
-                                        if self.reasoning_loop_recovery == "wrap":
+                                        if wrap_loops:
                                             hesitation_score = reasoning_hesitation_score(reasoning_text)
+                                            token_loop_period = None
+                                            if (repeat_coverage < LOOP_COVERAGE
+                                                    and hesitation_score < LOOP_HESITATION_THRESHOLD):
+                                                token_loop_period = reasoning_token_loop_period(
+                                                    reasoning_ids, self.tok
+                                                )
+                                                if token_loop_period is not None:
+                                                    repeat_coverage = 1.0
                                             if ((repeat_coverage >= LOOP_COVERAGE
-                                                    or hesitation_score >= LOOP_HESITATION_THRESHOLD)
+                                                    or hesitation_score >= LOOP_HESITATION_THRESHOLD
+                                                    or token_loop_period is not None)
                                                     and parser.clean and not detok.pending()):
                                                 recovery_count += 1
                                                 wrap = True
                                                 loop_wrap = True
+                                                loop_wrap_period = token_loop_period
+                                                stop_gen = True
                                                 with self.status_lock:
                                                     st["reasoning_recoveries"] = recovery_count
                                                 if trace is not None:
@@ -10287,7 +10365,7 @@ class Service:
                                                     trace["reasoning_hesitation_score"] = round(hesitation_score, 3)
                                                 break
                                         elif repeat_coverage >= LOOP_COVERAGE:
-                                            if self.reasoning_loop_recovery == "stop":
+                                            if loop_recovery == "stop":
                                                 looped = True        # #728: end the reply here, as for a repeated token
                                                 stop_gen = True
                                                 break
@@ -10296,13 +10374,6 @@ class Service:
                                                 if recover_prompt is not None:
                                                     stop_gen = True
                                                     break
-                                    if budget and parser.state == "reasoning":
-                                        thought += 1
-                                        # at a clean point: no tag held back, no character split across tokens
-                                        if thought >= budget and parser.clean and not detok.pending():
-                                            wrap = True
-                                            stop_gen = True
-                                            break
                                     if force:
                                         if any(ev.kind in ("tool_start", "tool_call") for ev in evs):
                                             force = None    # the model is writing a call of its own
@@ -10399,8 +10470,10 @@ class Service:
                             # #1053: the model wrote its reasoning and stopped before </think>: the client would get
                             # an empty answer.  Close the thinking once and let it answer.
                             close_retried = True
-                            extra = self.tok.encode(closed_with(REASONING_CLOSE, parser.think_end,
-                                                                compact=self.compact_think), parse_special=True)
+                            close_text = MUSE_WRAP_UP if self.call_format == "muse" else closed_with(
+                                REASONING_CLOSE, parser.think_end, compact=self.compact_think
+                            )
+                            extra = self.tok.encode(close_text, parse_special=True)
                             if max_new - n - len(extra) >= 1:
                                 print("[strata] the reply ended inside its thinking with no answer: closing the "
                                       "thinking once and continuing (reasoning_close_retry)", flush=True)
@@ -10493,10 +10566,13 @@ class Service:
                                 # call's opening starts with that INK_MSG itself.
                                 text = (REASONING_WRAP_UP.partition("\n" + THINK_END)[0] + INK_END
                                         + (force or INK_MSG))
+                            elif self.call_format == "muse":
+                                text = (REASONING_WRAP_UP.partition("\n" + THINK_END)[0] + MUSE_WRAP_UP
+                                        + (force or ""))
                             else:
                                 text = closed_with(REASONING_WRAP_UP, parser.think_end,
                                                    compact=self.compact_think) + (force or "")
-                        elif self.call_format == "inkling":     # a block of its own: no blank line before it
+                        elif self.call_format in ("inkling", "muse"):     # a block of its own: no blank line before it
                             text = force
                         else:
                             text = "\n" * (2 - (len(tail) - len(tail.rstrip("\n")))) + force
@@ -10506,10 +10582,12 @@ class Service:
                             break                       # no room left to answer: "length", as without a budget
                         if wrap:
                             if loop_wrap:
+                                period_msg = f", token_period={loop_wrap_period}" if loop_wrap_period is not None else ""
                                 print(f"[strata] reasoning loop detected at {n} tokens "
-                                      f"(ngram={repeat_coverage:.3f}, hesitation={hesitation_score:.3f}): "
+                                      f"(ngram={repeat_coverage:.3f}, hesitation={hesitation_score:.3f}{period_msg}): "
                                       "wrapping up thinking cleanly (reasoning_loop_recovery: \"wrap\")", flush=True)
                                 loop_wrap = False
+                                loop_wrap_period = None
                             elif wrap_reason:
                                 print(f"[strata] thinking {wrap_reason}: wrapping up the thinking", flush=True)
                                 wrap_reason = ""
@@ -13438,6 +13516,7 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         "drop_oldest": cfg.get("drop_oldest") is True,                       # #17: opt-in, off by default
         "truncate_middle": cfg.get("truncate_middle") is True,               # opt-in, off by default
         "preserve_thinking": (cfg.get("preserve_thinking") is not False) if is_qwen4_cfg(cfg) else (cfg.get("preserve_thinking") is True),  # #25: on by default for Qwen4, opt-in elsewhere
+        "preserve_thinking_configured": isinstance(cfg.get("preserve_thinking"), bool),
         "config_effort": effort,
         "codex_thread_titles": cfg.get("codex_thread_titles") is True,       # #923: opt-in, off by default
         "codex_compaction_cache": cfg.get("codex_compaction_cache") is True,  # #924: opt-in, off by default
@@ -14166,9 +14245,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if a.engine == "strata":                            # the model card's sampling when nothing else is said (see MODEL_CARD_SAMPLING)
         svc.model_arch = cfg.get("arch") or "qwen4exp"
         svc.set_family("hy4" if svc.hy4 else "inkling" if svc.call_format == "inkling"
+                       else "muse" if svc.call_format == "muse"
                        else "qwen4" if svc.qwen4 else None)
         if svc.hy4:
             svc._force_text = hy4_dialect.force_text
+        elif svc.call_format == "muse":
+            svc._force_text = muse_forced_call
         requested = cfg.get("parallel")
         if requested is None:
             args = cfg.get("args", [])

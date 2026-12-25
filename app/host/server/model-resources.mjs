@@ -114,7 +114,7 @@ export async function preparePolyReader(config,kind,engineDir,{signal,progress=(
     if (!await matchesReader(mmproj,pin,signal)) throw new Error('File integrity check failed.');
   }
   if (embedded) return {exe,model,mmproj,gpu:true,embedded:true};
-  if (muse) return {exe,model,mmproj,gpu:true,threads:8,max_tokens:config.vision?.max_tokens ?? 1024,elastic:true,elastic_idle_s:120};
+  if (muse) return {exe,model,mmproj,gpu:true,threads:8,max_tokens:config.vision?.max_tokens ?? 2048,elastic:true,elastic_idle_s:120};
   return {exe,model,mmproj,gpu:false,threads:4,max_tokens:config.vision?.max_tokens ?? 300,elastic:true};
 }
 

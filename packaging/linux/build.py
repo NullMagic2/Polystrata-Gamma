@@ -234,7 +234,7 @@ def build(seed, output, ui_dist, *, unpacked=False):
         shutil.copy2(poly, poly_home / "strata-poly")
         vision_muse = poly_home / "strata-vision-muse"
         subprocess.run(["zstd", "-qd", HERE / "strata-vision-muse.zst", "-o", vision_muse], check=True)
-        if digest(vision_muse) != "d71040858709ad19e80357f5eaf8d5e191ca510ec5c3af2dfed30297aa52fc95":
+        if digest(vision_muse) != "79f5bafae75c314eb65fdce867454f93a1689271e86b18bd3a4a8e94c33e48e2":
             raise ValueError("Muse Glimmer vision encoder checksum mismatch")
         vision_muse.chmod(0o755)
         source_hash = subprocess.check_output([terminal / "python/bin/python3", "-B", "-c",

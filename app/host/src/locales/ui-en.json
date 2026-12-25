@@ -82,5 +82,6 @@
  "ui81": "SearXNG address",
  "ui82": "URL of your local or self-hosted SearXNG instance with JSON format enabled.",
  "ui83": "Save address",
- "ui84": "Address saved"
+ "ui84": "Address saved",
+ "ui85": "This site blocks sign-in inside embedded browsers. Open a real browser window to sign in and keep your session."
 }

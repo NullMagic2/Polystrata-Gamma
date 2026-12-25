@@ -555,6 +555,21 @@ export function LiveBrowserPanel({
         </div>
       ) : null}
 
+      {!view.isLocalStage && !isNativeSignIn && /^https?:\/\/(?:accounts\.google\.com|login\.microsoftonline\.com|appleid\.apple\.com|id\.apple\.com)\b/i.test(view.url || '') ? (
+        <div className="vb-sso-banner" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 12px', fontSize: 12, borderBottom: '1px solid var(--border)', background: 'var(--bg-subtle, rgba(56,189,248,0.08))' }}>
+          <span>{tr('This site blocks sign-in inside embedded browsers. Open a real browser window to sign in and keep your session.')}</span>
+          <button
+            type="button"
+            className="vb-open-code"
+            disabled={nativeBusy}
+            onClick={() => void handleOpenNativeSignIn()}
+          >
+            <Icon name="shield" size={13}/>
+            <span>{tr('Sign in')}</span>
+          </button>
+        </div>
+      ) : null}
+
       <div className="vb-stage" ref={stageRef}>
         <div
           ref={viewportRef}

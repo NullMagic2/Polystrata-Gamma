@@ -160,6 +160,13 @@ LOOP_TAIL_CHARS = 2048           # chars at the end of the reasoning also checke
 LOOP_TAIL_PERIOD = 64            # a period at most this long in that tail reads as a fully repeated window
 
 
+LOOP_TOKEN_MIN_PERIOD = 2        # minimum primitive suffix token-ID period reported in opt-in "wrap" mode
+LOOP_TOKEN_MAX_PERIOD = 256      # maximum suffix token-ID period checked in opt-in "wrap" mode
+LOOP_TOKEN_MIN_CYCLES = 3        # require >= 3 consecutive exact cycles before wrapping
+LOOP_TOKEN_MIN_SPAN = 96         # minimum total repeating suffix span (tokens) for short periods
+LOOP_TOKEN_KEEP = LOOP_TOKEN_MAX_PERIOD * LOOP_TOKEN_MIN_CYCLES
+
+
 DEGENERATE_ORPHAN_TAG_LIMIT = 8     # consecutive orphan/malformed structural tags in answering/tool-call phase
 DEGENERATE_LOOP_WINDOW = 128        # minimum repeating token span for short periods (p <= 42)
 DEGENERATE_LOOP_MAX_PERIOD = 128    # max repeating period (covers 68..78-tok 3-bit prose+tag loops)
@@ -332,7 +339,15 @@ class DegenerateLoopGuard:
         return None
 
 
-_HESITATION_NON_PROSE_RE = re.compile(r"[\{\}\[\]=<>\|;:/\\`]|^\d+[\.\)]|^[-*]\s")
+_CJK_CHARS = r"\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af"
+_CJK_CHAR_RE = re.compile(rf"[{_CJK_CHARS}]")
+_LOOP_UNIT_RE = re.compile(rf"[{_CJK_CHARS}]|[^\W{_CJK_CHARS}]+|[^\w\s]")
+_LOOP_NUMERIC_PUNCT_ONLY_RE = re.compile(r"[\s0-9.,;:|_\-+*/=(){}\[\]<>`\"'#\\]+")
+_HESITATION_NON_PROSE_RE = re.compile(
+    r"[\{\}\[\]=<>\|;:/\\`]|^\d+[\.\)、]|^第\s*\d+\s*[步条项点]|^[-*]\s",
+    re.IGNORECASE,
+)
+_HESITATION_WORD_RE = re.compile(rf"[{_CJK_CHARS}]|[^\W_{_CJK_CHARS}]+(?:'[^\W_{_CJK_CHARS}]+)*")
 
 
 def reasoning_hesitation_score(text):
@@ -347,20 +362,27 @@ def reasoning_hesitation_score(text):
     if len(lines) < win:
         return 0.0
     tail = lines[-win:]
-    short = [ln for ln in tail if len(ln) <= 56 and len(ln.split()) <= 9]
+    short = []
+    for ln in tail:
+        if len(ln) > 56:
+            continue
+        units = _HESITATION_WORD_RE.findall(ln)
+        max_units = 24 if _CJK_CHAR_RE.search(ln) else 9
+        if 1 <= len(units) <= max_units:
+            short.append(ln)
     if len(short) < win - 1:
         return 0.0
     non_prose = sum(1 for ln in tail if _HESITATION_NON_PROSE_RE.search(ln))
     if non_prose >= 4:
         return 0.0
-    norm = [re.sub(r"[^a-z0-9'\s]", "", ln).strip() for ln in tail]
+    norm = [" ".join(_HESITATION_WORD_RE.findall(ln)).strip() for ln in tail]
     norm = [ln for ln in norm if ln]
     if len(norm) < win - 1:
         return 0.0
-    hist = set(re.sub(r"[^a-z0-9'\s]", "", ln).strip() for ln in lines[max(0, len(lines) - 64):-win])
+    hist = {" ".join(_HESITATION_WORD_RE.findall(ln)).strip() for ln in lines[max(0, len(lines) - 64):-win]}
     counts = collections.Counter(norm)
     seen = sum(1 for ln in norm if ln in hist or counts[ln] >= 2) / len(norm)
-    words = re.findall(r"[a-z0-9_]+", " ".join(norm))
+    words = [u for ln in norm for u in _HESITATION_WORD_RE.findall(ln)]
     if len(words) < 20:
         return 0.0
     vocab_ratio = len(set(words)) / len(words)
@@ -384,7 +406,7 @@ def reasoning_repeat_coverage(text):
     tail = text[-LOOP_TAIL_CHARS:].lower()
     if len(tail) == LOOP_TAIL_CHARS and any(tail[p:] == tail[:-p] for p in range(1, LOOP_TAIL_PERIOD + 1)):
         return 1.0
-    words = re.findall(r"\w+|[^\w\s]", text.lower())[-LOOP_HISTORY_WORDS:]
+    words = _LOOP_UNIT_RE.findall(text.lower())[-LOOP_HISTORY_WORDS:]
     width, window = 12, 2000
     if len(words) < window:
         return 0.0
@@ -396,6 +418,35 @@ def reasoning_repeat_coverage(text):
         if counts[grams[i]] >= 3:
             covered.update(range(i, i + width))
     return len(covered) / (len(words) - start)
+
+
+def reasoning_token_loop_period(ids: list[int], tok) -> int | None:
+    """Detect exact primitive suffix token-ID periodicity in reasoning (period 2..256, >= 3 cycles, >= 96 tokens)."""
+    n_ids = len(ids)
+    if n_ids < LOOP_TOKEN_MIN_SPAN:
+        return None
+    last_tok = ids[-1]
+    max_p = min(LOOP_TOKEN_MAX_PERIOD, n_ids // LOOP_TOKEN_MIN_CYCLES)
+    for p in range(1, max_p + 1):
+        if ids[-1 - p] != last_tok or ids[-1 - 2 * p] != last_tok:
+            continue
+        span = p * LOOP_TOKEN_MIN_CYCLES
+        if span < LOOP_TOKEN_MIN_SPAN:
+            span = LOOP_TOKEN_MIN_SPAN
+        if n_ids < span:
+            continue
+        start = n_ids - span
+        if ids[start + p:] == ids[start:n_ids - p]:
+            if p < LOOP_TOKEN_MIN_PERIOD:
+                return None
+            unit = tok.decode(ids[-p:])
+            if (not unit.strip()
+                    or _TRIVIAL_LOOP_UNIT_RE.fullmatch(unit)
+                    or _LOOP_NUMERIC_PUNCT_ONLY_RE.fullmatch(unit)
+                    or sum(1 for c in unit if c.isalnum()) < 4):
+                return None
+            return p
+    return None
 
 
 def focused_recovery_prompt(tok, ids, generated):

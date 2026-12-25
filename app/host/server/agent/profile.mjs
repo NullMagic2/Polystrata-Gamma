@@ -18,6 +18,7 @@
  * the profile file, a prompt, or a log.
  */
 import { isNemoChonk, NEMO_LOCAL_EFFORTS } from '../nemochonk-effort.mjs';
+import { isMuseGlimmer, MUSE_LOCAL_EFFORTS } from '../muse-glimmer-effort.mjs';
 import { isQwen4Instance } from '../qwen4-effort.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -457,7 +458,7 @@ export function buildProfile({ local = [], connections = [], gate = true, tools 
         id: inst.modelId, name: inst.label || inst.modelId, contextWindow: context, maxTokens: localOutputBudget(context),
         input: inst.vision ? ['text', 'image'] : ['text'],
         reasoning: true,
-        reasoningEfforts: isNemoChonk(inst) ? NEMO_LOCAL_EFFORTS : isHy4Model ? HY4_LOCAL_EFFORTS : isInklingModel ? INKLING_LOCAL_EFFORTS : isLingModel ? LING32_LOCAL_EFFORTS : isQwen4Model ? QWEN4_LOCAL_EFFORTS : LOCAL_EFFORTS,
+        reasoningEfforts: isMuseGlimmer(inst) ? MUSE_LOCAL_EFFORTS : isNemoChonk(inst) ? NEMO_LOCAL_EFFORTS : isHy4Model ? HY4_LOCAL_EFFORTS : isInklingModel ? INKLING_LOCAL_EFFORTS : isLingModel ? LING32_LOCAL_EFFORTS : isQwen4Model ? QWEN4_LOCAL_EFFORTS : LOCAL_EFFORTS,
       }],
     };
     addCompaction(route, inst.modelId, context, localOutputBudget(context));

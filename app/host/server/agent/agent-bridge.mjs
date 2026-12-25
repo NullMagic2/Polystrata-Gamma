@@ -669,8 +669,9 @@ export function createAgentBridge({ dataDir, componentsDir = null, bundledDir = 
     const isInklingRoute = route.kind === 'local' && (/^inkling-2-mini/i.test(String(route.modelId ?? '')) || route.arch === 'inkling2_loop');
     const isLingRoute = route.kind === 'local' && (/^ling-3\.2-air/i.test(String(route.modelId ?? '')) || route.arch === 'ling32');   // Ling-3.2-Air thinks only when asked: its default level is Off
     const isQwen4Route = route.kind === 'local' && isQwen4Instance(route);   // Qwen4-35B-A3B: four levels (profile.mjs QWEN4_LOCAL_EFFORTS), High is its own default
-    const rawLevel = effortOf(thinking ?? (isQwen4Route ? 'High' : isHy4Route ? 'High' : isInklingRoute ? 'Low' : isLingRoute ? 'Off' : 'Medium'));   // Inkling's default level is Low (0.2.21)
-    const level = route.kind === 'local' && isNemoChonk(route) ? nemoEffortWord(rawLevel)
+    const isNemoRoute = route.kind === 'local' && isNemoChonk(route);
+    const rawLevel = effortOf(thinking ?? (isQwen4Route ? 'High' : isHy4Route ? 'High' : (isInklingRoute || isNemoRoute) ? 'Low' : isLingRoute ? 'Off' : 'Medium'));   // Inkling & NemoChonk default to concise Low
+    const level = isNemoRoute ? nemoEffortWord(rawLevel)
       : (isHy4Route && (rawLevel === 'low' || rawLevel === 'medium' || rawLevel === 'minimal') ? 'high' : rawLevel);
     // Response settings the Harness cannot send itself (the thinking budget, the Expert sampling) go through this host's forwarding
     // endpoint, on a copy of the route; with every setting at its default the route is used directly, as before.

@@ -148,7 +148,7 @@ def prepare(root, install, hw, args, runtime):
         port=args.get("port", 8080),
         gpu=gpu,
         mtp=False,
-        drafting="off",
+        drafting="auto",
         vram_elastic=True,
         own_gguf_dir=str(folder),
         ui_context_chosen=True,

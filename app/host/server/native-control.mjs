@@ -768,10 +768,12 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   /* Apply the Work budget only to the launch copy, after the user's shared reserve. */
   if(args.resourceProfile&&Array.isArray(launch.args))launch.args=launchBudgetArgs(launch,args.resourceProfile);
   /* #6469: keep prompt cache checkpoints spaced geometrically back through long agent chats on Flash-Next/Gyro models so compaction resumes near the cut. */
-  if(!isNativeStrata(launch)&&Array.isArray(launch.args)){
+  if(!isNativeStrata(launch)&&!isPolyConfig(launch)&&Array.isArray(launch.args)){
    const spread=launch.prompt_cache_spread===false?false:launch.prompt_cache_spread===true?true:mine.includes('--prompt-cache-spread')?true:promptCacheSpread().enabled;
    if(spread)launch.args=withPromptCacheSpread(launch.args);
    else if(launch.prompt_cache_spread===false)launch.args=withoutPromptCacheSpread(launch.args);
+  } else if(isPolyConfig(launch)&&Array.isArray(launch.args)){
+   launch.args=withoutPromptCacheSpread(launch.args);
   }
   return {cfg:offloadLaunch(applyLoraLaunch(withQwen4Dflash2(launch,snapshot.hardware),snapshot.hardware),args.values,snapshot.hardware,cfg,ramReserve().gib,offloadBudget().mib),resources,visionPreferences,parallelChoice,parallelNote};
  }
@@ -1094,6 +1096,7 @@ return {summary:result.summary??(customRow?'Removed from PolyStrata. Your model 
   await prepareDrafter(job,args,cfg,configFile,drafts,{noSplit});if(job.state!=='running')return;
   // The server can otherwise restore past reasoning by matching answer text.
   cfg.preserve_thinking=false;
+  if (cfg.arch === 'nemochonk' && cfg.reasoning_loop_recovery === undefined) cfg.reasoning_loop_recovery = 'wrap';
   applyInferencePower(cfg,inferencePower().mode);
   const fingerprint=createHash('sha256').update(JSON.stringify({...cfg,api_key:undefined,port:undefined})).digest('hex');
   const placement=Array.isArray(cfg.gpu)?cfg.gpu:cfg.gpu===undefined?[]:[cfg.gpu];const matching=[...instances.values()].find(i=>i.model===args.model&&JSON.stringify(i.gpus)===JSON.stringify(placement));

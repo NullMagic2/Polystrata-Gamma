@@ -28,23 +28,19 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
-- **Desktop Window Recovery & Reconnect (`polystrata-desktop`)**:
-  - Bundles the updated desktop supervisor (`desktop.zst`) so Wayland/display disconnects automatically reopen the desktop window instead of leaving a headless background session that refuses to open on relaunch.
-- **Robot-Friendly, Zero-CAPTCHA Web Search**:
-  - Default free search follows the polite parent PolyStrata DuckDuckGo → Bing strategy first and automatically falls back to official open JSON APIs (**Wikipedia MediaWiki API** + **OpenLibrary API**) when rate-limited, while steering the agent away from opening `google.com`/`bing.com` pages directly.
-  - Adds **Tavily**, **Brave Search**, and **Local SearXNG** (no key required) in **Settings → Tools → Web search**, and wires `browser_search` to always use the configured search provider.
-- **Configurable Active Text-Only RAM-RAG Context Cap (`context_recall`)**:
-  - Configurable **Active context cap (RAM-RAG)** directly in **Settings → Context and memory → Chat context** (`Automatic (24K)`, `12K`–`128K` presets, custom token limit `8,192`–`131,072`, or `Off`), plus an **Advanced** toggle for RAM-RAG archiving.
-  - Keeps local-model prompts fast by archiving older turns, bulky tool dumps (>18 KB), and older screenshots (as text-only pointers) into an in-RAM SQLite FTS5 + 256-dim Int8 vector store in **< 25 ms with 0 LLM calls**, preserving 99%+ KV cache reuse between rollovers.
-  - Registers `context_recall` stably from Turn 1 (zero mid-turn KV-prefix invalidation) and preserves the current user question verbatim across multi-rollover tool-heavy turns.
-- **Persistent Automation Browser & Native Chrome Sign-In**:
-  - One-click **Open Automation Browser** button in the chat toolbar with editable URL bar, Back/Forward/Refresh, tab strip with **`+` New tab**, and persistent `<dataDir>/automation-browser-profile` so cookies and logins survive closing the browser, switching chats, and restarting the app.
-  - **Sign in** button opens a real, unmodified Chrome / Edge / Chromium window (zero `--headless` / `--remote-debugging-port` flags) on the shared profile so Google Sign-In, passkeys, 2FA, and strict SSO work natively, automatically reconnecting the sidebar browser when closed.
-  - Fixes Chromium exit code `21` (`RESULT_CODE_PROFILE_IN_USE`) via stale `SingletonLock` cleanup, orphan headless process reaping, serialized lifecycle locking, and automatic temporary-profile fallback.
-- **Model & Settings Persistence, NemoChonk Speed Stability & UI Polish**:
-  - Remembers the last-used model across restarts (no longer resets to Qwen 3.8 Flash Next) and automatically persists UI toggles and per-model settings.
-  - **NemoChonk 95B (`maya-nemochonk`)**: leaves physical CPU core headroom (`6T` in Work mode / `7T` in Performance mode on 8-core CPUs) to prevent MoE spin-wait stalls under background load (`57–75 tok/s`).
-  - Generation settings now auto-save without a manual Save button, redundant "Downloaded models" list removed from Settings → Storage, run-config validator updated for custom/GGUF keys, and Settings grid alignment fixed.
+- **Muse Glimmer 1.5 30B Upstream Fixes (`llama.cpp`, Unsloth Studio & Strata)**:
+  - **Vision (`strata-vision-muse`)**: adds `muse-glimmer-1.5` projector recognition (`llama.cpp` `#35153`), temporal `pt=2` Conv3d patch-weight summation (`v.patch_embd.weight` + `v.patch_embd.weight.1`), row-major 2D `position_embeddings` resize (`#32433`), `GGML_PREC_BF16` GEMM accumulation (`#35195`), and `2,048`-token default image budget (`Unsloth` `#25037`).
+  - **Thinking, Sampling & DFlash2**: exposes Muse Glimmer's 4 native effort levels (**Low / Medium / High / X-High**, default **Medium**), maps `enable_thinking: false` to `low` instead of `xhigh`, sets model-card sampling (`temperature=1.0, top_p=0.95, top_k=64`) with Leviathan DFlash2 draft verification (`Unsloth` `#25218`), defaults `drafting` to `auto`, and strips unsupported `--prompt-cache-spread` on `strata-poly` (`#10921`).
+  - **Schema-Aware ATEM Tool Calling & Structured Output**: preserves raw/nullable/union string arguments (`#10918`, `llama.cpp` `#35590`), 64-bit integer precision in `number` (`#11144`), literal `</atem:parameter>` / `</atem:invoke>` / `<|eom|>` inside code strings, Unicode `Cf` & fumbled `<|message|>` tool names (`#10919`), unfenced `to=user` ATEM calls (`#10978`), flat-tool template example rewriting, `tool_choice` forced ATEM prefixes, and `response_format` (`json_schema`, `llama.cpp` `#35795`).
+- **NemoChonk 95B Concise Thinking & Parent Strata/Polystrata Merges**:
+  - Maps default **Medium** effort on NemoChonk to concise `low` (keeping explicit **High** and **Max** available), strips historical assistant reasoning prior to the latest user message when `preserve_thinking` is `false`, enables `reasoning_loop_recovery = "wrap"` with bilingual CJK/Latin hesitation + token-period loop detection (`#1140`), and repairs unclosed array brackets in `[TOOL_CALLS]...[ARGS]` (`#11230`).
+- **Snap Chromium & Automation Browser Sign-In Compatibility**:
+  - Automatically relocates Snap Chromium persistent automation profiles out of hidden `$HOME` dot-directories into `~/snap/chromium/common/polystrata-automation-profile` so Ubuntu Snap confinement can open the shared profile without crashing, and surfaces a clear Google/SSO guidance banner when using Chromium.
+- **Includes all Revision 93–94 upgrades**:
+  - **Desktop Window Recovery (`polystrata-desktop`)**: Wayland/display disconnects automatically reopen the desktop window on relaunch.
+  - **Robot-Friendly, Zero-CAPTCHA Web Search**: DuckDuckGo → Bing with automatic Wikipedia MediaWiki + OpenLibrary JSON API fallback, plus **Tavily**, **Brave Search**, and **Local SearXNG** in **Settings → Tools → Web search**.
+  - **Configurable Active Text-Only RAM-RAG Context Cap (`context_recall`)**: `< 25 ms` in-RAM SQLite FTS5 + Int8 vector rollover (`Settings → Context and memory → Chat context`) with stable Turn-1 `context_recall` registration.
+  - **Persistent Automation Browser, Native Chrome Sign-In & Model/Settings Persistence**: one-click sidebar Automation Browser, native unmodified **Sign in** window, Chromium exit-code-21 recovery, last-used model persistence, and NemoChonk physical CPU core headroom (`57–75 tok/s`).
 - **Includes all Revision 83–85 upgrades**:
   - Interactive, 40 FPS zero-rerender Live Sidebar Visual Browser with multi-window / popup (`window.open` / `target="_blank"`) tab strip and Back/Refresh controls.
   - **NemoChonk Nano 95B (`maya-nemochonk` 1.2.35-gamma)**: parallel `MADV_HUGEPAGE` RAM loading, two-shot cold-session hot-expert VRAM rebalancing + periodic `.nc_eprof` saving (`59.1–73.3 tok/s` decode and `465–518 tok/s` prefill on RX 7900 XTX + Ryzen 7 8700G, `UD-Q4_K_XL` at 204.8K context), and automatic `--kv q8` above 32K context.

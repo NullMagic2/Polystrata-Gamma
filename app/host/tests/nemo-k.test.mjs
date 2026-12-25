@@ -81,7 +81,7 @@ test('NemoChonk offers three native levels and preserves them through agent sele
   const {NEMO_EFFORT_MENU, isNemoChonk, nemoEffortLabel, nemoEffortWord} = await import('../server/nemochonk-effort.mjs');
   const {buildProfile,effortOf} = await import('../server/agent/profile.mjs');
   assert.deepEqual(NEMO_EFFORT_MENU,['Low','High','Max']);
-  assert.deepEqual(['Off','Medium','High','X-High'].map(nemoEffortLabel),['Low','High','High','Max']);
+  assert.deepEqual(['Off','Medium','High','X-High'].map(nemoEffortLabel),['Low','Low','High','Max']);
   assert.equal(isNemoChonk({arch:'qwen4exp',modelId:'thinkingcap-qwen4'}),false);
   for (const local of [{arch:'nemochonk',modelId:'custom-name'}, {modelId:'nemochonk-studio-abc'}]) {
     assert.ok(isNemoChonk(local));

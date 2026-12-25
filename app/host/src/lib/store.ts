@@ -28,6 +28,7 @@ import { photoData, uploadChatPhotos, photoHistorySlots, pendingChatPhotos, take
 import { localHistoryWindow } from './local-history';
 import { readHistoryPictures, lostPicturesNote } from './history-pictures';
 import { applyNativeEvent, nativeState } from './native';
+import { isMuseGlimmer, museEffortLabel } from '../../server/muse-glimmer-effort.mjs';
 import { isNemoChonk, nemoEffortLabel } from '../../server/nemochonk-effort.mjs';
 import { isQwen4Instance, qwen4EffortLabel } from '../../server/qwen4-effort.mjs';
 import { pictureStatus } from './pictures';
@@ -2449,6 +2450,7 @@ export async function sendMessage(text: string, options: { parked?: boolean; fro
           const n = nativeState();
           const i = n?.instances.find(x => x.id === n.defaultId) ?? n?.instances[0];
           if (!state.remoteModel && isNemoChonk(i)) return nemoEffortLabel(saved);
+          if (!state.remoteModel && isMuseGlimmer(i)) return museEffortLabel(saved);
           if (!state.remoteModel && isQwen4Instance(i)) return qwen4EffortLabel(saved);
           if (saved) return saved;
           const is = (arch: string, name: RegExp) => !state.remoteModel && i &&

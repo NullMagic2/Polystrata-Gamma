@@ -13,6 +13,7 @@ import type { ChatMode, Session } from '../lib/types';
 import { attachChatPhoto } from '../lib/chat-photos';
 import { uploadChatFile, FILE_ACCEPT } from '../lib/chat-attach-file';
 import { useNative } from '../lib/native';
+import { isMuseGlimmer, MUSE_EFFORT_MENU, museEffortLabel } from '../../server/muse-glimmer-effort.mjs';
 import { isNemoChonk, NEMO_EFFORT_MENU, nemoEffortLabel } from '../../server/nemochonk-effort.mjs';
 import { QWEN4_EFFORT_MENU, qwen4EffortLabel, isQwen4Instance } from '../lib/qwen4';
 import { pictureStatus } from '../lib/pictures';
@@ -92,8 +93,9 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
     const isInklingActive = (!remoteModel && !!nativeModel && (nativeModel.arch === 'inkling2_loop' || /^inkling-2-mini/i.test(nativeModel.model) || /^inkling-2-mini/i.test(nativeModel.apiModelId ?? ''))) || (!!apiModel && /^inkling-2-mini/i.test(apiModel.id));   // Inkling's default level is Low (0.2.21)
     const isLingActive = (!remoteModel && !!nativeModel && (nativeModel.arch === 'ling32' || /^ling-3\.2-air/i.test(nativeModel.model) || /^ling-3\.2-air/i.test(nativeModel.apiModelId ?? ''))) || (!!apiModel && /^ling-3\.2-air/i.test(apiModel.id));
     const isQwen4Active = remoteModel ? isQwen4Instance({modelId: apiModel?.id}) : isQwen4Instance(nativeModel);
+    const isMuseActive = remoteModel ? isMuseGlimmer({modelId: apiModel?.id}) : isMuseGlimmer(nativeModel);
     const isNemoActive = !remoteModel && isNemoChonk(nativeModel);
-    const activeEfforts = isNemoActive ? NEMO_EFFORT_MENU : isHy4Active ? hy4Efforts : isLingActive ? lingEfforts : isQwen4Active ? qwen4Efforts : efforts;
+    const activeEfforts = isMuseActive ? MUSE_EFFORT_MENU : isNemoActive ? NEMO_EFFORT_MENU : isHy4Active ? hy4Efforts : isLingActive ? lingEfforts : isQwen4Active ? qwen4Efforts : efforts;
     const search = usePickerSearch(!!preferences);
     const matchingModes = modes.filter(o => search.matches(tr(o.label), tr(o.hint)));
     const matchingEfforts = activeEfforts.filter(o => search.matches(tr(o)));
@@ -101,6 +103,7 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
     const mode = modes.find(m => m.value === (session?.preferences?.mode ?? defaultMode)) ?? modes.find(m => m.value === 'manual') ?? modes[0];
     const savedEffort = session?.preferences?.thinking;
     const effort = isQwen4Active ? qwen4EffortLabel(savedEffort)
+        : isMuseActive ? museEffortLabel(savedEffort)
         : isNemoActive ? nemoEffortLabel(savedEffort)
         : savedEffort && activeEfforts.includes(savedEffort) ? savedEffort
         : isHy4Active ? 'High' : isInklingActive ? 'Low' : isLingActive ? 'Off' : 'Medium';

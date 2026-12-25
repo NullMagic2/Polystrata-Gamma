@@ -638,6 +638,9 @@ FAMILY_MODEL_NAMES = {"qwen4exp": "qwen3.8-flash-next", "qwen35moe": "qwen3.6-35
 MODEL_CARD_SAMPLING = {
     # https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview
     "nemochonk": {mode: {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005} for mode in ("thinking", "instruct")},
+    # Meta Muse Glimmer 1.5 30B (parent Strata glimmer_family.py SAMPLING_DEFAULTS)
+    "muse-glimmer": {mode: {"temperature": 1.0, "top_p": 0.95, "top_k": 64} for mode in ("thinking", "instruct")},
+    "muse_glimmer": {mode: {"temperature": 1.0, "top_p": 0.95, "top_k": 64} for mode in ("thinking", "instruct")},
     # Qwen3.8-Flash-Next (and Gyro, the same base model)
     "qwen4exp": {"thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
                  "instruct": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}},

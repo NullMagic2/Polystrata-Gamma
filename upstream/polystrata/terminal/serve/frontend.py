@@ -55,6 +55,39 @@ def _filter_empty_turns(messages: list[dict]) -> list[dict]:
     return out if changed else messages
 
 
+def _strip_prior_turn_reasoning(messages: list[dict]) -> list[dict]:
+    """Honor `preserve_thinking=False` on templates (NemoChonk v15, Muse Glimmer) that otherwise unconditionally
+    replay `reasoning_content` / `reasoning` / `thinking` across all prior assistant turns.
+
+    Matches Qwen4 / Qwen3.6 template semantics: strips reasoning strictly before the last user turn while leaving
+    any tool-step reasoning on or after the last user turn untouched so active tool-loop KV prefixes stay intact."""
+    last_user = -1
+    for idx, m in enumerate(messages):
+        if isinstance(m, dict) and m.get("role") == "user":
+            last_user = idx
+    if last_user <= 0:
+        return messages
+    out = None
+    for idx, m in enumerate(messages):
+        if idx < last_user and isinstance(m, dict) and m.get("role") == "assistant":
+            has_top = any(m.get(k) for k in ("reasoning_content", "reasoning", "thinking"))
+            content = m.get("content")
+            has_block = isinstance(content, list) and any(
+                isinstance(p, dict) and p.get("type") == "thinking" for p in content
+            )
+            if has_top or has_block:
+                if out is None:
+                    out = list(messages[:idx])
+                nm = {k: v for k, v in m.items() if k not in ("reasoning_content", "reasoning", "thinking")}
+                if has_block:
+                    nm["content"] = [p for p in content if not (isinstance(p, dict) and p.get("type") == "thinking")]
+                out.append(nm)
+                continue
+        if out is not None:
+            out.append(m)
+    return out if out is not None else messages
+
+
 def _split_inline_think(messages: list[dict]) -> list[dict]:
     """Split a leading inline `<think>...</think>` block out of historical assistant messages for
     compact-think templates (Qwen4), which always emit `<think>{reasoning}</think>{content}` themselves."""
@@ -114,7 +147,14 @@ class ChatTemplate:
         # transformers' {% generation %} (LFM2's template) marks the assistant's text for training; here it is a
         # block that always renders
         source = re.sub(r"({%-?\s*)endgeneration(\s*-?%})", r"\1endif\2", self.source)
-        self.template = env.from_string(re.sub(r"({%-?\s*)generation(\s*-?%})", r"\1if true\2", source))
+        rendered_source = re.sub(r"({%-?\s*)generation(\s*-?%})", r"\1if true\2", source)
+        self.template = env.from_string(rendered_source)
+        self._muse_flat_template = None
+        if self.muse:
+            from serve import muse_dialect
+            flat_src = muse_dialect.flat_tool_template(rendered_source)
+            if flat_src is not None:
+                self._muse_flat_template = env.from_string(flat_src)
         self.compact_think = self._detect_compact_think()
         self._is_qwen4 = self._detect_qwen4_efforts()
         self.caps = self._detect_caps()
@@ -145,9 +185,20 @@ class ChatTemplate:
         messages = _filter_empty_turns(messages)
         if getattr(self, "compact_think", False):
             messages = _split_inline_think(messages)
+        if (self.nemochonk or self.muse) and kwargs.get("preserve_thinking") is False:
+            messages = _strip_prior_turn_reasoning(messages)
+        if "response_format" in kwargs and "response_format" not in self.source:
+            kwargs = {k: v for k, v in kwargs.items() if k != "response_format"}
+        if self.muse:
+            # Muse Glimmer 1.5 has no off switch and defaults unset `reasoning_effort` to 'xhigh' (512).
+            # Map disabled thinking (`enable_thinking=False`) to 'low' (8) so it never jumps to 'xhigh'.
+            if kwargs.get("enable_thinking") is False and not kwargs.get("reasoning_effort"):
+                kwargs = {**kwargs, "reasoning_effort": "low"}
+            if kwargs.get("reasoning_effort") in _EFFORT_MUSE:
+                kwargs = {**kwargs, "reasoning_effort": _EFFORT_MUSE[kwargs["reasoning_effort"]]}
         if self.nemochonk:
             effort = kwargs.get("reasoning_effort") if kwargs.get("enable_thinking", True) else "low"
-            kwargs["reasoning_effort"] = _EFFORT_NEMO.get(effort, "high")
+            kwargs["reasoning_effort"] = _EFFORT_NEMO.get(effort, "low")
             if tools:
                 tools = [t if "function" in t else {"type": "function", "function": t} for t in tools]
             # Some GGUFs ship only [INST] turns. Leave ordinary prompts and
@@ -158,8 +209,13 @@ class ChatTemplate:
         if self._is_hy4 and kwargs:
             from serve import hy4_dialect
             kwargs = hy4_dialect.template_kwargs(kwargs)
-        return self.template.render(messages=messages, tools=tools, add_generation_prompt=add_generation_prompt,
-                                    **kwargs)
+        tpl = self.template
+        if self.muse and self._muse_flat_template is not None and tools:
+            from serve import muse_dialect
+            if muse_dialect.flat_tools(tools):
+                tpl = self._muse_flat_template
+        return tpl.render(messages=messages, tools=tools, add_generation_prompt=add_generation_prompt,
+                          **kwargs)
 
     def _detect_caps(self) -> dict[str, bool]:
         """llama.cpp's capability names, checked at load time against this template and PolyStrata's tool-call format.
@@ -274,10 +330,10 @@ _EFFORT_QWEN = dict(EFFORT)
 _EFFORT_QWEN4 = {"none": None, "off": None, "minimal": None, "disabled": None, "false": None,
                  "low": "low", "medium": "high", "high": "high",
                  "xhigh": "xhigh", "max": "xhigh", "maximum": "xhigh"}
-# NemoChonk has no Off or Medium. Keep older callers compatible without
-# running their High requests through Qwen's High -> X-High conversion.
+# NemoChonk has no Off or Medium. Map Medium to NemoChonk's concise 'low' effort so default chats and tool loops
+# stay concise like Muse Glimmer, while explicit 'high' and 'max' remain available without Qwen's High -> X-High jump.
 _EFFORT_NEMO = {"none": "low", "off": "low", "minimal": "low", "disabled": "low", "false": "low",
-                "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max", "maximum": "max"}
+                "low": "low", "medium": "low", "high": "high", "xhigh": "max", "max": "max", "maximum": "max"}
 _EFFORT_INKLING = {"none": None, "off": None, "disabled": None, "false": None,
                    "minimal": "minimal", "low": "low", "medium": 0.4, "high": "high",
                    "xhigh": "xhigh", "max": "max", "maximum": "max"}
@@ -316,7 +372,7 @@ def effort_kwargs(value) -> dict:
     if value is None or value == "":
         return {}
     if value is False:
-        return {"enable_thinking": False}
+        return {"reasoning_effort": "low"} if _FAMILY == "muse" else {"enable_thinking": False}
     if _FAMILY == "hy4":
         from serve import hy4_dialect
         mode = hy4_dialect.normalize_effort(value)
@@ -970,6 +1026,8 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
     given = req.get("reasoning_effort")
     # `false` is a level (thinking off, effort_kwargs): an `or` between the two fields dropped it
     kwargs.update(effort_kwargs(given if given is not None and given != "" else reasoning.get("effort")))
+    if req.get("enable_thinking") is False and not kwargs:
+        kwargs = {"reasoning_effort": "low"} if _FAMILY == "muse" else {"enable_thinking": False}
     # the vLLM / llama.cpp convention: {"chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "low"}}
     # A truthy non-object ("x", 5, [1]) has no .items(): name the field as a 400, as messages (#460) and tools (#592)
     # do, instead of an AttributeError caught by the generic malformed-request handler. Falsy values stay ignored.
@@ -978,12 +1036,16 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
         raise ValueError("chat_template_kwargs must be an object")
     for k, v in ctk.items():
         if k == "enable_thinking" and not v:
-            kwargs = {"enable_thinking": False}
+            kwargs = {"reasoning_effort": "low"} if _FAMILY == "muse" else {"enable_thinking": False}
         elif k in ("reasoning_effort", "thinking_mode") and "enable_thinking" not in kwargs:
             kwargs.update(effort_kwargs(v))
     # #25: earlier turns keep their thinking (Qwen3.6's template), as llama.cpp's --chat-template-kwargs passes it
     if isinstance(ctk.get("preserve_thinking"), bool):
         kwargs["preserve_thinking"] = ctk["preserve_thinking"]
+    # llama.cpp #35795 / #29615: Muse Glimmer 1.5 renders `response_format.json_schema.schema` inside the system block
+    rf = req.get("response_format")
+    if isinstance(rf, dict) and rf.get("type") == "json_schema" and isinstance(rf.get("json_schema"), dict):
+        kwargs["response_format"] = rf
     return _answers_in_call_order(_env_to_user(_late_system_to_user(messages))), tools, kwargs
 
 
@@ -4036,23 +4098,15 @@ MUSE_MSG = "<|message|>"
 MUSE_EOM = "<|eom|>"
 MUSE_EOT = "<|eot|>"
 MUSE_EOS = "<|end_of_text|>"
+MUSE_WRAP_UP = MUSE_EOM + " to=user" + MUSE_MSG
 MUSE_HEADER_MAX = 256
 _MUSE_TO_RE = re.compile(r"\bto=([^\s<>]+)")
-_ATEM_INVOKE_RE = re.compile(r'<atem:invoke\s+name="([^"]+)"\s*>(.*?)</atem:invoke>', re.S)
-_ATEM_PARAM_RE = re.compile(r'<atem:parameter\s+name="([^"]+)"\s*>(.*?)</atem:parameter>', re.S)
 
 
-def _muse_coerce_param(raw: str):
-    """Parse structured ATEM parameter values (JSON scalars/objects/arrays) while preserving plain strings."""
-    s = raw.strip()
-    if not s:
-        return raw
-    if s[0] in '{["' or s in ("true", "false", "null") or (s[0] in "-0123456789" and s[-1].isdigit()):
-        try:
-            return json.loads(s)
-        except ValueError:
-            pass
-    return raw
+def muse_forced_call(force):
+    """Translate `forced_call`'s Qwen-shaped opening into Muse Glimmer's recipient-channel + ATEM prefix."""
+    from serve import muse_dialect
+    return muse_dialect.force_text(force)
 
 
 class MuseOutputParser(OutputParser):
@@ -4071,12 +4125,24 @@ class MuseOutputParser(OutputParser):
                  call_format: str = "muse", opened: bool = False, compact_think: bool = False):
         super().__init__(thinking=thinking, tools=tools, stream_tools=stream_tools, recover=False,
                          declared_only=declared_only, deferred=deferred, call_format="function", opened=False)
+        from serve import muse_dialect
+        self._dialect_mod = muse_dialect
+        self._tool_types = muse_dialect.tool_types(tools)
         self.buf = ""
         # Muse Glimmer's chat_template ends the generation prompt with `<|start|>assistant` (no `to=...<|message|>`),
         # so the very first generated tokens are typically ` to=self<|message|>` or ` to=user<|message|>`.
         # Start in `"header"` so leading `to=<recipient><|message|>` is parsed without leaking into content.
         self.mode = "content" if opened else "header"
         self.recipient = ""
+        self._reset_content_lit()
+
+    def _reset_content_lit(self) -> None:
+        self._lit_fence = False
+        self._lit_ticks = 0
+        self._lit_quote = ""
+        self._lit_bquote = False
+        self._lit_line_start = True
+        self._lit_prev = "\n"
 
     @property
     def state(self) -> str:
@@ -4092,15 +4158,33 @@ class MuseOutputParser(OutputParser):
         return not self.buf
 
     def feed(self, delta: str) -> list[Event]:
-        if not self.buf and delta and self.mode in ("reasoning", "content") and "<" not in delta:
-            return [Event(self.mode, delta)]
+        if (
+            not self.buf
+            and delta
+            and self.mode == "reasoning"
+            and "<" not in delta
+        ):
+            return [Event("reasoning", delta)]
+        if (
+            not self.buf
+            and delta
+            and self.mode == "content"
+            and "<" not in delta
+            and "`" not in delta
+            and "'" not in delta
+            and '"' not in delta
+            and "\n" not in delta
+            and not self._lit_line_start
+        ):
+            self._lit_prev = delta[-1]
+            return [Event("content", delta)]
         self.buf += delta
         return self._read(False)
 
     def finish(self, reason: str | None = None) -> list[Event]:
         return self._read(True)
 
-    def _resolve_tool(self, name: str) -> str | None:
+    def _resolve_exact_or_alias(self, name: str) -> str | None:
         n = self.aliases.get(name, name)
         if self._callable(n):
             return n
@@ -4110,6 +4194,21 @@ class MuseOutputParser(OutputParser):
             if self._callable(short):
                 return short
         return None
+
+    def _resolve_tool(self, raw_name: str) -> str | None:
+        name = self._dialect_mod.clean_tool_name(raw_name)
+        if not name:
+            return None
+        direct = self._resolve_exact_or_alias(name)
+        if direct is not None:
+            return direct
+        # #10919: accept Unicode Cf invisible-format characters only when they resolve unambiguously
+        matched: list[str] = []
+        for cand in self._dialect_mod.cf_candidates(name):
+            res = self._resolve_exact_or_alias(cand)
+            if res is not None and res not in matched:
+                matched.append(res)
+        return matched[0] if len(matched) == 1 else None
 
     def _emit_call(self, name: str, args: dict) -> list[Event]:
         call = ToolCall(name, args)
@@ -4126,18 +4225,13 @@ class MuseOutputParser(OutputParser):
 
     def _parse_call_block(self, body: str) -> list[Event]:
         out: list[Event] = []
-        invokes = list(_ATEM_INVOKE_RE.finditer(body))
-        if invokes:
-            for m in invokes:
-                raw_name = m.group(1).strip()
-                resolved = self._resolve_tool(raw_name)
-                if not resolved:
-                    out.append(Event("content", m.group(0)))
-                    continue
-                args: dict = {}
-                for pm in _ATEM_PARAM_RE.finditer(m.group(2)):
-                    args[pm.group(1).strip()] = _muse_coerce_param(pm.group(2))
-                out.extend(self._emit_call(resolved, args))
+        items, found = self._dialect_mod.parse_invocations(body, self._resolve_tool, self._tool_types)
+        if found:
+            for item in items:
+                if item[0] == "call":
+                    out.extend(self._emit_call(item[1], item[2]))
+                elif item[1]:
+                    out.append(Event("content", item[1]))
             self.scall = None
             return out
         # Fallback: JSON payload addressed to a declared tool recipient
@@ -4157,9 +4251,181 @@ class MuseOutputParser(OutputParser):
         self.scall = None
         return [Event("content", body)] if body else []
 
+    def _emit_content_piece(self, out: list[Event], text: str) -> None:
+        if text:
+            out.append(Event("content", text))
+            self._lit_prev = text[-1]
+            self._lit_line_start = text[-1] == "\n"
+
+    def _step_content(self, limit: int, final: bool, has_end: bool, stops_and_start: tuple[str, ...]) -> tuple[list[Event], int, bool]:
+        """Consume up to `self.buf[:limit]` in `content` mode, parsing unquoted/unfenced ATEM or `<tool_call>` wrappers
+        when tools are active while keeping fenced code, inline backticks, quotes, and blockquotes literal (#10978)."""
+        out: list[Event] = []
+        s = self.buf[:limit]
+        can_call = bool(self.schemas or not self.declared_only)
+        pos = 0
+        n = len(s)
+        mod = self._dialect_mod
+        call_tags = (mod.CALLS_OPEN, mod.TOOL_OPEN)
+        while pos < n:
+            if self._lit_fence:
+                j = s.find("```", pos)
+                if j < 0:
+                    hold = 0 if (final or has_end) else _held_tail(s[pos:], ("```", *stops_and_start))
+                    take = n - hold
+                    if take > pos:
+                        self._emit_content_piece(out, s[pos:take])
+                        pos = take
+                    return out, pos, (pos < n and not has_end and not final)
+                self._emit_content_piece(out, s[pos : j + 3])
+                pos = j + 3
+                self._lit_fence = False
+                continue
+            if self._lit_ticks:
+                closer = "`" * self._lit_ticks
+                j = s.find(closer, pos)
+                if j < 0:
+                    hold = 0 if (final or has_end) else _held_tail(s[pos:], (closer, *stops_and_start))
+                    take = n - hold
+                    if take > pos:
+                        self._emit_content_piece(out, s[pos:take])
+                        pos = take
+                    return out, pos, (pos < n and not has_end and not final)
+                self._emit_content_piece(out, s[pos : j + len(closer)])
+                pos = j + len(closer)
+                self._lit_ticks = 0
+                continue
+            if self._lit_quote:
+                q = self._lit_quote
+                j = s.find(q, pos)
+                if j < 0:
+                    hold = 0 if (final or has_end) else _held_tail(s[pos:], (*stops_and_start,))
+                    take = n - hold
+                    if take > pos:
+                        self._emit_content_piece(out, s[pos:take])
+                        pos = take
+                    return out, pos, (pos < n and not has_end and not final)
+                self._emit_content_piece(out, s[pos : j + 1])
+                pos = j + 1
+                self._lit_quote = ""
+                continue
+            if self._lit_bquote:
+                j = s.find("\n", pos)
+                if j < 0:
+                    hold = 0 if (final or has_end) else _held_tail(s[pos:], (*stops_and_start,))
+                    take = n - hold
+                    if take > pos:
+                        self._emit_content_piece(out, s[pos:take])
+                        pos = take
+                    return out, pos, (pos < n and not has_end and not final)
+                self._emit_content_piece(out, s[pos : j + 1])
+                pos = j + 1
+                self._lit_bquote = False
+                self._lit_line_start = True
+                continue
+            if self._lit_line_start:
+                sp = pos
+                while sp < n and (sp - pos) < 3 and s[sp] == " ":
+                    sp += 1
+                if sp == n and not final and not has_end:
+                    return out, pos, True
+                if sp < n and s[sp] == ">":
+                    self._emit_content_piece(out, s[pos : sp + 1])
+                    pos = sp + 1
+                    self._lit_bquote = True
+                    continue
+                if sp < n and s[sp] == "\n":
+                    self._emit_content_piece(out, s[pos : sp + 1])
+                    pos = sp + 1
+                    continue
+                self._lit_line_start = False
+
+            # Outside literal spans: scan for earliest newline, backtick, opening quote before `<`, or call wrapper
+            best_pos = -1
+            best_kind = ""
+            best_tag = ""
+            if can_call:
+                for ct in call_tags:
+                    ci = s.find(ct, pos)
+                    if ci >= 0 and (best_pos < 0 or ci < best_pos):
+                        best_pos, best_kind, best_tag = ci, "call", ct
+            nl = s.find("\n", pos)
+            if nl >= 0 and (best_pos < 0 or nl < best_pos):
+                best_pos, best_kind = nl, "nl"
+            bt = s.find("`", pos)
+            if bt >= 0 and (best_pos < 0 or bt < best_pos):
+                best_pos, best_kind = bt, "tick"
+            scan_end = best_pos if best_pos >= 0 else n
+            for idx in range(pos, scan_end):
+                ch = s[idx]
+                if ch in ("'", '"'):
+                    prev = self._lit_prev if idx == pos else s[idx - 1]
+                    if not (prev.isalnum() or prev == "_"):
+                        if idx + 1 >= n and not final and not has_end:
+                            if idx > pos:
+                                self._emit_content_piece(out, s[pos:idx])
+                                pos = idx
+                            return out, pos, True
+                        if idx + 1 < n and s[idx + 1] == "<":
+                            best_pos, best_kind = idx, "quote"
+                            break
+
+            if best_pos < 0:
+                watch = (*call_tags, *stops_and_start) if can_call else stops_and_start
+                hold = 0 if (final or has_end) else _held_tail(s[pos:], watch)
+                take = n - hold
+                if take > pos:
+                    self._emit_content_piece(out, s[pos:take])
+                    pos = take
+                return out, pos, (pos < n and not has_end and not final)
+
+            if best_pos > pos:
+                self._emit_content_piece(out, s[pos:best_pos])
+                pos = best_pos
+
+            if best_kind == "nl":
+                self._emit_content_piece(out, "\n")
+                pos += 1
+                self._lit_line_start = True
+            elif best_kind == "quote":
+                q = s[pos]
+                self._emit_content_piece(out, q)
+                pos += 1
+                self._lit_quote = q
+            elif best_kind == "tick":
+                run = 0
+                while pos + run < n and s[pos + run] == "`":
+                    run += 1
+                if pos + run == n and not final and not has_end and run < 3:
+                    return out, pos, True
+                self._emit_content_piece(out, s[pos : pos + run])
+                pos += run
+                if run >= 3:
+                    self._lit_fence = True
+                else:
+                    self._lit_ticks = run
+            elif best_kind == "call":
+                closer = mod.CALLS_CLOSE if best_tag == mod.CALLS_OPEN else mod.TOOL_CLOSE
+                close_at = mod.find_outside_params(s, closer, pos + len(best_tag), allow_unclosed=not (final or has_end))
+                if close_at < 0:
+                    if not final and not has_end:
+                        return out, pos, True
+                    self._emit_content_piece(out, s[pos:n])
+                    pos = n
+                    break
+                block = s[pos : close_at + len(closer)]
+                pos = close_at + len(closer)
+                parsed_events = self._parse_call_block(block)
+                if any(e.kind == "tool_call" for e in parsed_events):
+                    out.extend(parsed_events)
+                else:
+                    self._emit_content_piece(out, block)
+        return out, pos, False
+
     def _read(self, final: bool) -> list[Event]:
         out: list[Event] = []
         stops = (MUSE_EOM, MUSE_EOT, MUSE_EOS)
+        stops_and_start = (*stops, MUSE_START)
         while True:
             s = self.buf
             if not s:
@@ -4175,10 +4441,12 @@ class MuseOutputParser(OutputParser):
                     continue
                 if s.startswith(MUSE_START):
                     self.buf, self.mode, self.recipient = s[len(MUSE_START):], "header", ""
+                    self._reset_content_lit()
                     continue
                 s_l = s.lstrip()
                 if s_l.startswith("to="):
                     self.buf, self.mode, self.recipient = s_l, "header", ""
+                    self._reset_content_lit()
                     continue
                 if s_l and ("to=".startswith(s_l) or MUSE_START.startswith(s_l)) and not final:
                     return out
@@ -4208,9 +4476,11 @@ class MuseOutputParser(OutputParser):
                         plausible = any(s_l.startswith(p) or p.startswith(s_l) for p in prefixes)
                         if not plausible:
                             self.mode, self.recipient = "content", ""
+                            self._reset_content_lit()
                             continue
                     if final or len(s) > MUSE_HEADER_MAX:
                         self.mode, self.recipient = "content", ""
+                        self._reset_content_lit()
                         continue
                     return out
                 hdr = s[:at]
@@ -4218,6 +4488,7 @@ class MuseOutputParser(OutputParser):
                 m = _MUSE_TO_RE.search(hdr)
                 rec = m.group(1).strip() if m else ""
                 self.recipient = rec
+                self._reset_content_lit()
                 if rec == "self":
                     self.mode = "reasoning"
                 elif not rec or rec in ("user", "commentary"):
@@ -4230,27 +4501,53 @@ class MuseOutputParser(OutputParser):
                             self.scall = ToolCall(resolved, {})
                             out.append(Event("tool_start", call=self.scall))
                 continue
-            ends = [(s.find(t), len(t)) for t in (*stops, MUSE_START) if s.find(t) >= 0]
-            end = min(ends) if ends else None
-            if end is not None and s[end[0]:end[0] + len(MUSE_START)] == MUSE_START:
-                end = (end[0], 0)
             if self.mode == "call":
+                mod = self._dialect_mod
+                if not final and (
+                    (mod.CALLS_OPEN in s and mod.find_outside_params(s, mod.CALLS_CLOSE, allow_unclosed=True) < 0)
+                    or (mod.TOOL_OPEN in s and mod.find_outside_params(s, mod.TOOL_CLOSE, allow_unclosed=True) < 0)
+                ):
+                    return out
+                ends = []
+                for t in stops_and_start:
+                    idx = mod.find_outside_params(s, t, allow_unclosed=not final)
+                    if idx >= 0:
+                        ends.append((idx, 0 if t == MUSE_START else len(t)))
+                end = min(ends) if ends else None
                 if end is None and not final:
                     return out
                 body = s if end is None else s[:end[0]]
                 out.extend(self._parse_call_block(body))
-            else:
-                text = s if end is None else s[:end[0]]
-                hold = 0 if final or end is not None else _held_tail(text, (*stops, MUSE_START))
-                text = text[:len(text) - hold]
-                if text:
-                    out.append(Event(self.mode, text))
+                self.buf, self.mode = (s[end[0] + end[1]:] if end is not None else ""), "between"
+                self._reset_content_lit()
                 if end is None:
-                    self.buf = "" if final else s[len(text):]
                     return out
-            self.buf, self.mode = s[end[0] + end[1]:] if end is not None else "", "between"
+                continue
+            ends = [(s.find(t), 0 if t == MUSE_START else len(t)) for t in stops_and_start if s.find(t) >= 0]
+            end = min(ends) if ends else None
+            if self.mode == "content":
+                limit = len(s) if end is None else end[0]
+                cevs, consumed, waiting = self._step_content(limit, final, end is not None, stops_and_start)
+                out.extend(cevs)
+                if waiting:
+                    self.buf = s[consumed:]
+                    return out
+                if end is None:
+                    self.buf = "" if final else s[consumed:]
+                    return out
+                self.buf, self.mode = s[end[0] + end[1]:], "between"
+                self._reset_content_lit()
+                continue
+            text = s if end is None else s[:end[0]]
+            hold = 0 if final or end is not None else _held_tail(text, stops_and_start)
+            text = text[:len(text) - hold]
+            if text:
+                out.append(Event(self.mode, text))
             if end is None:
+                self.buf = "" if final else s[len(text):]
                 return out
+            self.buf, self.mode = s[end[0] + end[1]:], "between"
+            self._reset_content_lit()
 
 
 class Hy4OutputParser(OutputParser):
@@ -4277,6 +4574,98 @@ class Hy4OutputParser(OutputParser):
         return out + super().finish(reason)
 
 
+_NEMO_BLOCK_TAGS = ("[TOOL_CALLS]", "[THINK]", "[/THINK]")
+
+
+def _nemo_scan_json_object(buf: str, start: int, *, final: bool = False, cut: bool = False):
+    """Scan a NemoChonk `[TOOL_CALLS]name[ARGS]{...}` JSON argument object starting at `buf[start]`.
+
+    Returns `(kind, end, args)`:
+      - `("wait", -1, None)`       more streaming tokens are needed;
+      - `("bad", cut_end, None)`   malformed/interrupted call up to `cut_end` (emit `buf[:cut_end]` as content, keep tail);
+      - `("ok", end, args_dict)`   valid or unambiguously repaired JSON object ending at `end`.
+    Repairs Mistral 5 Nano's unclosed list before `}` (`{"items": ["a", "b"}` -> `{"items": ["a", "b"]}`)
+    only when not truncated (`not cut`), not ambiguous (`[[1, 2]}`), and not followed by `,` / `:` / `]` / `}` (#11230)."""
+    if start >= len(buf):
+        return ("bad", len(buf), None) if final else ("wait", -1, None)
+    if buf[start] != "{":
+        hits = [buf.find(t, start) for t in _NEMO_BLOCK_TAGS if buf.find(t, start) >= 0]
+        if hits:
+            return "bad", min(hits), None
+        return ("bad", len(buf), None) if final else ("wait", -1, None)
+
+    stack: list[str] = []
+    inserts: list[tuple[int, str]] = []
+    in_str = esc = False
+    for k in range(start, len(buf)):
+        c = buf[k]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            continue
+        if c == '"':
+            in_str = True
+        elif c in "{[":
+            if c == "[" and k > start and buf.startswith(_NEMO_BLOCK_TAGS, k):
+                return "bad", k, None
+            stack.append(c)
+        elif c == "]":
+            if not stack or stack[-1] != "[":
+                hits = [buf.find(t, k + 1) for t in _NEMO_BLOCK_TAGS if buf.find(t, k + 1) >= 0]
+                if hits:
+                    return "bad", min(hits), None
+                return ("bad", len(buf), None) if final else ("wait", -1, None)
+            stack.pop()
+        elif c == "}":
+            if "{" not in stack:
+                hits = [buf.find(t, k + 1) for t in _NEMO_BLOCK_TAGS if buf.find(t, k + 1) >= 0]
+                if hits:
+                    return "bad", min(hits), None
+                return ("bad", len(buf), None) if final else ("wait", -1, None)
+            while stack[-1] == "[":
+                if cut or buf[start:k].rstrip().endswith("]"):
+                    hits = [buf.find(t, k + 1) for t in _NEMO_BLOCK_TAGS if buf.find(t, k + 1) >= 0]
+                    if hits:
+                        return "bad", min(hits), None
+                    return ("bad", len(buf), None) if final else ("wait", -1, None)
+                inserts.append((k, "]"))
+                stack.pop()
+            stack.pop()
+            if not stack:
+                end = k + 1
+                if not inserts:
+                    raw = buf[start:end]
+                else:
+                    rest = buf[end:]
+                    rest_l = rest.lstrip()
+                    if not rest_l and not final:
+                        return "wait", -1, None
+                    if cut or (rest_l and rest_l[0] in ",:]}"):
+                        hits = [buf.find(t, end) for t in _NEMO_BLOCK_TAGS if buf.find(t, end) >= 0]
+                        if hits:
+                            return "bad", min(hits), None
+                        return ("bad", len(buf), None) if final else ("wait", -1, None)
+                    pieces: list[str] = []
+                    last = start
+                    for at, ch in inserts:
+                        pieces.append(buf[last:at] + ch)
+                        last = at
+                    pieces.append(buf[last:end])
+                    raw = "".join(pieces)
+                try:
+                    args = json.loads(raw)
+                    encoded = json.dumps(args, ensure_ascii=False, allow_nan=False)
+                    encoded.encode("utf-8")
+                except (ValueError, RecursionError):
+                    return "bad", end, None
+                return ("ok", end, args) if isinstance(args, dict) else ("bad", end, None)
+    return ("bad", len(buf), None) if final else ("wait", -1, None)
+
+
 class NemoChonkOutputParser(OutputParser):
     """The model can start either a direct answer or an explicit [THINK] block."""
     def __init__(self, *args, **kwargs):
@@ -4284,7 +4673,19 @@ class NemoChonkOutputParser(OutputParser):
         self.think_open, self.think_end = "[THINK]", "[/THINK]"
         self.native_marker = "[TOOL_CALLS]"
         self._checked_args = 0
+        self._finish_final = False
+        self._finish_cut = False
         self.start_reply()
+
+    def finish(self, reason: str | None = None) -> list[Event]:
+        self._finish_final = True
+        self._finish_cut = reason not in (None, "stop")
+        try:
+            out = self._feed() if self.state == "nemo_call" else []
+            return out + super().finish(reason)
+        finally:
+            self._finish_final = False
+            self._finish_cut = False
 
     def _nemo_call(self, out):
         # One JSON object ends a call. Use its actual boundary, including nested
@@ -4292,26 +4693,32 @@ class NemoChonkOutputParser(OutputParser):
         head = len(self.native_marker)
         sep = self.buf.find("[ARGS]", head)
         if sep < 0:
+            next_tag = min((self.buf.find(t, head) for t in _NEMO_BLOCK_TAGS if self.buf.find(t, head) >= 0), default=-1)
+            if next_tag >= 0:
+                out.append(Event("content", self._track(self.buf[:next_tag])))
+                self.buf = self.buf[next_tag:]
+                self.state, self.lead = "content", True
+                return True
             return False
         name = self.buf[head:sep].strip()
         start = sep + len("[ARGS]")
         while start < len(self.buf) and self.buf[start].isspace():
             start += 1
-        # A streamed file can be large. Only retry the decoder when the new
-        # delta could have closed the object, even if earlier strings contain }.
-        if self.buf.find("}", max(start, self._checked_args)) < 0:
+        kind, end, args = _nemo_scan_json_object(
+            self.buf, start, final=self._finish_final, cut=self._finish_cut
+        )
+        if kind == "wait":
             self._checked_args = len(self.buf)
             return False
-        try:
-            args, end = json.JSONDecoder().raw_decode(self.buf, start)
-            encoded = json.dumps(args, ensure_ascii=False, allow_nan=False)
-            encoded.encode("utf-8")  # reject lone surrogate escapes
-        except (ValueError, RecursionError):
-            self._checked_args = len(self.buf)
-            return False  # finish() preserves incomplete or malformed calls as text
         self._checked_args = 0
+        if kind == "bad":
+            out.append(Event("content", self._track(self.buf[:end])))
+            self.buf = self.buf[end:]
+            self.state, self.lead = "content", True
+            return True
+        encoded = json.dumps(args, ensure_ascii=False, allow_nan=False)
         name = self.aliases.get(name, name)
-        if not isinstance(args, dict) or not name or not self._callable(name):
+        if not name or not self._callable(name):
             out.append(Event("content", self._track(self.buf[:end])))
         else:
             call = ToolCall(name=name, arguments=args)

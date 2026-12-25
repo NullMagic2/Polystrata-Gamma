@@ -1,5 +1,11 @@
 #include "models.h"
 
+ggml_tensor * clip_graph_muse_glimmer::build_mm(ggml_tensor * w, ggml_tensor * x) const {
+    ggml_tensor * cur = ggml_mul_mat(ctx0, w, x);
+    ggml_prec_set_acc(cur, GGML_PREC_BF16);
+    return cur;
+}
+
 // MuseGlimmer vision encoder: 50-layer ViT with 2D RoPE, sparse block-diagonal
 // window attention (every 4th + last layer global), pixel-shuffle downsample, then
 // adapter MLP + LLM's vision_projection.
@@ -35,9 +41,37 @@ ggml_cgraph * clip_graph_muse_glimmer::build() {
     ggml_set_name(sp_mask, "muse_glimmer_sp_mask");
     ggml_set_input(sp_mask);
 
-    // patchify via build_inp (conv2d over raw pixels) + bilinear-resized learned pos-emb
-    ggml_tensor * x = build_inp();                                                     // [n_embd, n_tok, 1]
-    x = ggml_add(ctx0, x, resize_position_embeddings(GGML_SCALE_MODE_BILINEAR));
+    // patchify + bilinear-resized learned pos-emb
+    // Glimmer 1.0 resizes pos-emb with height/width swapped (#32433); Glimmer 1.5 uses row-major ij (#35153).
+    const int n_per_side = (int) std::sqrt(model.position_embeddings->ne[1]);
+    const bool swap_pos_wh = proj_type == PROJECTOR_TYPE_MUSE_GLIMMER;
+    const int pos_w_out = swap_pos_wh ? n_patches_y : n_patches_x;
+    const int pos_h_out = swap_pos_wh ? n_patches_x : n_patches_y;
+    ggml_tensor * pos_embd = ggml_reshape_3d(ctx0, model.position_embeddings, n_embd, n_per_side, n_per_side);
+    pos_embd = ggml_permute(ctx0, pos_embd, 2, 0, 1, 3);
+    pos_embd = ggml_interpolate(ctx0, pos_embd, pos_w_out, pos_h_out, n_embd, 1, GGML_SCALE_MODE_BILINEAR);
+    pos_embd = ggml_permute(ctx0, pos_embd, 1, 2, 0, 3);
+    pos_embd = ggml_cont_2d(ctx0, pos_embd, n_embd, n_tok);
+
+    // Exact pt=2 temporal Conv3d via (patch_embeddings_0, patch_embeddings_1) when split (#35153);
+    // falls back to single folded conv2d for legacy mmproj files without patch_embeddings_1.
+    ggml_tensor * x = nullptr;
+    if (model.patch_embeddings_1 != nullptr) {
+        ggml_tensor * inp_raw = build_inp_raw();
+        ggml_tensor * inp_0 = ggml_conv_2d(ctx0, model.patch_embeddings_0, inp_raw, patch_size, patch_size, 0, 0, 1, 1);
+        ggml_tensor * inp_1 = ggml_conv_2d(ctx0, model.patch_embeddings_1, inp_raw, patch_size, patch_size, 0, 0, 1, 1);
+        ggml_tensor * inp = ggml_add(ctx0, inp_0, inp_1);
+        inp = ggml_reshape_3d(ctx0, inp, n_patches, n_embd, n_batch);
+        inp = ggml_cont(ctx0, ggml_transpose(ctx0, inp));
+        if (model.patch_bias) {
+            inp = ggml_add(ctx0, inp, model.patch_bias);
+            cb(inp, "patch_bias", -1);
+        }
+        x = inp;
+    } else {
+        x = build_inp();                                                     // [n_embd, n_tok, 1]
+    }
+    x = ggml_add(ctx0, x, pos_embd);
     cb(x, "after_posemb", -1);
 
     // group patches into pgrid x pgrid windows (sparse attention order)

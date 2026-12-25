@@ -82,5 +82,6 @@
  "ui81": "SearXNG-Adresse",
  "ui82": "URL deiner lokalen oder selbst gehosteten SearXNG-Instanz mit aktiviertem JSON-Format.",
  "ui83": "Adresse speichern",
- "ui84": "Adresse gespeichert"
+ "ui84": "Adresse gespeichert",
+ "ui85": "Diese Website blockiert die Anmeldung in eingebetteten Browsern. Öffne ein echtes Browserfenster, um dich anzumelden und deine Sitzung zu behalten."
 }
