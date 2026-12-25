@@ -14,6 +14,7 @@ from sampling.steering import integrate_steering
 from sampling.lifecycle import integrate_lifecycle
 
 from distro_packages import TARGETS, VERSION, checksums, compile_guard, digest, normalize_payload, package
+from media_tools import install_media_tools
 
 POLY_COMMIT = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d"
 DESKTOP_SHA = "239428dfc98d725902470ff1d7403c9c975661521b597648235f5885be250f6b"
@@ -264,6 +265,7 @@ def build(seed, output, ui_dist, *, unpacked=False):
         shutil.copy2(release / "LICENSE", app / DOC / "maya-l-LICENSE")
         provenance["maya_l"] = dict(commit="48e7fc22b7821641eaef1f323f15aa414a63a418",
                                     version="1.2.35", patch_sha256=digest(release / "gamma.patch"), sha256=digest(binary), arch="gfx1100")
+        provenance["media_tools"] = install_media_tools(lib)
         provenance.update(package="polystrata-gamma", draft_model_bundled=False, model_resources_bundled=False, gpu_runtime_bundled=False, version=VERSION, desktop_sha256=DESKTOP_SHA, tag=POLY_TAG, commit=POLY_COMMIT, engine_sha256=digest(poly), vision_muse_sha256=digest(vision_muse), dflash2=info, seed_package_sha256=SEED)
         for path in (app / LIB / "PROVENANCE.json", app / DOC / "provenance.json"):
             save_json(path, provenance)

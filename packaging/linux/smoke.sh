@@ -16,6 +16,8 @@ test "$(dpkg-query -W -f='${Version}' polystrata-gamma)" = "$version"
 test "$(polystrata --version | head -1)" = "PolyStrata $version"
 test -x /usr/lib/polystrata/terminal/engine-poly/maya-nemochonk
 test -x /usr/lib/polystrata/terminal/engine-poly/maya-l/maya-nemochonk
+test "$(/usr/lib/polystrata/tools/bin/yt-dlp --version)" = "2026.12.12"
+/usr/lib/polystrata/tools/bin/deno --version | grep -q "^deno 2\.9\.10"
 for flag in gb cn jp de fr es ru br pt kr il; do
     test -s "/usr/lib/polystrata/host/dist/flags/$flag.svg"
 done

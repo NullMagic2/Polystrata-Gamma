@@ -28,6 +28,9 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
+- **Bundled Up-to-Date Media Downloader & JavaScript Runtime (`yt-dlp` + `deno`)**:
+  - Bundles SHA-256-verified standalone **`yt-dlp` `2026.12.12`** (with embedded `yt_dlp_ejs 0.9.0` + `curl_cffi`) and **`deno` `2.9.10`** under `/usr/lib/polystrata/tools/bin/` so agent video/audio lookups and downloads no longer fail on outdated distro `yt-dlp` packages or missing JS runtimes.
+  - Updates `polystrata` launcher `PATH` ordering to prefer user `~/.local/bin` first and Polystrata's bundled `/usr/lib/polystrata/tools/bin` ahead of `/usr/bin` across both desktop GUI and CLI sessions.
 - **Muse Glimmer 1.5 30B Upstream Fixes (`llama.cpp`, Unsloth Studio & Strata)**:
   - **Vision (`strata-vision-muse`)**: adds `muse-glimmer-1.5` projector recognition (`llama.cpp` `#35153`), temporal `pt=2` Conv3d patch-weight summation (`v.patch_embd.weight` + `v.patch_embd.weight.1`), row-major 2D `position_embeddings` resize (`#32433`), `GGML_PREC_BF16` GEMM accumulation (`#35195`), and `2,048`-token default image budget (`Unsloth` `#25037`).
   - **Thinking, Sampling & DFlash2**: exposes Muse Glimmer's 4 native effort levels (**Low / Medium / High / X-High**, default **Medium**), maps `enable_thinking: false` to `low` instead of `xhigh`, sets model-card sampling (`temperature=1.0, top_p=0.95, top_k=64`) with Leviathan DFlash2 draft verification (`Unsloth` `#25218`), defaults `drafting` to `auto`, and strips unsupported `--prompt-cache-spread` on `strata-poly` (`#10921`).

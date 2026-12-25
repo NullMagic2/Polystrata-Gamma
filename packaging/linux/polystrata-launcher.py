@@ -6,7 +6,26 @@ from pathlib import Path
 import subprocess
 import sys
 
+
+def build_tool_path(current: str, package: Path, *, home: Path | None = None) -> str:
+    """Keep user ~/.local/bin first, then PolyStrata's bundled media tools (yt-dlp, deno) ahead of /usr/bin."""
+    preferred: list[str] = []
+    local_bin = (home or Path.home()) / '.local/bin'
+    if local_bin.is_dir():
+        preferred.append(str(local_bin))
+    bundled_bin = package / 'tools/bin'
+    if bundled_bin.is_dir():
+        preferred.append(str(bundled_bin))
+    parts = [p for p in current.split(os.pathsep) if p] if current else []
+    ordered: list[str] = []
+    for entry in (*preferred, *parts):
+        if entry not in ordered:
+            ordered.append(entry)
+    return os.pathsep.join(ordered)
+
+
 PACKAGE = Path(os.environ.get('POLYSTRATA_PACKAGE_ROOT', '/usr/lib/polystrata'))
+os.environ['PATH'] = build_tool_path(os.environ.get('PATH', ''), PACKAGE)
 VERSION = (PACKAGE / 'PACKAGE_VERSION').read_text().strip()
 sys.path.insert(0, str(PACKAGE / 'integrations'))
 from gamma_model_resources import prepare_lock, resource_home
