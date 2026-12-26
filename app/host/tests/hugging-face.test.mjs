@@ -561,3 +561,53 @@ test('AtomicChat Preview and other NemoChonk conversions use the AMD custom buil
  assert.equal(transfer.state().error,'File integrity check failed.');
  assert.equal(options,null);
 });
+
+test('Hub downloads queue additional models sequentially without blocking or leaking tokens',async t=>{
+ const root=await sandbox(t);
+ const family={family:'muse-glimmer',feed:true,sizes:[{model:'Q4_K_M',polyEngine:true}]};
+ const catalog={families:[family]};
+ const bytesA=header('muse-glimmer');
+ const bytesB=Buffer.concat([header('muse-glimmer'),Buffer.from('extra-b')]);
+ const bytesC=Buffer.concat([header('muse-glimmer'),Buffer.from('extra-c')]);
+ const rowA=entry('Muse-Glimmer-1.5-30B-Uncensored-IQ3_XS.gguf',bytesA);
+ const rowB=entry('Muse-Glimmer-1.5-30B-Uncensored-IQ4_XS.gguf',bytesB);
+ const rowC=entry('Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf',bytesC);
+ const siblings=[rowA,rowB,rowC];
+ const byPath=new Map([[rowA.rfilename,bytesA],[rowB.rfilename,bytesB],[rowC.rfilename,bytesC]]);
+ let releaseFirst;
+ const gate=new Promise(resolve=>{releaseFirst=resolve;});
+ const fetcher=async(url,opts)=>{
+  if(url.includes('/api/'))return Response.json({sha:revision,siblings});
+  const name=decodeURIComponent(url.split('/').pop());
+  const data=byPath.get(name);
+  if(opts.headers.Range)return rangeResponse(data,0,Math.min(65535,data.length-1));
+  if(name===rowA.rfilename)await gate;
+  return new Response(data);
+ };
+ const prepared=[];
+ const transfer=createHubTransfer({directory:root,root:()=>root,catalog:()=>catalog,emit:()=>{},idle:()=>true,
+  fetcher,async prepare(_download,values){prepared.push(values.custom_label);}});
+ const reqA={repo:'Abiray/Muse-Glimmer-1.5-30B-Uncensored-GGUF',revision,path:rowA.rfilename};
+ const reqB={repo:'Abiray/Muse-Glimmer-1.5-30B-Uncensored-GGUF',revision,path:rowB.rfilename,token:'hf_secret_queue_token'};
+ const reqC={repo:'Abiray/Muse-Glimmer-1.5-30B-Uncensored-GGUF',revision,path:rowC.rfilename};
+
+ transfer.start(reqA);
+ transfer.start(reqB);
+ transfer.start(reqB); // duplicate enqueue is ignored
+ transfer.start(reqC);
+
+ const st=transfer.state();
+ assert.equal(st.path,rowA.rfilename);
+ assert.deepEqual(st.queue.map(q=>q.path),[rowB.rfilename,rowC.rfilename]);
+ const savedQueue=await readFile(join(root,'hub-transfer-queue.json'),'utf8');
+ assert.equal(savedQueue.includes('hf_secret_queue_token'),false);
+
+ // Remove B before A finishes; C should automatically download next
+ transfer.dequeue(st.queue[0].id);
+ assert.deepEqual(transfer.state().queue.map(q=>q.path),[rowC.rfilename]);
+
+ releaseFirst();
+ await until(()=>!transfer.state() && prepared.length===2);
+ assert.deepEqual(prepared,['Muse-Glimmer-1.5-30B-Uncensored-IQ3_XS','Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M']);
+ await assert.rejects(readFile(join(root,'hub-transfer-queue.json')),{code:'ENOENT'});
+});

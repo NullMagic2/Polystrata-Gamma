@@ -1543,6 +1543,7 @@ async function api(req, res, path, method, url) {
    if(path.endsWith('/check'))return json(res,200,(await inspectHub(body,native.state().catalog)).info);
    if(path.endsWith('/pause'))await native.hubTransfer.pause(body.id);
    else if(path.endsWith('/discard'))native.hubTransfer.discard(body.id);
+   else if(path.endsWith('/dequeue'))native.hubTransfer.dequeue(body.id);
    else if(path.endsWith('/resume')&&!storageChanging)native.hubTransfer.start(body,true);
    else return error(res,409,'Choose a supported native operation.');
    return json(res,200,{ok:true});

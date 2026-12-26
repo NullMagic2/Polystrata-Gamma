@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { api } from '../lib/client';
 import { tr } from '../lib/i18n';
 import { sizeGb } from '../lib/format';
-import { nativeAction, refreshNative, useNative, type NativeJob } from '../lib/native';
+import { nativeAction, refreshNative, useNative, type NativeJob, type NativeState } from '../lib/native';
 import { type CatalogModel } from '../lib/native-catalog';
 import { versionName } from './VersionPicker';
 import { Btn, ErrorNotice, Icon, Seg, Select } from './ui';
@@ -17,7 +17,9 @@ type Install = (args:{repo:string; revision:string; path:string} | {family:strin
 const reason = (e:unknown) => e instanceof Error ? e.message : String(e);
 type Hardware = Pick<Budget,'ramGb'|'vramGb'> & {vramAllGb?:number};
 
-function Hub({disabled,install,token,catalog,budget}:{disabled:boolean; install:Install; token:string;catalog:CatalogModel[];budget:Budget}) {
+type HubTransfer = NativeState['hubTransfer'];
+
+function Hub({disabled,install,token,catalog,budget,transfer}:{disabled:boolean; install:Install; token:string;catalog:CatalogModel[];budget:Budget;transfer?:HubTransfer}) {
     const [query,setQuery] = useState('');
     const [results,setResults] = useState<Repo[]>();
     const [listing,setListing] = useState<Listing>();
@@ -87,6 +89,11 @@ function Hub({disabled,install,token,catalog,budget}:{disabled:boolean; install:
                 {rows.map(({file,info,fit,spill,diskShort,disk,blocked,recommended,context,installed})=>{
                     const status=!info?tr('Checking…'):info.status==='verified'?tr('Verified build'):info.status==='likely'?tr('Likely compatible'):
                         info.status==='unsupported'?tr('Unsupported'):info.status==='companion'?tr('Needs companion files'):tr('Compatibility unknown');
+                    const isActive=!!transfer && transfer.repo===listing.repo && transfer.path===file.path;
+                    const isQueued=!!transfer?.queue?.some(q=>q.repo===listing.repo && q.path===file.path);
+                    const btnDisabled=disabled || blocked || isActive || isQueued;
+                    const btnLabel=isActive?tr('Downloading…'):isQueued?tr('Queued'):tr('Download');
+                    const btnTitle=installed?tr('Installed'):diskShort?tr('Not enough free disk space.'):blocked?status:undefined;
                     return <div className="manager-row hub-choice" tabIndex={-1} key={file.path} data-pick={done && recommended || undefined}>
                         <span><b dir="auto">{file.name}</b>
                             <small>{sizeGb(file.bytes/1e9)}{file.count > 1 && <> · {tr('Files')} × {file.count}</>}
@@ -98,7 +105,7 @@ function Hub({disabled,install,token,catalog,budget}:{disabled:boolean; install:
                         </span>
                         <div className="hub-verdict">{done && recommended && <strong><Icon name="check" size={14}/>{tr('Recommended')}</strong>}
                             <small>{installed?tr('Installed'):diskShort?tr('Not enough free disk space.'):status}</small></div>
-                        <Btn icon="download" size="sm" disabled={disabled || blocked} onClick={()=>install({repo:listing.repo,revision:listing.revision,path:file.path})}>{tr('Download')}</Btn>
+                        <Btn icon="download" size="sm" disabled={btnDisabled} title={btnTitle} onClick={()=>install({repo:listing.repo,revision:listing.revision,path:file.path})}>{btnLabel}</Btn>
                     </div>;
                 })}
             </> : <p role="status">{tr('No complete GGUF or .strata models found.')}</p>}
@@ -185,6 +192,12 @@ export function ModelManager({catalog, ready, children, onImport, progress, memo
                 <small>{sizeGb(transfer.bytes/1e9)} / {sizeGb(transfer.total/1e9)} · {Math.floor(100*transfer.bytes/transfer.total)}%</small>
             </>}
             {transfer.error && <ErrorNotice message={tr(transfer.error)}/>}
+            {!!transfer.queue?.length && <div className="hub-queue">
+                {transfer.queue.map(item=><div className="hub-queue-row" key={item.id}>
+                    <small>{tr('Queued · {0}', [item.path.split('/').pop() || item.path])} · {item.repo}</small>
+                    <Btn size="sm" variant="ghost" disabled={pending} onClick={()=>void perform(()=>api.post('/api/native/hub/dequeue',{id:item.id}))}>{tr('Remove')}</Btn>
+                </div>)}
+            </div>}
         </section>}
         {last && last.id!==dismissed && last.state==='error' && <ErrorNotice message={tr(last.error ?? last.summary)} onDismiss={()=>setDismissed(last.id)}/>}
         {last?.state==='done' && last.id!==dismissed && current!=='installed' &&
@@ -201,7 +214,7 @@ export function ModelManager({catalog, ready, children, onImport, progress, memo
                 <small>{tr('Only used for this session. Gated models require access on Hugging Face.')}</small>
             </details>
         </div>
-        <div hidden={current!=='hub'}><Hub token={token} budget={budget} catalog={catalog} install={install} disabled={disabled || !!transfer}/></div>
+        <div hidden={current!=='hub'}><Hub token={token} budget={budget} catalog={catalog} install={install} disabled={disabled} transfer={transfer}/></div>
         {current==='catalog' && <div>{available.length ? available.map(f=><CatalogRow key={f.family} family={f} disabled={disabled || running || busy} install={install}/>) : <p>{tr('No results')}</p>}</div>}
         {current==='installed' && children}
       </div>

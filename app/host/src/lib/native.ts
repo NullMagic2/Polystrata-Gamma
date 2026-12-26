@@ -13,7 +13,7 @@ export interface LoraFolderState {flashNextDefault?:string|null;folder:string;de
 export type OffloadBudget = {mib:number|null;maxMiB:number;defaultMiB:number};
 export interface NativeState {
   offloadBudget?: OffloadBudget;
-  hubTransfer?: {id:string; phase:'checking'|'downloading'|'waiting'|'paused'; repo:string; path:string; bytes:number; total:number; file:string; error?:string; restricted:boolean} | null;
+  hubTransfer?: {id:string; phase:'checking'|'downloading'|'waiting'|'paused'; repo:string; path:string; bytes:number; total:number; file:string; error?:string; restricted:boolean; queue?:{id:string; repo:string; path:string; revision:string; restricted:boolean}[]} | null;
   ramReserveGiB?:number|null;
   lora?:LoraFolderState;
   /** The host has not had an answer from Control yet (it is still starting): not "nothing installed". */

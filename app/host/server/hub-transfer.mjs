@@ -4,11 +4,14 @@ import {basename, dirname, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {completedPolyTransfer,inspectHub, downloadHub, hubSelection} from './hugging-face.mjs';
 
-// One transfer at a time. Network and file I/O never take the engine lock.
-// A restart leaves a paused transfer, with no bearer token on disk.
+// One transfer runs at a time; additional requests queue sequentially. Network and file I/O never take the engine lock.
+// A restart leaves a paused transfer and pending queue, with no bearer token on disk.
 export function createHubTransfer({directory,root,installRoot,control,catalog,installed=()=>[],fetcher=fetch,emit,idle,prepare}) {
   const journal=join(directory,'hub-transfer.json');
-  let preparing=false,record=null, task=null, abort=null, phase='paused', error='', bytes=0, file='';
+  const queueJournal=join(directory,'hub-transfer-queue.json');
+  let preparing=false,closing=false,record=null, task=null, abort=null, phase='paused', error='', bytes=0, file='';
+  /** @type {Array<{id:string,repo:string,path:string,revision:string,restricted:boolean,token?:string}>} */
+  let queue=[];
   try {
     const saved=JSON.parse(readFileSync(journal,'utf8'));
     if(saved.dir && Array.isArray(saved.parts)){
@@ -18,6 +21,25 @@ export function createHubTransfer({directory,root,installRoot,control,catalog,in
       },0);
     }
   } catch { /* No pending transfer. */ }
+  try {
+    const savedQueue=JSON.parse(readFileSync(queueJournal,'utf8'));
+    if(Array.isArray(savedQueue)){
+      queue=savedQueue.filter(q=>q && typeof q.id==='string' && typeof q.repo==='string' && typeof q.path==='string' && /^[a-f0-9]{40}$/i.test(q.revision))
+        .map(({id,repo,path,revision,restricted})=>({id,repo,path,revision,restricted:!!restricted}));
+    }
+  } catch { /* No pending queue. */ }
+  function saveQueue(){
+    if(!queue.length){
+      try {unlinkSync(queueJournal);}catch(e){if(e.code!=='ENOENT')throw e;}
+      return;
+    }
+    const clean=queue.map(({id,repo,path,revision,restricted})=>({id,repo,path,revision,restricted:!!restricted}));
+    writeFileSync(queueJournal+'.tmp',JSON.stringify(clean),{mode:0o600});
+    renameSync(queueJournal+'.tmp',queueJournal);
+  }
+  function publicQueue(){
+    return queue.map(({id,repo,path,revision,restricted})=>({id,repo,path,revision,restricted:!!restricted}));
+  }
   function validFolder(){
     return record && /^hf-[\w-]{6}$/.test(basename(record.dir)) &&
       record.parts.every(name=>name===basename(name) && /\.(gguf|strata)$/i.test(name)) &&
@@ -30,11 +52,22 @@ export function createHubTransfer({directory,root,installRoot,control,catalog,in
   function state(){
     if(!record || preparing)return null;
     const {id,repo,path,total,restricted}=record;
-    return {id,repo,path,phase,error,bytes,total,file,restricted};
+    return {id,repo,path,phase,error,bytes,total,file,restricted,queue:publicQueue()};
   }
   function clear() {
     try {unlinkSync(journal);}catch(e){if(e.code!=='ENOENT')throw e;}
     record=null; bytes=0;file='';error='';
+  }
+  function drainQueue(){
+    if(closing || task || record || preparing || !queue.length)return;
+    const next=queue.shift();
+    saveQueue();
+    start(next,false);
+  }
+  function dequeue(id){
+    const before=queue.length;
+    queue=queue.filter(item=>item.id!==id);
+    if(queue.length!==before){saveQueue();emit();}
   }
   function discard(id){
     if(task || !record || record.id!==id)throw new Error('Pause the download first.');
@@ -48,21 +81,41 @@ export function createHubTransfer({directory,root,installRoot,control,catalog,in
         try {rmdirSync(record.dir);}catch(e){if(e.code!=='ENOTEMPTY')throw e;}
       }catch(e){if(e.code!=='ENOENT')throw e;}
     }
-    clear();emit();
+    clear();
+    if(queue.length && !closing)drainQueue();
+    else emit();
   }
   function start(args,resume=false){
-    if(task || (resume ? !record || args.id!==record.id : record))throw new Error('Finish or discard the current download first.');
-    if(resume && record.dir && !validFolder())throw new Error('Choose the original model folder.');
+    if(resume){
+      if(task || !record || args.id!==record.id)throw new Error('Finish or discard the current download first.');
+      if(record.dir && !validFolder())throw new Error('Choose the original model folder.');
+    } else {
+      const {repo,path,revision}=args;
+      if(typeof repo!=='string' || typeof path!=='string' || !/^[a-f0-9]{40}$/i.test(revision))throw new Error('Invalid Hugging Face repository or file.');
+      if(task || record || preparing){
+        const same=x=>x && x.repo===repo && x.path===path && x.revision===revision;
+        if(!same(record) && !queue.some(same)){
+          queue.push({id:randomUUID(),repo,path,revision,restricted:!!args.token,token:args.token});
+          saveQueue();
+          emit();
+        }
+        return state();
+      }
+    }
     const {repo,path,revision}=resume?record:args;
     if(typeof repo!=='string' || typeof path!=='string' || !/^[a-f0-9]{40}$/i.test(revision))throw new Error('Invalid Hugging Face repository or file.');
-    if(!resume)record={id:randomUUID(),repo,path,revision,restricted:!!args.token,total:0};
+    if(!resume)record={id:args.id || randomUUID(),repo,path,revision,restricted:!!args.token || !!args.restricted,total:0};
     abort=new AbortController();
     phase='checking';error='';
     task=run({repo,path,revision,token:args.token},abort.signal)
       .catch(e=>{
         phase='paused';
         if(!abort.signal.aborted)error=e instanceof TypeError || e.name==='TimeoutError'?'Hugging Face download failed.':e.message;
-      }).finally(()=>{task=null;abort=null;emit();});
+      }).finally(()=>{
+        task=null;abort=null;
+        if(!record && !preparing && !closing && queue.length)drainQueue();
+        else emit();
+      });
     emit();
     return state();
   }
@@ -121,5 +174,5 @@ export function createHubTransfer({directory,root,installRoot,control,catalog,in
     abort?.abort();
     await task;
   }
-  return {state,start,pause,discard,close:async()=>{abort?.abort();await task;}};
+  return {state,start,pause,discard,dequeue,close:async()=>{closing=true;abort?.abort();await task;}};
 }

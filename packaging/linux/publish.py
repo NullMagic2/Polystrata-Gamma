@@ -28,6 +28,9 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
+- **Sequential Hugging Face Download Queue & Sticky Transfer Status**:
+  - Clicking **Download** on another Hugging Face model while a download is already running now queues it sequentially instead of locking out all download buttons (deduplicating repeat clicks and keeping bearer tokens out of disk journals).
+  - Keeps the active transfer & queue card sticky while scrolling, adds a **Remove** button for queued downloads (`/api/native/hub/dequeue`), shows **Downloading…** / **Queued** on active/queued rows, and displays tooltips explaining why any blocked row is disabled.
 - **Bundled Up-to-Date Media Downloader & JavaScript Runtime (`yt-dlp` + `deno`)**:
   - Bundles SHA-256-verified standalone **`yt-dlp` `2026.12.12`** (with embedded `yt_dlp_ejs 0.9.0` + `curl_cffi`) and **`deno` `2.9.10`** under `/usr/lib/polystrata/tools/bin/` so agent video/audio lookups and downloads no longer fail on outdated distro `yt-dlp` packages or missing JS runtimes.
   - Updates `polystrata` launcher `PATH` ordering to prefer user `~/.local/bin` first and Polystrata's bundled `/usr/lib/polystrata/tools/bin` ahead of `/usr/bin` across both desktop GUI and CLI sessions.
