@@ -56,7 +56,7 @@ try:
                 allowed = next(d for d in tools.defs() if d['name'] == request['name'])['inputSchema']['properties']
                 raw_args = request.get('args') or {}
                 args = {key: value for key, value in raw_args.items() if key in allowed}
-                if request['name'] == 'strata_install' and raw_args.get('family') in muse_glimmer.FAMILIES and raw_args.get('custom_label'):
+                if request['name'] == 'strata_install' and (raw_args.get('family') in muse_glimmer.FAMILIES or raw_args.get('family') in nemochonk.FAMILIES) and raw_args.get('custom_label'):
                     args['custom_label'] = raw_args['custom_label']
                 direct_family = args.get("family") in nemochonk.FAMILIES or args.get("family") in muse_glimmer.FAMILIES
                 if os.environ.get('POLYSTRATA_LOCAL_PACKAGE') and request['name'] == 'strata_install' and args.get('confirm') is True:

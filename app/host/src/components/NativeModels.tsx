@@ -30,7 +30,7 @@ import { NativeDeleteDialog } from './NativeDelete';
 import { plainFailureText } from '../lib/plain-errors';
 import { api } from '../lib/client';
 import { go, setSettingsSection, selectRemoteModel, pushToast } from '../lib/store';
-import { installedListPending, nativeAction, useNative, type NativeJob, type NativeState } from '../lib/native';
+import { installedListPending, nativeAction, refreshNative, useNative, type NativeJob, type NativeState } from '../lib/native';
 import { tuneEffective } from '../lib/native-tune';
 import { tunedFields } from '../lib/tune-values';
 import { shownVision, steadyNoReader } from '../lib/pictures-choice';
@@ -310,6 +310,30 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
         }
         setVision(next);
     };
+    const changeLowRam = (next: string) => {
+        setLowRam(next);
+        if (installed?.model && !active) {
+            void api.patch(`/api/native/models/${encodeURIComponent(installed.model)}/settings`, {
+                values: { low_ram_mode: next },
+            }).then(() => refreshNative(true)).catch(() => {});
+        }
+    };
+    const changeKv = (next: string) => {
+        setKv(next);
+        if (installed?.model && !active) {
+            void api.patch(`/api/native/models/${encodeURIComponent(installed.model)}/settings`, {
+                values: { kv_format: next },
+            }).then(() => refreshNative(true)).catch(() => {});
+        }
+    };
+    const changeDrafting = (next: string) => {
+        setDrafting(next);
+        if (installed?.model && !active) {
+            void api.patch(`/api/native/models/${encodeURIComponent(installed.model)}/settings`, {
+                values: { drafting: next },
+            }).then(() => refreshNative(true)).catch(() => {});
+        }
+    };
     const readingPictures = !noReader && vision !== 'no';
     const visionChanged = loadedSelected && !noReader && !!loadedSelected.vision !== readingPictures;
     useEffect(() => { if (jobId && job?.state === 'done' && job.id !== toastedJob && (job.kind === 'load' || job.kind === 'install')) {
@@ -348,11 +372,12 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
             setJobId(result.id);
             return;
         }
-        if (installed?.ready && !needsDraftFile && context === installed.context && (!selectedSize?.images || vision === 'no' || picturesByLoad || installed.images && installed.images !== 'off') && (!installed.kv || kv === installed.kv || kv === tunedNow?.fields.kv) && (lowRam === (installed.lowRamMode ?? 'auto') || lowRam === tunedNow?.fields.lowRam) && !((isLingSelected || isQ4Selected) && lingMtp === 'on' && installed.draftLayer === false) && !(q4Own && !q4BundledLoop && q4Loop !== 'off' && installed.q4Loop === 'off')) {
+        if (installed?.ready && !needsDraftFile && context === installed.context && (!selectedSize?.images || vision === 'no' || picturesByLoad || installed.images && installed.images !== 'off') && (!installed.kv || kv === installed.kv || kv === tunedNow?.fields.kv) && (selectedSize.polyEngine || installed.custom || lowRam === (installed.lowRamMode ?? 'auto') || lowRam === tunedNow?.fields.lowRam) && !((isLingSelected || isQ4Selected) && lingMtp === 'on' && installed.draftLayer === false) && !(q4Own && !q4BundledLoop && q4Loop !== 'off' && installed.q4Loop === 'off')) {
         const loadValues: Record<string, any> = {
             ...offloadValues,
             ...(selectedDraft ? { drafting: selectedDraft, ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(isQ4Selected && q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? {q4_loop:q4Loop} : {}) } : isLingSelected && (lingMtp !== (installed?.lingMtp ?? 'auto') || lingSkip !== (installed?.lingSkip ?? 'off')) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { ling_mtp: lingMtp } : {}), ...(lingSkip !== (installed?.lingSkip ?? 'off') ? { ling_skip: lingSkip } : {}) } : isQ4Selected && (lingMtp !== (installed?.lingMtp ?? 'auto') || (q4Own && q4Loop !== (installed?.q4Loop ?? 'off'))) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { q4_mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? { q4_loop: q4Loop } : {}) } : {}),
             ...loraValues,
+            ...(lowRam !== (installed.lowRamMode ?? 'auto') || installed.lowRamMode !== undefined ? { low_ram_mode: lowRam } : {}),
         };
         const result = await nativeAction<NativeJob>('operations', { kind: 'load', args: { model: selectedSize.id, resourceProfile, vision: selectedSize?.images ? vision : 'no', ...(noReader ? { visionUnavailable: true } : {}), ...(contextPicked && !installed.contextChosen ? { contextChosen: true } : {}), multiple: expert && multiple, ...(Object.keys(loadValues).length ? { values: loadValues } : {}), ...(flashLoopReady && flashLoop !== 'off' && roleCards.length === 1 ? { gpus: [roleCards[0].index] } :
                 roleCards.length > 1 ? (flashLoopReady && flashLoop !== 'off' || roles && (customRoles || savedDiffers) ? { gpuRoles: effectiveRoles, ...(!isHy4Selected ? { layerSplit: expert && cardsGpus.length > 1 ? split : 'auto' } : {}) } : cardsGpus.length ? { gpus: cardsGpus, gpusFromRecommendation: true, ...(!isHy4Selected ? { layerSplit: expert && cardsGpus.length > 1 ? split : 'auto' } : {}) } : {}) : {}) } });
@@ -451,7 +476,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
             <div className="studio-fields">
        <div className="native-choice__col"><span className="native-choice__label">{tr("Context")}</span><Select ariaLabel={tr("Conversation context")} value={String(context)} options={contextChoices(contextList, Math.min(context,maxContext ?? context)).map(n => ({ value: String(n), label: n >= 1048576 && n % 1048576 === 0 ? `${n / 1048576}M` : n % 1024 === 0 ? `${n / 1024}K` : `${n.toLocaleString()} tokens` }))} onChange={n => { setContextPicked(true); setContext(Number(n)); }}/></div>
        {tr(!draftingChoices && draftLayerShown ? <div className="native-choice__col"><span className="native-choice__label">{tr("Drafting")}</span><Select ariaLabel={tr("Drafting")} value={draftLayerValue} disabled={!!active || draftLayerLocked} options={['auto', 'on', 'off'].map(v => ({ value: v, label: tr(draftLayerWords[v]) }))} onChange={v => setLingMtp(String(v))}/></div> : null)}
-       {tr(draftingChoices ? <div className="native-choice__col"><span className="native-choice__label">{tr("Drafting")}</span><Select ariaLabel={tr("Drafting")} value={selectedDraft ?? 'auto'} disabled={!!active} options={draftingChoices.map(v => ({ value: v, label: v === 'mtp' && installed?.nemoK && !installed.polyDraftReady ? tr("{0} (download {1} GB)", ['MTP', (1.88).toLocaleString()]) : v === 'dflash2' && installed?.museDflash && !installed.polyDraftReady ? tr("{0} (download {1} GB)", ['DFlash2', (5.54).toLocaleString()]) : loadedSelected?.drafterMissing?.kind === v && (v === 'mtp' || v === 'dflash2') ? tr("{0} (download {1} GB)", [tr(draftingWords[v]), String(loadedSelected.drafterMissing.gb ?? '')]) : tr(draftingWords[v]) }))} onChange={v => setDrafting(String(v))}/></div> : null)}
+       {tr(draftingChoices ? <div className="native-choice__col"><span className="native-choice__label">{tr("Drafting")}</span><Select ariaLabel={tr("Drafting")} value={selectedDraft ?? 'auto'} disabled={!!active} options={draftingChoices.map(v => ({ value: v, label: v === 'mtp' && installed?.nemoK && !installed.polyDraftReady ? tr("{0} (download {1} GB)", ['MTP', (1.88).toLocaleString()]) : v === 'dflash2' && installed?.museDflash && !installed.polyDraftReady ? tr("{0} (download {1} GB)", ['DFlash2', (5.54).toLocaleString()]) : loadedSelected?.drafterMissing?.kind === v && (v === 'mtp' || v === 'dflash2') ? tr("{0} (download {1} GB)", [tr(draftingWords[v]), String(loadedSelected.drafterMissing.gb ?? '')]) : tr(draftingWords[v]) }))} onChange={v => changeDrafting(String(v))}/></div> : null)}
       {flashLoopReady ? <LoopPicker value={flashLoop} onChange={setFlashLoop} disabled={!!active}/> : null}
       {tr(q4 ? <Qwen4Plan selectedModel={selectedSize?.model} q4={q4} loop={q4Loop} onLoop={setQ4Loop} loopOffered={q4Own} bundledLoop={q4BundledLoop} disabled={!!active}/> : null)}
             </div>
@@ -519,7 +544,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
      {selectedSize && installed?.ready && !installed.studioId && !isHy4Selected ? <NativeTuneBadge model={selectedSize.id} resourceProfile={resourceProfile} vision={selectedSize.images ? vision : 'no'}/> : null}
         </section>
     {tr(expert && IMAGE_GENERATION_VISIBLE ? <><details className="native-generation"><summary>{tr("Image generation ")}<span className="muted">{tr("Optional")}</span></summary><RunImageModel library={imageLibrary} disabled={pending || !!active} onChange={() => { }}/></details></> : null)}
-    {tr(expert ? <section id="native-expert-settings" className="st-card native-execution"><h2 className="h4">{tr("Expert settings")}</h2>{tr(tunedNow ? <p className="small muted native-tuned-note">{tr("Showing the values of your tuning '{0}'.", [tunedNow.name])}</p> : null)}<label className="native-toggle"><span><strong>{tr("Run multiple models")}</strong><small>{tr("Loading another model keeps the others loaded.")}</small></span><button className="st-toggle" role="switch" aria-label={tr("Run multiple models")} aria-checked={multiple} onClick={() => setMultiple(v => !v)}/></label>{tr(cardsGpus.length > 1 && !isHy4Selected ? <label className="native-setting-row"><span><strong>{tr("Layer split")}</strong></span><input className="st-input" value={split} placeholder={tr("auto or 16,32")} onChange={e => setSplit(e.target.value)}/></label> : null)}{tr(isGgufSelected ? <div className="native-field-grid" data-single><label className="input-field"><span>{tr("Context memory")}</span><Select ariaLabel={tr("Context memory")} value={kv === 'fp16' ? 'fp16' : 'int8'} options={KV_GGUF_CHOICES.map(c => ({ value: c.value, label: c.label, title: c.hint }))} onChange={setKv}/><small className="muted native-kv-hint">{tr(KV_GGUF_CHOICES.find(c => c.value === (kv === 'fp16' ? 'fp16' : 'int8'))!.hint)}</small></label></div> : null)}{tr(hasKvChoice(selectedFamily?.family) || !isHy4Selected ? <div className="native-field-grid" data-single={!hasKvChoice(selectedFamily?.family) || isHy4Selected || undefined}>{tr(hasKvChoice(selectedFamily?.family) ? <label className="input-field"><span>{tr("Context memory")}</span><Select ariaLabel={tr("Native KV format")} value={kv} options={KV_CHOICES.map(c => ({ value: c.value, label: c.label, title: c.hint }))} onChange={setKv}/>{tr(KV_CHOICES.find(c => c.value === kv)?.hint ? <small className="muted native-kv-hint">{tr(KV_CHOICES.find(c => c.value === kv)!.hint)}</small> : null)}</label> : null)}{tr(!isHy4Selected ? <label className="input-field"><span>{tr("Low-RAM mode")}</span><Select ariaLabel={tr("Native low RAM mode")} value={lowRam} options={['auto', 'resident', 'mmap'].map(v => ({ value: v, label: v === 'auto' ? 'Automatic' : v === 'resident' ? 'Keep experts in RAM' : 'Read experts from disk' }))} onChange={setLowRam}/></label> : null)}</div> : null)}{tr(installed ? <><NativeSettingsFile model={installed.model}/><NativeSettings model={installed.model} driverReserve={driverReserve}/></> : <p className="small muted native-unprepared-note">{tr("More engine parameters become available after preparing this version.")}</p>)}</section> : null)}
+    {tr(expert ? <section id="native-expert-settings" className="st-card native-execution"><h2 className="h4">{tr("Expert settings")}</h2>{tr(tunedNow ? <p className="small muted native-tuned-note">{tr("Showing the values of your tuning '{0}'.", [tunedNow.name])}</p> : null)}<label className="native-toggle"><span><strong>{tr("Run multiple models")}</strong><small>{tr("Loading another model keeps the others loaded.")}</small></span><button className="st-toggle" role="switch" aria-label={tr("Run multiple models")} aria-checked={multiple} onClick={() => setMultiple(v => !v)}/></label>{tr(cardsGpus.length > 1 && !isHy4Selected ? <label className="native-setting-row"><span><strong>{tr("Layer split")}</strong></span><input className="st-input" value={split} placeholder={tr("auto or 16,32")} onChange={e => setSplit(e.target.value)}/></label> : null)}{tr(isGgufSelected ? <div className="native-field-grid" data-single><label className="input-field"><span>{tr("Context memory")}</span><Select ariaLabel={tr("Context memory")} value={kv === 'fp16' ? 'fp16' : 'int8'} options={KV_GGUF_CHOICES.map(c => ({ value: c.value, label: c.label, title: c.hint }))} onChange={changeKv}/><small className="muted native-kv-hint">{tr(KV_GGUF_CHOICES.find(c => c.value === (kv === 'fp16' ? 'fp16' : 'int8'))!.hint)}</small></label></div> : null)}{tr(hasKvChoice(selectedFamily?.family) || !isHy4Selected ? <div className="native-field-grid" data-single={!hasKvChoice(selectedFamily?.family) || isHy4Selected || undefined}>{tr(hasKvChoice(selectedFamily?.family) ? <label className="input-field"><span>{tr("Context memory")}</span><Select ariaLabel={tr("Native KV format")} value={kv} options={KV_CHOICES.map(c => ({ value: c.value, label: c.label, title: c.hint }))} onChange={changeKv}/>{tr(KV_CHOICES.find(c => c.value === kv)?.hint ? <small className="muted native-kv-hint">{tr(KV_CHOICES.find(c => c.value === kv)!.hint)}</small> : null)}</label> : null)}{tr(!isHy4Selected ? <label className="input-field"><span>{tr("Low-RAM mode")}</span><Select ariaLabel={tr("Native low RAM mode")} value={lowRam} options={['auto', 'resident', 'mmap'].map(v => ({ value: v, label: v === 'auto' ? 'Automatic' : v === 'resident' ? 'Keep experts in RAM' : 'Read experts from disk' }))} onChange={changeLowRam}/></label> : null)}</div> : null)}{tr(installed ? <><NativeSettingsFile model={installed.model}/><NativeSettings model={installed.model} driverReserve={driverReserve}/></> : <p className="small muted native-unprepared-note">{tr("More engine parameters become available after preparing this version.")}</p>)}</section> : null)}
       </div>
     </div>
     <footer className="studio-footer">

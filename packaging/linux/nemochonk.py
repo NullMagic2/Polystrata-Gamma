@@ -3,12 +3,103 @@ import json
 import os
 import re
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 
 FAMILIES = json.loads(Path(__file__).with_suffix(".json").read_text())
 NOTICE = "Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya"
+MAYA_L_TOKEN_EMBD_TYPES = frozenset({0, 8, 12, 14, 30})
+MAYA_L_MATRIX_TYPES = frozenset({0, 8, 10, 11, 12, 14, 16, 17, 18, 21, 22, 23, 30, 39})
+MAYA_L_EXPERT_TYPES = frozenset({10, 11, 12, 14, 16, 17, 18, 21, 22, 23, 39})
+MAYA_L_SCALAR_TYPES = frozenset({0, 1, 8, 10, 11, 12, 14, 16, 17, 18, 21, 22, 23, 30, 39})
+_GGUF_SCALAR_WIDTHS = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+
+
+def inspect_maya_l_gguf(files):
+    """Inspect GGUF tensor directories (never weights) to detect Maya-L 1.2.35-gamma layouts and embedded MTP blocks."""
+    saw_experts = False
+    has_mtp = False
+    try:
+        for path in files:
+            with Path(path).open("rb") as f:
+                head = f.read(24)
+                if len(head) < 24 or head[:4] != b"GGUF":
+                    return False, False
+                version, n_tensors, n_kv = struct.unpack("<IQQ", head[4:])
+                if version not in (2, 3) or n_tensors == 0 or n_tensors > 2_000_000 or n_kv > 100_000:
+                    return False, False
+
+                def read_exact(n):
+                    buf = f.read(n)
+                    if len(buf) != n:
+                        raise ValueError("Truncated GGUF header")
+                    return buf
+
+                def skip_value(vtype, depth=0):
+                    if vtype == 8:
+                        (slen,) = struct.unpack("<Q", read_exact(8))
+                        f.seek(slen, os.SEEK_CUR)
+                    elif vtype == 9:
+                        if depth > 4:
+                            raise ValueError("Nested GGUF array")
+                        elem, count = struct.unpack("<IQ", read_exact(12))
+                        w = _GGUF_SCALAR_WIDTHS.get(elem)
+                        if w:
+                            f.seek(w * count, os.SEEK_CUR)
+                        else:
+                            for _ in range(count):
+                                skip_value(elem, depth + 1)
+                    else:
+                        w = _GGUF_SCALAR_WIDTHS.get(vtype)
+                        if not w:
+                            raise ValueError("Unknown GGUF metadata type")
+                        f.seek(w, os.SEEK_CUR)
+
+                for _ in range(n_kv):
+                    (klen,) = struct.unpack("<Q", read_exact(8))
+                    key = read_exact(klen).decode("utf-8", errors="replace")
+                    (vtype,) = struct.unpack("<I", read_exact(4))
+                    if key == "general.architecture" and vtype == 8:
+                        (slen,) = struct.unpack("<Q", read_exact(8))
+                        arch = read_exact(slen).decode("utf-8", errors="replace")
+                        if arch != "nemochonk":
+                            return False, False
+                    else:
+                        skip_value(vtype)
+
+                for _ in range(n_tensors):
+                    (nlen,) = struct.unpack("<Q", read_exact(8))
+                    tname = read_exact(nlen).decode("utf-8", errors="replace")
+                    (ndims,) = struct.unpack("<I", read_exact(4))
+                    if not 1 <= ndims <= 4:
+                        return False, False
+                    f.seek(8 * ndims, os.SEEK_CUR)
+                    ttype, _ = struct.unpack("<IQ", read_exact(12))
+                    if tname == "mtp_norm.weight" or tname.startswith(("blk.40.", "mtp_layers.", "mtp.", "nextn.")):
+                        has_mtp = True
+                    if tname == "token_embd.weight":
+                        if ttype not in MAYA_L_TOKEN_EMBD_TYPES:
+                            return False, False
+                    elif tname.endswith(("ffn_up_exps.weight", "ffn_down_exps.weight", "ffn_gate_exps.weight",
+                                         "routed_expert_up_proj.weight", "routed_expert_down_proj.weight")):
+                        if ttype not in MAYA_L_EXPERT_TYPES:
+                            return False, False
+                        saw_experts = True
+                    elif ndims >= 2:
+                        if ttype not in MAYA_L_MATRIX_TYPES:
+                            return False, False
+                    else:
+                        if ttype not in MAYA_L_SCALAR_TYPES:
+                            return False, False
+        return saw_experts, has_mtp
+    except Exception:
+        return False, False
+
+
+def is_maya_l_gguf(files):
+    return inspect_maya_l_gguf(files)[0]
 
 
 def cards(hw):
@@ -42,7 +133,8 @@ def catalog(root, install, hw):
                 total += size
             embedded = maya or (quant in ("Q4_K_M", "Q6_K") and engine(root, "nemochonk-maya").is_file())
             sizes.append(dict(model=quant, id=tag, about=quant, experimental=True, images=embedded,
-                              **({"polyDraft": "mtp", "imagesCapable": True} if embedded else {}),
+                              polyDraft="mtp" if embedded else "none",
+                              **({"imagesCapable": True} if embedded else {}),
                               installed=(install / f"strata-{tag}.json").is_file(), polyEngine=True,
                               download_gb=total / 1e9,
                               memory_gb=sum(f["size"] for f in files) / 2**30 + 1, polyHub=hub))
@@ -52,8 +144,9 @@ def catalog(root, install, hw):
 def prepare(root, install, hw, args, runtime):
     family, quant = args["family"], args["model"]
     spec = FAMILIES[family]
-    studio = family == "nemochonk" and re.fullmatch(r"studio-[0-9a-f]{16}", quant)
-    custom = studio or (family == "nemochonk" and re.fullmatch(r"hf-[0-9a-f]{16}", quant))
+    studio = family == "nemochonk" and bool(re.fullmatch(r"studio-[0-9a-f]{16}", quant))
+    local_import = family == "nemochonk" and bool(re.fullmatch(r"local-[0-9a-f]{16}", quant))
+    custom = studio or local_import or (family == "nemochonk" and bool(re.fullmatch(r"hf-[0-9a-f]{16}", quant)))
     parts = [] if custom else spec["builds"][quant]
     maya = family == "nemochonk-maya"
     tag = family + "-" + quant.lower()
@@ -72,15 +165,20 @@ def prepare(root, install, hw, args, runtime):
     if not args.get("gguf_dir"):
         raise ValueError("Download this build from Hugging Face in the model manager.")
     source = Path(args["gguf_dir"])
-    if studio:
+    if studio or source.is_file():
         # Resolve the directory, never the shard names. Hugging Face uses a
         # symlink per shard and may keep other quantizations beside them.
         folder = source.parent.resolve(strict=True)
-        split = re.fullmatch(r"(.+)-00001-of-(\d{5})\.gguf", source.name, re.I)
-        count = int(split[2]) if split else 1
-        if not 1 <= count <= 1024 or source.suffix.lower() != ".gguf":
-            raise ValueError("Invalid Studio model file.")
-        files = [folder / source.name.replace("-00001-of-", f"-{i:05d}-of-") for i in range(1, count + 1)]
+        split = re.fullmatch(r"(.+)-(\d{5})-of-(\d{5})\.gguf", source.name, re.I)
+        if split:
+            count = int(split[3])
+            if not 1 <= count <= 1024:
+                raise ValueError("Invalid split NemoChonk model file.")
+            files = [folder / f"{split[1]}-{i:05d}-of-{count:05d}.gguf" for i in range(1, count + 1)]
+        else:
+            if source.suffix.lower() != ".gguf":
+                raise ValueError("Invalid NemoChonk model file.")
+            files = [folder / source.name]
     else:
         folder = source.resolve(strict=True)
         # Each Hub transfer owns one folder. Gamma has already hashed all parts.
@@ -89,15 +187,16 @@ def prepare(root, install, hw, args, runtime):
                            and not p.name.lower().startswith(("mmproj-", "mtp-")))
         else:
             files = [folder / Path(name).name for name, _, _ in parts]
-    if not files or any((not studio and p.is_symlink()) or not p.is_file() for p in files):
+    if not files or any((not studio and not local_import and p.is_symlink()) or not p.is_file() for p in files):
         raise ValueError("Missing or incomplete model files.")
     for file, (_, size, _) in zip(files, parts):
         if file.stat().st_size != size:
             raise ValueError(f"Missing or incomplete model file: {file.name}")
     first = files[0]
+    maya_l_ok, builtin_mtp = inspect_maya_l_gguf(files)
     k_quant = bool(re.search(r"(?:^|[-_.])Q(?:4_K(?:_[MS])?|6_K)(?:[.-]|$)", first.name, re.I))
-    # These two Unsloth conversions use MXFP4 routed experts.
-    if re.search(r"(?:^|[-_.])UD-Q[48]_K_XL[.-]", first.name, re.I):
+    # Unsloth UD-Q4/Q8_K_XL and any Maya-L-compatible IQ/K/MXFP4 build (e.g. APEX-Quality, IQ4_XS) use Maya-L.
+    if re.search(r"(?:^|[-_.])UD-Q[48]_K_XL[.-]", first.name, re.I) or maya_l_ok:
         k_quant = True
     exe = engine(root, "nemochonk-maya" if k_quant else family)
     env = dict(os.environ, LD_LIBRARY_PATH=os.pathsep.join(filter(None, [str(runtime), os.getenv("LD_LIBRARY_PATH")])))
@@ -107,6 +206,8 @@ def prepare(root, install, hw, args, runtime):
         raise ValueError(check.stderr[-1024:] or "NemoChonk model validation failed.")
     if maya and "mtp usable: MTP block built into model" not in check.stdout:
         raise ValueError("Maya-L requires the built-in NemoChonk MTP block.")
+    if (maya or k_quant) and "mtp usable: MTP block built into model" in (check.stdout or ""):
+        builtin_mtp = True
     packs = install / "packs"
     packs.mkdir(parents=True, exist_ok=True)
     pack = packs / tag
@@ -129,7 +230,13 @@ def prepare(root, install, hw, args, runtime):
                own_gguf_dir=str(folder), ui_context_chosen=True, log=str(install / f"strata-{tag}.log"))
     if k_quant:
         cfg["nemo_k"] = True
-    if studio and k_quant:
+        if builtin_mtp:
+            cfg["nemo_builtin_mtp"] = True
+        if args.get("mtp") not in ("off", False) and args.get("drafting") != "off":
+            cfg.update(mtp=True, drafting="auto")
+    if args.get("low_ram") in ("auto", "resident", "mmap"):
+        cfg["ui_low_ram_mode"] = args["low_ram"]
+    if studio and k_quant and not builtin_mtp:
         # The optional Studio head is separate from the weight shards.
         for directory in (folder, folder.parent):
             head = directory / "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
@@ -142,6 +249,8 @@ def prepare(root, install, hw, args, runtime):
     if k_quant and args.get("mtp") in ("on", "mtp"):
         cfg.update(mtp=True, drafting="mtp")
     if maya:
+        cfg["nemo_k"] = True
+        cfg["nemo_builtin_mtp"] = True
         cfg.update(mtp=True, drafting="off" if args.get("mtp") == "off" else "auto")
         name, size, _ = spec["projector"]
         projector = folder / Path(name).name
@@ -153,7 +262,8 @@ def prepare(root, install, hw, args, runtime):
                                  gpu=args.get("vision") != "cpu", embedded=True)
             cfg["ui_vision_enabled"] = args.get("vision") != "no"
     if custom:
-        cfg.update(custom=True, display_name=re.sub(r"-\d{5}-of-\d{5}$", "", first.stem),
+        label = str(args.get("custom_label") or "").strip() or re.sub(r"-\d{5}-of-\d{5}$", "", first.stem)
+        cfg.update(custom=True, display_name=label,
                    base_family=family, base_model=quant, custom_bytes=sum(p.stat().st_size for p in files),
                    custom_source=str(first))
     target = install / f"strata-{tag}.json"

@@ -41,6 +41,7 @@ class NemoChonkTest(unittest.TestCase):
             if row["family"] != "nemochonk-maya":
                 for size in row["sizes"]:
                     self.assertEqual(size["images"], size["model"] in ("Q4_K_M", "Q6_K"))
+                    self.assertEqual(size["polyDraft"], "mtp" if size["model"] in ("Q4_K_M", "Q6_K") else "none")
         maya = next(row for row in catalog() if row["family"] == "nemochonk-maya")
         size, = maya["sizes"]
         self.assertEqual(size["polyDraft"], "mtp")
@@ -134,6 +135,77 @@ class NemoChonkTest(unittest.TestCase):
         self.assertTrue(cfg["nemo_k"])
         self.assertEqual(cfg["drafting"], "mtp")
         self.assertIn("--info", run.call_args.args[0])
+
+    def test_custom_named_mxfp4_gguf_uses_maya_l_and_persists_low_ram(self):
+        import struct
+
+        def pack_str(s):
+            raw = s.encode("utf-8")
+            return struct.pack("<Q", len(raw)) + raw
+
+        gguf = self.root / "NemoChonk-Nano-95B-A7B-Abliterated-APEX-Quality.gguf"
+        tensors = [
+            ("token_embd.weight", 14, 256),
+            ("blk.0.attn_q.weight", 8, 256),
+            ("blk.2.ffn_up_exps.weight", 39, 256),
+            ("blk.2.ffn_down_exps.weight", 39, 256),
+        ]
+        buf = bytearray(struct.pack("<4sIQQ", b"GGUF", 3, len(tensors), 1))
+        buf += pack_str("general.architecture") + struct.pack("<I", 8) + pack_str("nemochonk")
+        for tname, ttype, width in tensors:
+            buf += pack_str(tname) + struct.pack("<IQIQ", 1, width, ttype, 0)
+        buf += bytes((-len(buf)) % 32) + bytes(512)
+        gguf.write_bytes(buf)
+
+        model = "hf-69644f1782c53fcc"
+        tag = "nemochonk-" + model
+        pack = self.root / "packs" / tag / "tokenizer"
+        pack.mkdir(parents=True)
+        for name in ("tokenizer.json", "chat_template.jinja", "merges.txt", "token_type.json", "vocab.json"):
+            (pack / name).touch()
+        args = dict(family="nemochonk", model=model, confirm=True, gguf_dir=str(self.root), low_ram="mmap")
+        with patch("nemochonk.subprocess.run") as run:
+            run.return_value.returncode = 0
+            nemochonk.prepare(self.root, self.root, self.hw, args, "")
+        cfg = json.loads((self.root / f"strata-{tag}.json").read_text())
+        self.assertEqual(Path(cfg["exe"]), self.root / "engine-poly/maya-l/maya-nemochonk")
+        self.assertTrue(cfg["nemo_k"])
+        self.assertTrue(cfg["mtp"])
+        self.assertEqual(cfg["drafting"], "auto")
+        self.assertEqual(cfg["ui_low_ram_mode"], "mmap")
+        self.assertIn("--info", run.call_args.args[0])
+
+        # Generalized IQ4_XS local GGUF import also routes to Maya-L with custom_label and drafting="auto".
+        iq_gguf = self.root / "NemoChonk-Custom-IQ4_XS.gguf"
+        iq_tensors = [
+            ("token_embd.weight", 12, 256),
+            ("blk.0.attn_q.weight", 23, 256),
+            ("blk.2.ffn_up_exps.weight", 23, 256),
+            ("blk.2.ffn_down_exps.weight", 21, 256),
+        ]
+        iq_buf = bytearray(struct.pack("<4sIQQ", b"GGUF", 3, len(iq_tensors), 1))
+        iq_buf += pack_str("general.architecture") + struct.pack("<I", 8) + pack_str("nemochonk")
+        for tname, ttype, width in iq_tensors:
+            iq_buf += pack_str(tname) + struct.pack("<IQIQ", 1, width, ttype, 0)
+        iq_buf += bytes((-len(iq_buf)) % 32) + bytes(512)
+        iq_gguf.write_bytes(iq_buf)
+
+        local_model = "local-abcdef0123456789"
+        local_tag = "nemochonk-" + local_model
+        local_pack = self.root / "packs" / local_tag / "tokenizer"
+        local_pack.mkdir(parents=True)
+        for name in ("tokenizer.json", "chat_template.jinja", "merges.txt", "token_type.json", "vocab.json"):
+            (local_pack / name).touch()
+        local_args = dict(family="nemochonk", model=local_model, confirm=True, gguf_dir=str(iq_gguf), custom_label="My Local NemoChonk IQ4")
+        with patch("nemochonk.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "ok"
+            nemochonk.prepare(self.root, self.root, self.hw, local_args, "")
+        local_cfg = json.loads((self.root / f"strata-{local_tag}.json").read_text())
+        self.assertEqual(Path(local_cfg["exe"]), self.root / "engine-poly/maya-l/maya-nemochonk")
+        self.assertTrue(local_cfg["nemo_k"])
+        self.assertEqual(local_cfg["drafting"], "auto")
+        self.assertEqual(local_cfg["display_name"], "My Local NemoChonk IQ4")
 
     def test_tekken(self):
         self.assertEqual(regex.findall(TEKKEN_NUM3_PATTERN, "1234567"), ["1", "234", "567"])

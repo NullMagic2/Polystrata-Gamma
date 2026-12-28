@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateNativeSettings,validateMcpServers,publicMcpServers,publicNativeEnv,restoreNativeEnv} from '../server/native-settings.mjs';
+import {applyLowRamMode,savedLowRamMode,applyKvFormat} from '../server/native-control.mjs';
+import {checkRunConfig} from '../server/run-config-check.mjs';
 import {validateChatImages} from '../server/chat-images.mjs';
 test('native settings reject invalid ranges and unmanaged network arguments',()=>{
  assert.deepEqual(validateNativeSettings({parallel:2,layer_split:'16,32',reasoning_budget_tokens:null,sampling:{temperature:.7}}),{parallel:2,layer_split:'16,32',reasoning_budget_tokens:null,sampling:{temperature:.7}});
@@ -20,4 +22,28 @@ test('environment masks preserve credentials and unrelated existing configuratio
 test('chat accepts bounded attached images and rejects remote or oversized image payloads',()=>{
  const photo={name:'photo.png',url:'data:image/png;base64,aGVsbG8='};assert.deepEqual(validateChatImages([photo]),[photo]);
  assert.throws(()=>validateChatImages([{url:'https://private.test/image.png'}]));assert.throws(()=>validateChatImages(Array(5).fill(photo)));assert.throws(()=>validateChatImages([{url:'data:image/png;base64,'+Buffer.alloc(6*1024*1024+1).toString('base64')}]));
+});
+test('low_ram_mode and kv_format validate, persist cleanly in run configs, and produce zero run-config warnings',()=>{
+ for(const mode of ['auto','resident','mmap']){
+  assert.deepEqual(validateNativeSettings({low_ram_mode:mode}),{low_ram_mode:mode});
+ }
+ assert.throws(()=>validateNativeSettings({low_ram_mode:'invalid'}));
+ assert.equal(savedLowRamMode({args:['--model','x.gguf']}),undefined);
+
+ const flash=applyLowRamMode({exe:'/bin/strata-flash-next',args:['--model','x.gguf'],args_written:['--model','x.gguf']},'mmap');
+ assert.equal(savedLowRamMode(flash),'mmap');
+ assert.ok(flash.args.includes('--mmap-experts'));
+ const flashAuto=applyLowRamMode(flash,'auto');
+ assert.equal(savedLowRamMode(flashAuto),'auto');
+ assert.ok(!flashAuto.args.includes('--mmap-experts'));
+
+ const poly=applyLowRamMode({exe:'/usr/lib/polystrata/terminal/engine-poly/maya-l/maya-nemochonk',arch:'nemochonk',args:['--model','x.gguf']},'mmap');
+ assert.equal(savedLowRamMode(poly),'mmap');
+ assert.ok(!poly.args.includes('--mmap-experts'));
+ const checked=checkRunConfig(JSON.stringify(poly));
+ assert.equal(checked.ok,true);
+ assert.deepEqual(checked.issues,[]);
+
+ const kvUpdated=applyKvFormat({exe:'/bin/strata-flash-next',args:['--model','x.gguf','--kv','int8'],args_written:['--model','x.gguf','--kv','int8']},'q4_0');
+ assert.deepEqual(kvUpdated.args,['--model','x.gguf','--kv','q4_0']);
 });

@@ -29,7 +29,7 @@ export const KNOWN_KEYS = new Set([
   'thinking', 'engine_ready_s', 'nemochonk_dmtp5', 'nemochonk_vision', 'nemochonk_vision_device', 'vision_device', 'nemo_k', 'nemo_mtp', 'ling32_mtp', 'ling32_spec_block', 'qwen4_mtp', 'qwen4_mtp_mode', 'qwen4_loop', 'qwen4_loop_passes', 'loop_direct_t1', 'state_epoch', 'ui_vision_enabled', 'ui_vision_chosen', 'ui_context_chosen', 'ui_budget_work_gib', 'shape_title', 'component', 'native', 'uma', 'remote_expert_opt', 'diffusion_model', 'llm', 'vae', 'quant', 'type', 'url', 'timeout_s',
   'family', 'nemochonk_plan', 'nemochonk_vision_ram_gib', 'nemochonk_tier',
   'own_gguf_dir', 'own_gguf_files', 'custom', 'display_name', 'base_family', 'base_model', 'custom_bytes', 'custom_source',
-  'draft_model', 'mtp', 'flash_loop',
+  'draft_model', 'mtp', 'flash_loop', 'ui_low_ram_mode', 'nemo_builtin_mtp', 'studio_mtp',
 ]);
 
 const BOOLS = new Set(['open_browser', 'prevent_sleep', 'elastic', 'env_to_user', 'gpus_asked', 'batch_telemetry', 'tool_call_recovery', 'reasoning_loop_recovery', 'inkling_budget_cap']);
@@ -158,6 +158,8 @@ export function checkRunConfig(text, { known = KNOWN_KEYS } = {}) {
       if (typeof value !== 'string' || !value) add('error', 'text', key, { key }, '"qwen4_mtp" must be the path of the MTP sidecar file, in quotes.');
     } else if (key === 'qwen4_mtp_mode') {
       if (!['auto', 'on'].includes(value)) add('error', 'choice', key, { key, choices: 'auto, on', value: show(value) }, `"qwen4_mtp_mode" must be one of auto, on, not ${show(value)}.`);
+    } else if (key === 'ui_low_ram_mode') {
+      if (!['auto', 'resident', 'mmap'].includes(value)) add('error', 'choice', key, { key, choices: 'auto, resident, mmap', value: show(value) }, `"ui_low_ram_mode" must be one of auto, resident, mmap, not ${show(value)}.`);
     } else if (key === 'gpu') {
       const ok = Number.isInteger(value) && value >= 0 || Array.isArray(value) && value.length > 0 && value.every(n => Number.isInteger(n) && n >= 0);
       if (!ok) add('error', 'gpu', key, {}, '"gpu" must be a graphics card number such as 0, or a list such as [0, 1].');

@@ -1,9 +1,10 @@
 import {createHash} from 'node:crypto';
-import {constants,createReadStream,existsSync} from 'node:fs';
+import {constants,createReadStream,existsSync,statSync} from 'node:fs';
 import {access, lstat, readFile, realpath} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
-import {basename, dirname, join} from 'node:path';
+import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {readGGUF} from './gguf.mjs';
 
 const packageRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
@@ -30,7 +31,11 @@ export async function prepareModelResources(config, values, {signal, progress = 
   const name = config.model_name ?? '';
   const draft = values?.drafting ?? config.drafting ?? 'auto';
   const kinds = ['gpu'];
-  if (nemoK(config) && !config.studio_mtp && (draft === 'mtp' || (draft === 'auto' && nemoHeadReady()))) kinds.push('nemoMtp');
+  const autoNemoMtp = [];
+  if (nemoK(config) && !config.studio_mtp && !nemoBuiltInMtp(config)) {
+    if (draft === 'mtp' || (draft === 'auto' && nemoHeadReady(config))) kinds.push('nemoMtp');
+    else if (draft === 'auto' && process.env.STRATA_OFFLINE !== '1') autoNemoMtp.push('nemoMtp');
+  }
   if ((config.arch === 'muse-glimmer' || config.arch === 'muse_glimmer') && (draft === 'dflash2' || (draft === 'auto' && museDflashReady()))) kinds.push('museDflash2');
   if (/^qwen4-35b-a3b-/i.test(name) && /(?:UD-|ud-|sc117)/i.test(name)) {
     const loop = values?.q4_loop ?? (config.qwen4_loop ? 'on' : 'off');
@@ -42,7 +47,12 @@ export async function prepareModelResources(config, values, {signal, progress = 
     kinds.push('flashloop');
     if (draft !== 'off') kinds.push('flashdraft');
   }
-  return fetchResources(root,kinds,signal,progress);
+  await fetchResources(root,kinds,signal,progress);
+  if (autoNemoMtp.length) {
+    await fetchResources(root,autoNemoMtp,signal,progress).catch(() => {
+      /* Auto falls back cleanly without MTP when offline or unreachable. */
+    });
+  }
 }
 
 async function fetchResources(root,kinds,signal,progress) {
@@ -122,12 +132,81 @@ export function nemoKFile(name) {
   return /(?:^|[-_.])(?:UD-Q[48]_K_XL|Q4_K(?:_[MS])?|Q6_K)(?:[.-]|$)/i.test(basename(name));
 }
 
-// Includes pre-upgrade Hub installs, whose model_name is an opaque hf- id.
-export function nemoK(config) {
-  if (config.arch !== 'nemochonk' || config.backend !== 'hip') return false;
-  if (config.nemo_k === true) return true;
+// Maya-L 1.2.35-gamma GPU + CPU MoE kernels support F32/Q8_0/Q4_K/Q6_K/BF16
+// token_embd, F32/Q8_0/Q2_K/Q3_K/Q4_K/Q6_K/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ3_S/IQ2_S/IQ4_XS/BF16/MXFP4
+// dense matrices, and Q2_K/Q3_K/Q4_K/Q6_K/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ3_S/IQ2_S/IQ4_XS/MXFP4
+// routed experts, regardless of custom GGUF filenames.
+const MAYA_L_TOKEN_EMBD_TYPES = new Set([0, 8, 12, 14, 30]);
+const MAYA_L_MATRIX_TYPES = new Set([0, 8, 10, 11, 12, 14, 16, 17, 18, 21, 22, 23, 30, 39]);
+const MAYA_L_EXPERT_TYPES = new Set([10, 11, 12, 14, 16, 17, 18, 21, 22, 23, 39]);
+const MAYA_L_SCALAR_TYPES = new Set([0, 1, 8, 10, 11, 12, 14, 16, 17, 18, 21, 22, 23, 30, 39]);
+const nemoKGgufCache = new Map();
+
+export function nemoKGgufInfo(modelPath, cwd) {
+  if (!modelPath || typeof modelPath !== 'string' || !modelPath.toLowerCase().endsWith('.gguf')) return {compatible: false, hasMtpBlock: false};
+  let first;
+  try {
+    first = cwd ? resolve(cwd, modelPath) : resolve(modelPath);
+    const st = statSync(first);
+    if (!st.isFile()) return {compatible: false, hasMtpBlock: false};
+    const key = [first, st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs].join(':');
+    if (nemoKGgufCache.has(key)) return nemoKGgufCache.get(key);
+    const split = first.match(/-00001-of-(\d{5})\.gguf$/i);
+    const count = split ? Number(split[1]) : 1;
+    if (!Number.isInteger(count) || count < 1 || count > 64) return {compatible: false, hasMtpBlock: false};
+    let sawExperts = false, hasMtpBlock = false, ok = true;
+    for (let i = 1; i <= count; i++) {
+      const part = i === 1 ? first : first.slice(0, -split[0].length) + split[0].replace('00001', String(i).padStart(5, '0'));
+      const info = readGGUF(part);
+      if (info.metadata?.['general.architecture'] && info.metadata['general.architecture'] !== 'nemochonk') { ok = false; break; }
+      if (!info.tensorTypes?.length) { ok = false; break; }
+      if (info.tokenEmbdType !== undefined && !MAYA_L_TOKEN_EMBD_TYPES.has(info.tokenEmbdType)) { ok = false; break; }
+      if (info.matrixTypes?.some(t => !MAYA_L_MATRIX_TYPES.has(t))) { ok = false; break; }
+      if (info.scalarTypes?.some(t => !MAYA_L_SCALAR_TYPES.has(t))) { ok = false; break; }
+      if (info.expertTypes?.length) {
+        if (info.expertTypes.some(t => !MAYA_L_EXPERT_TYPES.has(t))) { ok = false; break; }
+        sawExperts = true;
+      }
+      if (info.hasMtpBlock) hasMtpBlock = true;
+    }
+    const result = {compatible: ok && sawExperts, hasMtpBlock};
+    if (nemoKGgufCache.size >= 128) nemoKGgufCache.delete(nemoKGgufCache.keys().next().value);
+    nemoKGgufCache.set(key, result);
+    return result;
+  } catch {
+    return {compatible: false, hasMtpBlock: false};
+  }
+}
+
+export function nemoKGguf(modelPath, cwd) {
+  return nemoKGgufInfo(modelPath, cwd).compatible;
+}
+
+export function nemoBuiltInMtp(config) {
+  if (config?.nemo_builtin_mtp === true || /^nemochonk-maya-/i.test(String(config?.model_name ?? ''))) return true;
+  if (config?.arch !== 'nemochonk') return false;
   const i = config.args?.indexOf('--model') ?? -1;
-  return i >= 0 && nemoKFile(config.args[i+1] ?? '');
+  const model = i >= 0 ? (config.args[i + 1] ?? '') : '';
+  return !!model && nemoKGgufInfo(model, config.cwd).hasMtpBlock;
+}
+
+export function isUnmigratedNemoK(config) {
+  if (config?.arch !== 'nemochonk' || config?.backend !== 'hip') return false;
+  if (config.nemo_k === true || basename(dirname(String(config.exe ?? ''))) === 'maya-l') return false;
+  const i = config.args?.indexOf('--model') ?? -1;
+  const model = i >= 0 ? (config.args[i + 1] ?? '') : '';
+  if (!model || nemoKFile(model)) return false;
+  return nemoKGguf(model, config.cwd);
+}
+
+// Includes pre-upgrade Hub installs, whose model_name is an opaque hf- id or custom filename.
+export function nemoK(config) {
+  if (config?.arch !== 'nemochonk' || config?.backend !== 'hip') return false;
+  if (config.nemo_k === true || /^nemochonk-maya-/i.test(String(config?.model_name ?? ''))) return true;
+  const i = config.args?.indexOf('--model') ?? -1;
+  if (i < 0) return false;
+  const model = config.args[i + 1] ?? '';
+  return nemoKFile(model) || nemoKGguf(model, config.cwd);
 }
 
 function nemoHead(config) {
@@ -137,6 +216,7 @@ function nemoHead(config) {
 }
 
 export function nemoHeadReady(config) {
+  if (nemoBuiltInMtp(config)) return true;
   const path = nemoHead(config);
   return !!path && existsSync(path);
 }
@@ -148,9 +228,14 @@ function nemoEngine(cfg) {
 
 export function configureNemoK(cfg) {
   if (!nemoK(cfg)) return;
+  if (isUnmigratedNemoK(cfg) && cfg.drafting === 'off' && cfg.mtp === false) {
+    cfg.drafting = 'auto';
+    cfg.mtp = true;
+  }
   cfg.nemo_k = true;
   cfg.exe = nemoEngine(cfg);
   delete cfg.nemo_mtp;
+  if (nemoBuiltInMtp(cfg)) return;
   if (cfg.drafting === 'mtp' || (cfg.drafting === 'auto' && nemoHeadReady(cfg))) {
     if (!nemoHeadReady(cfg)) throw new Error('NemoChonk MTP download is incomplete.');
     cfg.nemo_mtp = nemoHead(cfg);

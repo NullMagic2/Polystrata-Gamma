@@ -174,6 +174,11 @@ export function polyResources(cfg, request, hardware, sharedRam) {
       // Keep cold experts in the OS page cache on the release engine.
       if (cfg.nemo_k) staged.env.MAYA_NC_DIRECT_IO = '0';
     }
+    if (cfg.ui_low_ram_mode === 'mmap') {
+      staged.env = {...staged.env, MAYA_NC_CPU_MMAP: '1'};
+    } else if (cfg.ui_low_ram_mode === 'resident') {
+      staged.env = {...staged.env, MAYA_NC_CPU_MMAP: '0', MAYA_NC_CPU_COPY: '1'};
+    }
     return slate ? staged : hipMemoryGuard(staged,hardware);
   }
   out.args = setFlag(out.args,ramFlag,floor);

@@ -30,15 +30,21 @@ export function readGGUF(file) {
    const item=value(u32(),keep);if(keep)metadata[key]=key==='tokenizer.chat_template'?!!item:item;
   }
   const alignment=metadata['general.alignment']??32;if(!Number.isInteger(alignment)||alignment<1||alignment>4096||(alignment&(alignment-1)))throw new Error('GGUF tensor alignment is invalid.');
-  let tensorEnd=0,parameters=0,engramBytes;const names=new Set();
+  let tensorEnd=0,parameters=0,engramBytes,tokenEmbdType,hasMtpBlock=false;const names=new Set(),types=new Set(),matrixTypes=new Set(),expertTypes=new Set(),scalarTypes=new Set();
   for(let i=0;i<tensorCount;i++){
    const name=string(true,1024);if(names.has(name))throw new Error('GGUF contains duplicate tensor names.');names.add(name);
    const dims=u32();if(dims<1||dims>4)throw new Error('GGUF tensor dimensions are invalid.');let elements=1,width;for(let d=0;d<dims;d++){const size=u64();if(d===0)width=size;if(size<1||!Number.isSafeInteger(elements*size))throw new Error('GGUF tensor dimensions are invalid.');elements*=size;}
    const type=u32(),offset=u64(),block=tensorSizes[type];if(!block)throw new Error('This GGUF tensor format is not supported by the importer yet.');if(offset%alignment||elements%block[0])throw new Error('GGUF tensor layout is invalid.');tensorEnd=Math.max(tensorEnd,offset+elements/block[0]*block[1]);parameters+=elements;
+   types.add(type);
+   if(name==='mtp_norm.weight'||/^(?:blk\.40\.|mtp_layers\.|mtp\.|nextn\.)/.test(name)) hasMtpBlock=true;
+   if(name==='token_embd.weight') tokenEmbdType=type;
+   else if(/(?:^|\.)(?:ffn_(?:up|down|gate)_exps|routed_expert_(?:up|down)_proj)\.weight$/.test(name)) expertTypes.add(type);
+   else if(dims>=2) matrixTypes.add(type);
+   else scalarTypes.add(type);
    if(name==='per_layer_token_embd.weight' && dims===2 && width%block[0]===0) engramBytes=elements/block[0]*block[1];
   }
   const dataOffset=Math.ceil(p/alignment)*alignment;
   if(tensorEnd+dataOffset>stat.size)throw new Error('The GGUF file is incomplete. Download all of its weights before adding it.');
-  return {metadata,version,tensorCount,parameters,...(engramBytes?{engramBytes}:{}),size:stat.size,mtimeMs:stat.mtimeMs,ctimeMs:stat.ctimeMs};
+  return {metadata,version,tensorCount,parameters,tensorTypes:[...types].sort((a,b)=>a-b),matrixTypes:[...matrixTypes].sort((a,b)=>a-b),expertTypes:[...expertTypes].sort((a,b)=>a-b),scalarTypes:[...scalarTypes].sort((a,b)=>a-b),...(tokenEmbdType!==undefined?{tokenEmbdType}:{}),hasMtpBlock,...(engramBytes?{engramBytes}:{}),size:stat.size,mtimeMs:stat.mtimeMs,ctimeMs:stat.ctimeMs};
  } finally {closeSync(fd);}
 }

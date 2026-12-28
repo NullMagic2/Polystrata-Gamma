@@ -24,8 +24,11 @@ export const draftingWords: Record<string, string> = {
 export function draftingChoices(family: string | null | undefined, served: boolean | null | undefined,
                                 format?: string, polyDraft?: string, externalDflash2?: boolean): string[] | null {
   const name = family ?? '';
+  if (polyDraft === 'none') return null;
   if (externalDflash2 && polyDraft === 'mtp') return ['auto','mtp','dflash2','off'];
   if (polyDraft) return ['auto', polyDraft, 'off'];
+  if (name === 'muse-glimmer' || name === 'muse_glimmer') return ['auto', 'dflash2', 'off'];
+  if (name === 'nemochonk' || name === 'nemochonk-uncensored' || name === 'nemochonk-maya') return ['auto', 'mtp', 'off'];
   if (name === 'inkling-2-mini') return ['auto', 'dflash2', 'off'];
   if (name === 'hy4-flash') return ['auto', format === 'gguf' ? 'mtp' : 'dfly2', 'off'];
   if (DRAFTING_FAMILIES.includes(name) || DFLASH2_NAMED_FAMILIES.includes(name)) {

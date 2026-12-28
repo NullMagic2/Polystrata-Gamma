@@ -5,7 +5,33 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {configureNemoK,nemoK,nemoHeadReady,polyReaderKind} from '../server/model-resources.mjs';
+import {configureNemoK,isUnmigratedNemoK,nemoK,nemoHeadReady,polyReaderKind} from '../server/model-resources.mjs';
+
+function makeNemoGguf(path, tensors, arch = 'nemochonk') {
+  const str = s => { const b = Buffer.from(s, 'utf8'); const l = Buffer.alloc(8); l.writeBigUInt64LE(BigInt(b.length)); return Buffer.concat([l, b]); };
+  const head = Buffer.alloc(24);
+  head.write('GGUF', 0);
+  head.writeUInt32LE(3, 4);
+  head.writeBigUInt64LE(BigInt(tensors.length), 8);
+  head.writeBigUInt64LE(1n, 16);
+  const kvType = Buffer.alloc(4); kvType.writeUInt32LE(8);
+  const parts = [head, str('general.architecture'), kvType, str(arch)];
+  let offset = 0;
+  const blockBytes = {0:[1,4],1:[1,2],8:[32,34],10:[256,84],11:[256,110],12:[256,144],14:[256,210],17:[256,74],21:[256,110],23:[256,136],30:[1,2],39:[32,17]};
+  for (const [name, type, width = 256] of tensors) {
+    const [bw, bb] = blockBytes[type];
+    const meta = Buffer.alloc(4 + 8 + 4 + 8);
+    meta.writeUInt32LE(1, 0);
+    meta.writeBigUInt64LE(BigInt(width), 4);
+    meta.writeUInt32LE(type, 12);
+    meta.writeBigUInt64LE(BigInt(offset), 16);
+    parts.push(str(name), meta);
+    offset += Math.ceil(((width / bw) * bb) / 32) * 32;
+  }
+  const hdr = Buffer.concat(parts);
+  const pad = Buffer.alloc((32 - (hdr.length % 32)) % 32);
+  writeFileSync(path, Buffer.concat([hdr, pad, Buffer.alloc(Math.max(32, offset))]));
+}
 
 const file = 'NemoChonk-Nano-95B-A7B-Preview-Q4_K_M-00001-of-00002.gguf';
 const config = {model_name:'nemochonk-hf-78117092dad11f72', backend:'hip', arch:'nemochonk',
@@ -26,6 +52,68 @@ test('NemoChonk Hub installs and catalog shard names select only compatible K fo
   assert.equal(nemoK({...config,arch:'qwen4exp'}),false);
 });
 
+test('NemoChonk GGUF tensor inspection detects custom MXFP4/K builds like Abliterated-APEX-Quality and migrates drafting', t=>{
+  const root = mkdtempSync(join(tmpdir(), 'gamma-nemo-apex-'));
+  const key = 'POLYSTRATA_QWEN4_DFLASH2_DIR', old = process.env[key];
+  process.env[key] = root;
+  t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; rmSync(root, {recursive:true}); });
+  const apex = join(root, 'NemoChonk-Nano-95B-A7B-Abliterated-APEX-Quality.gguf');
+  makeNemoGguf(apex, [
+    ['token_embd.weight', 14, 256],
+    ['blk.0.attn_q.weight', 8, 256],
+    ['blk.2.ffn_up_exps.weight', 39, 256],
+    ['blk.2.ffn_down_exps.weight', 39, 256],
+  ]);
+  const head = join(root, 'mtp-nemochonk-preview-07bc6cda.gguf');
+  writeFileSync(head, 'fixture');
+  const legacy = {
+    model_name: 'nemochonk-hf-69644f1782c53fcc',
+    backend: 'hip',
+    arch: 'nemochonk',
+    exe: '/app/engine-poly/maya-nemochonk',
+    args: ['--model', apex, '--max-context', '131072'],
+    mtp: false,
+    drafting: 'off',
+  };
+  assert.equal(nemoK(legacy), true);
+  assert.equal(isUnmigratedNemoK(legacy), true);
+  assert.equal(polyReaderKind(legacy), 'nemoVision');
+  configureNemoK(legacy);
+  assert.equal(legacy.exe, '/app/engine-poly/maya-l/maya-nemochonk');
+  assert.equal(legacy.nemo_k, true);
+  assert.equal(legacy.drafting, 'auto');
+  assert.equal(legacy.mtp, true);
+  assert.equal(legacy.nemo_mtp, head);
+  assert.equal(isUnmigratedNemoK(legacy), false);
+  // Once migrated, an explicit Off choice stays Off.
+  legacy.drafting = 'off';
+  configureNemoK(legacy);
+  assert.equal(legacy.drafting, 'off');
+  assert.equal(legacy.nemo_mtp, undefined);
+
+  // IQ4_XS / IQ3_S / Q3_K experts with supported Q4_K/Q6_K token_embd ALSO run on Maya-L 1.2.35-gamma with MTP drafting.
+  const iq4 = join(root, 'NemoChonk-Custom-IQ4_XS.gguf');
+  makeNemoGguf(iq4, [['token_embd.weight', 12, 256], ['blk.0.attn_q.weight', 23, 256], ['blk.2.ffn_up_exps.weight', 23, 256], ['blk.2.ffn_down_exps.weight', 21, 256]]);
+  assert.equal(nemoK({...config, args:['--model', iq4]}), true);
+
+  // Built-in MTP block (blk.40.*) does not require external --mtp file.
+  const builtin = join(root, 'NemoChonk-Custom-BuiltInMTP.gguf');
+  makeNemoGguf(builtin, [['token_embd.weight', 14, 256], ['blk.2.ffn_up_exps.weight', 39, 256], ['blk.40.nextn.eh_proj.weight', 30, 256]]);
+  const builtinCfg = {...config, args:['--model', builtin], drafting:'mtp'};
+  configureNemoK(builtinCfg);
+  assert.equal(builtinCfg.exe, '/app/engine-poly/maya-l/maya-nemochonk');
+  assert.equal(builtinCfg.nemo_mtp, undefined);
+  assert.equal(nemoHeadReady(builtinCfg), true);
+
+  // Unsupported Q3_K token_embd or Q8_0-only routed experts stay on the fallback engine.
+  const q3 = join(root, 'NemoChonk-Custom-Small.gguf');
+  makeNemoGguf(q3, [['token_embd.weight', 11, 256], ['blk.2.ffn_up_exps.weight', 11, 256]]);
+  assert.equal(nemoK({...config, args:['--model', q3]}), false);
+  const q8only = join(root, 'NemoChonk-Custom-Full8.gguf');
+  makeNemoGguf(q8only, [['token_embd.weight', 8, 256], ['blk.2.ffn_up_exps.weight', 8, 256]]);
+  assert.equal(nemoK({...config, args:['--model', q8only]}), false);
+});
+
 test('Maya-L vision reuses verified Studio links, rejects stale files and keeps the text engine separate',async t=>{
   const root=mkdtempSync(join(tmpdir(),'gamma-nemo-vision-'));
   const key='POLYSTRATA_QWEN4_DFLASH2_DIR', old=process.env[key];
@@ -37,6 +125,7 @@ test('Maya-L vision reuses verified Studio links, rejects stale files and keeps 
   const pin={name,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
   writeFileSync(join(root,'integrations/model-resources.json'),JSON.stringify({nemoVision:{prefix:'shared',files:[pin]}}));
   const module=join(root,'host/server/model-resources.mjs');
+  copyFileSync(new URL('../server/gguf.mjs',import.meta.url),join(root,'host/server/gguf.mjs'));
   copyFileSync(new URL('../server/model-resources.mjs',import.meta.url),module);
   const {preparePolyReader}=await import(pathToFileURL(module));
   const exe=join(root,'bin/maya-l/maya-nemochonk');

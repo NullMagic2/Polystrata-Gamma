@@ -125,6 +125,10 @@ test('both screens use the drafting modes of each engine and format', async () =
   assert.deepEqual(draftingChoices('hy4-flash', true, 'gguf'), mtp);
   assert.deepEqual(draftingChoices('hy4-flash', true, 'native'), ['auto', 'dfly2', 'off']);
   assert.deepEqual(draftingChoices('inkling-2-mini', true), ['auto', 'dflash2', 'off']);
+  for (const family of ['nemochonk', 'nemochonk-uncensored', 'nemochonk-maya'])
+    assert.deepEqual(draftingChoices(family, false), mtp);
+  assert.equal(draftingChoices('nemochonk', false, 'gguf', 'none'), null);
+  assert.deepEqual(draftingChoices('muse-glimmer', false), ['auto', 'dflash2', 'off']);
   assert.deepEqual(draftingChoices('glm', true, 'gguf', 'mtp'), mtp);
   assert.equal(draftingChoices('glm', true, 'gguf'), null);
   assert.equal(draftingChoices(undefined, true), null);

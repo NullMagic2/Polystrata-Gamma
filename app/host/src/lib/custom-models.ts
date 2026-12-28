@@ -28,7 +28,8 @@ export function customGroupOf(baseFamily: string | undefined | null): CustomGrou
   const f = String(baseFamily ?? '').toLowerCase();
   if (!f) return undefined;
   if (f === 'muse-glimmer' || f === 'muse_glimmer') return 'muse-glimmer';
-  if (f === 'nemochonk' || f === 'qwen4-35b-a3b' || f === 'ling-3.2-air') return f;
+  if (f === 'nemochonk' || f === 'nemochonk-uncensored' || f === 'nemochonk-maya') return 'nemochonk';
+  if (f === 'qwen4-35b-a3b' || f === 'ling-3.2-air') return f;
   if (f === 'hy4-flash') return 'hy4-flash';
   if (f === 'inkling-2-mini') return 'inkling-2-mini';
   if (/ornith|qwen3[._-]?6|35b[-_]?a3b/.test(f)) return 'qwen3.6';
@@ -78,7 +79,7 @@ export function customVersion<T extends NativeSize & { sourceFamily?: string }>(
   const profile = (base ?? {}) as Partial<T>;
   return {
     about: '', on_this_pc: null, ...profile,
-    ...(group === 'nemochonk' ? {polyEngine: true, polyDraft: row.nemoK ? 'mtp' : undefined, imagesCapable: !!row.nemoK} : {}),
+    ...(group === 'nemochonk' ? {polyEngine: true, polyDraft: row.nemoK === false ? 'none' : 'mtp', imagesCapable: !!row.nemoK} : {}),
     ...(group === 'muse-glimmer' ? {polyEngine: true, polyDraft: 'dflash2', imagesCapable: true} : {}),
     id: row.model, model: String(row.base_model ?? profile.model ?? ''),
     download_gb: gb, ram_needed_gb: base ? shift(profile.ram_needed_gb) : gb, experts_gb: base ? shift(profile.experts_gb) : gb,

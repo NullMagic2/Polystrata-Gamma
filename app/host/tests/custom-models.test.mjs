@@ -64,7 +64,7 @@ test('folder browsing lists .strata and .gguf files and still hides other files'
 
 test('GGUF files of PolyStrata engine architectures (inkling2, inkling2_loop, hy4) are accepted; unrelated ones keep the Custom Model API guidance', t => {
   const root = fixture(t);
-  for (const arch of ['inkling2', 'inkling2_loop', 'hy4', 'hy4flash', 'qwen35moe', 'qwen4exp']) {
+  for (const arch of ['inkling2', 'inkling2_loop', 'hy4', 'hy4flash', 'qwen35moe', 'qwen4exp', 'nemochonk']) {
     const file = join(root, `${arch}.gguf`); ggufFixture(file, { arch });
     assert.equal(inspectLocalModel(file).variant.local.architecture, arch);
   }
@@ -231,4 +231,6 @@ test('downloaded NemoChonk conversions appear in the installed picker under thei
  assert.equal(studio.sizes[0].images,true);
  assert.equal(studio.sizes[0].imagesCapable,true);
  assert.equal(studio.sizes[0].polyDraft,'mtp');
+ const [fallback]=installedCatalog(nativeCatalogModels([{family:'nemochonk',feed:true,title:'NemoChonk',sizes:[]}], [{...row,nemoK:false}]),new Set([row.model]));
+ assert.equal(fallback.sizes[0].polyDraft,'none');
 });

@@ -160,6 +160,8 @@ def prepare(root, install, hw, args, runtime):
         custom_bytes=sum(p.stat().st_size for p in files),
         custom_source=str(first),
     )
+    if args.get("low_ram") in ("auto", "resident", "mmap"):
+        cfg["ui_low_ram_mode"] = args["low_ram"]
     target = install / f"strata-{tag}.json"
     with tempfile.NamedTemporaryFile(mode="w", dir=install, delete=False) as output:
         json.dump(cfg, output, indent=2)

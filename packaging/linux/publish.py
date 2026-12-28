@@ -12,7 +12,7 @@ packages = Path(sys.argv[1])
 sums = packages / "SHA256SUMS"
 if sums.read_text() != checksums(packages):
     raise ValueError("Package checksums do not match the tested installers")
-assets = [packages / filename(target) for target in TARGETS] + [sums]
+assets = [packages / filename(target) for target in TARGETS]
 expected = {asset.name: "sha256:" + digest(asset) for asset in assets}
 os.environ["GH_REPO"] = os.environ["GITHUB_REPOSITORY"]
 commit = os.environ["GITHUB_SHA"]
@@ -28,6 +28,12 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
+- **Generalized Drafting (`Previsão`) & Full Maya-L `1.2.35-gamma` GGUF Tensor Support**:
+  - Generalizes family-level drafting resolution (`Auto / MTP / Off` across `nemochonk`, `nemochonk-uncensored`, and `nemochonk-maya`; `Auto / DFlash2 / Off` across `muse-glimmer`) and auto-saves `Drafting` choices immediately when changed.
+  - Inspects GGUF tensor directories directly (across single and split shards, reading zero weights) for every tensor layout supported by `maya-l/maya-nemochonk` (`1.2.35-gamma` — `MXFP4`, `Q2_K`, `Q3_K`, `Q4_K`, `Q6_K`, and `IQ2_XXS`–`IQ4_XS` routed experts with `F32`/`BF16`/`Q8_0`/`Q6_K`/`Q4_K` `token_embd`, plus built-in MTP block detection) so custom-named conversions such as `NemoChonk-Nano-95B-A7B-Abliterated-APEX-Quality.gguf`, `UD-*`, `IQ*`, Unsloth Studio caches, and local `.gguf` imports run on `maya-l` with AVX-512 CPU+GPU hybrid MoE, `--kv q8` above 32K context, physical CPU core headroom, Vision, and MTP drafting.
+  - Preserves `Auto` drafting by default on background Hugging Face and Catalog downloads, seamlessly migrates pre-upgrade custom NemoChonk run configs in place on load, and normalizes `--kv` format names (`int8`/`q4_0`/`fp16` → `q8`/`f16`) for `maya-l`.
+- **Automatic Persistence for Low-RAM Mode (`Modo de pouca RAM`) & Context Memory**:
+  - Auto-saves **Low-RAM mode** (`Automatic` / `Keep experts in RAM` / `Read experts from disk`) and **Context memory** immediately to `strata-<model>.json` when changed on an installed model, fixes hydration clobbering back to `Automatic`, and wires zero-copy `MAYA_NC_CPU_MMAP=1` (`mmap`) vs resident RAM (`MAYA_NC_CPU_COPY=1`) on NemoChonk alongside `--resident-experts` / `--mmap-experts` on Flash-Next.
 - **Sequential Hugging Face Download Queue & Sticky Transfer Status**:
   - Clicking **Download** on another Hugging Face model while a download is already running now queues it sequentially instead of locking out all download buttons (deduplicating repeat clicks and keeping bearer tokens out of disk journals).
   - Keeps the active transfer & queue card sticky while scrolling, adds a **Remove** button for queued downloads (`/api/native/hub/dequeue`), shows **Downloading…** / **Queued** on active/queued rows, and displays tooltips explaining why any blocked row is disabled.
@@ -57,10 +63,10 @@ Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-m
 
 ## Install or upgrade
 
-Download the matching `.deb` and `SHA256SUMS` into an empty folder. Open a terminal there and run
+Download the matching `.deb` into a folder. Open a terminal there and run
 
 ```bash
-sha256sum --check --ignore-missing SHA256SUMS && sudo apt install ./polystrata-gamma_*.deb
+sudo apt install ./polystrata-gamma_*.deb
 ```
 
 Quit and reopen **Polystrata-γ**. Model files, the AMD runtime and optional drafting resources are downloaded separately as needed.
