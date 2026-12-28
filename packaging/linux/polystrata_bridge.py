@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import muse_glimmer
 import nemochonk
+import poly_gguf
 
 root, install = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(root))
@@ -56,9 +57,13 @@ try:
                 allowed = next(d for d in tools.defs() if d['name'] == request['name'])['inputSchema']['properties']
                 raw_args = request.get('args') or {}
                 args = {key: value for key, value in raw_args.items() if key in allowed}
-                if request['name'] == 'strata_install' and (raw_args.get('family') in muse_glimmer.FAMILIES or raw_args.get('family') in nemochonk.FAMILIES) and raw_args.get('custom_label'):
-                    args['custom_label'] = raw_args['custom_label']
-                direct_family = args.get("family") in nemochonk.FAMILIES or args.get("family") in muse_glimmer.FAMILIES
+                catalog_tables = s.tables()[1] if request['name'] == 'strata_install' else None
+                poly_custom = request['name'] == 'strata_install' and poly_gguf.handles_custom_install(raw_args, catalog_tables)
+                if request['name'] == 'strata_install' and (poly_custom or raw_args.get('family') in nemochonk.FAMILIES):
+                    for extra_key in ('custom_label', 'attention_mode', 'drafting', 'low_ram'):
+                        if raw_args.get(extra_key) is not None:
+                            args[extra_key] = raw_args[extra_key]
+                direct_family = args.get("family") in nemochonk.FAMILIES or poly_custom
                 if os.environ.get('POLYSTRATA_LOCAL_PACKAGE') and request['name'] == 'strata_install' and args.get('confirm') is True:
                     setup = s.setup_module()
                     hip = direct_family or args.get('backend') == 'hip' or (args.get('backend') is None and s.hardware().get('engine_vendor') == 'amd')
@@ -75,9 +80,9 @@ try:
                     result = nemochonk.prepare(root, install, s.hardware(), args, runtime)
                     if args.get("confirm"):
                         nemo_result = result
-                elif request['name'] == 'strata_install' and args.get("family") in muse_glimmer.FAMILIES:
+                elif request['name'] == 'strata_install' and poly_custom:
                     runtime = os.getenv("POLYSTRATA_GPU_RUNTIME_DIR", "")
-                    result = muse_glimmer.prepare(root, install, s.hardware(), args, runtime)
+                    result = poly_gguf.prepare(root, install, s.hardware(), args, runtime)
                     if args.get("confirm"):
                         nemo_result = result
                 elif request['name'] == 'strata_install' and not args and nemo_result:

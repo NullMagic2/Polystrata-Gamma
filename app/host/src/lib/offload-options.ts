@@ -7,7 +7,7 @@ const tokens = (n:number) => n%1024 === 0 ? (n/1024)+'K' : n.toLocaleString();
 
 export function contextSizes(base:number[], maximum?:number) {
     if (!maximum) return base;
-    return [...new Set([...base,393216,524288,1048576,maximum])]
+    return [...new Set([...base,393216,524288,1048576,2097152,4194304,maximum])]
         .filter(n=>n>0 && n<=maximum).sort((a,b)=>a-b);
 }
 

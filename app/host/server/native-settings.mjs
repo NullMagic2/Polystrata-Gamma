@@ -24,6 +24,8 @@ export const NATIVE_FIELDS=[
  {id:'ling_skip',label:'Expert skip',group:'Serving',type:'enum',choices:['off','medium','custom'],hint:'Faster answers with a small cost in accuracy. Off (the default) gives the exact answers. Medium lets the engine skip the experts that matter least for each word it writes: about 1 word in 60 differs. Applies the next time the model loads.'},
  {id:'thinking',label:'Thinking by default',group:'Responses',type:'enum',choices:['off','on'],hint:'Ling-3.2-Air thinks only when a request asks for it (the Thinking menu of a chat does). On makes every request that says nothing think first: slower, better on hard questions.'},
  {id:'drafting',label:'Drafting',group:'Serving',type:'enum',choices:['auto','mtp','dflash2','off'],hint:draftingHint(1.2)},
+ {id:'attention_mode',label:'Attention mechanism',group:'Serving',type:'enum',choices:['auto','standard','subquadratic'],hint:'Automatic uses the model’s default attention path. Standard (Full) runs exact dense attention across the active context. Subquadratic uses causal page routing with Barnes-Hut tail compensation and demand-paged memory.'},
+ {id:'subquad_clsa_group',label:'Layer sharing (CLSA)',group:'Serving',type:'enum',choices:['2','4'],hint:'2-layer pairs (recommended) keeps lossless recall across adjacent full-attention layers. 4-layer groups shares routing across 4 adjacent full-attention layers for slightly faster routing on pure dense models (experimental).'},
  {id:'batchMtp',label:'MTP per request',group:'Serving',type:'boolean',hint:'Each concurrent request uses the draft layer. Left alone, PolyStrata turns it on for one graphics card with 24 GB or more and several requests at once, and off otherwise; choose on or off here to decide yourself.'},
  {id:'parallel',label:'Concurrent requests',group:'Serving',type:'number',min:1,max:8,hint:'More slots need more memory and can slow each response.'},
  {id:'engine_silence_s',label:'Engine stall timeout (seconds)',group:'Recovery',type:'number',min:10,max:3600},
@@ -89,7 +91,7 @@ export function setSpeedSwitch(env,id,on){
 /** What the settings answer carries: each switch that applies, with its words, its default, the entries it writes outside the default, and whether the feature is on. */
 export function speedSwitchRows(env,context){return SPEED_SWITCHES.filter(s=>speedSwitchApplies(s.id,context)).map(s=>({...s,on:speedSwitchIsOn(env,s.id)}));}
 /** Settings the app itself applies when it starts a model (they are not read from the engine's source, so the engine's text never says it supports them). */
-export const APP_OWNED_FIELDS=['context_io','engram_io','mtp','batchMtp','drafting','ling_mtp','ling_skip','lora_adapter','lora_scale','q4_mtp','q4_loop','flash_loop'];
+export const APP_OWNED_FIELDS=['context_io','engram_io','mtp','batchMtp','drafting','attention_mode','subquad_clsa_group','ling_mtp','ling_skip','lora_adapter','lora_scale','q4_mtp','q4_loop','flash_loop'];
 /** The families that have a Drafting choice and the model names the DFlash2 drafter was made for (strata_control/drafting.py SUPPORTED_FAMILIES, _SUPPORTED_NAME): Qwen3.8-Flash-Next, Gyro and Unsloth's quantizations of the same weights; not Swift, Coder or NVFP4. */
 export const DRAFTING_FAMILIES=GENERATED_DRAFTING_FAMILIES;
 const DFLASH2_MODEL=new RegExp(DFLASH2_MODEL_PATTERN,'i');

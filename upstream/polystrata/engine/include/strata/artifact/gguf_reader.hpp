@@ -525,6 +525,8 @@ private:
             if (nd == 0 || nd > 4) throw std::runtime_error("GGUF: bad n_dims for " + t.name);
             t.shape.resize(nd);
             for (uint32_t d = 0; d < nd; ++d) t.shape[d] = c.read<uint64_t>();
+            // ggml stores ne[4] padded with trailing 1s, and some quantizers write n_dims = 4 for 1D/2D/3D tensors.
+            while (t.shape.size() > 1 && t.shape.back() == 1) t.shape.pop_back();
             t.type = c.read<uint32_t>();
             t.offset = c.read<uint64_t>();
             tensors_.push_back(std::move(t));

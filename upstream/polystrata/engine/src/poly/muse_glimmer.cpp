@@ -56,8 +56,10 @@ MuseGlimmer::~MuseGlimmer() {
         d_df2_stage_ = nullptr;
     }
     if (h_df2_ring_) {
-        (void) cudaFreeHost(h_df2_ring_);
+        if (h_df2_ring_pageable_) std::free(h_df2_ring_);
+        else (void) cudaFreeHost(h_df2_ring_);
         h_df2_ring_ = nullptr;
+        h_df2_ring_pageable_ = false;
     }
     df2_.reset();
 }
@@ -215,6 +217,9 @@ void MuseGlimmer::load_block_drafter() {
     opts.default_output_multiplier = logit_scale_;
     opts.default_logit_softcap = softcap_;
     opts.ring_window_fallback = true;
+    opts.subquad = subquad_requested();
+    opts.subquad_max_context = (int) opt_.max_context;
+    opts.subquad_top_k = opt_.subquad_top_k;
     // Muse Glimmer's 5-layer hidden=6656 DFlash2 drafter is ~2.9 GiB in Q8_0 vs ~1.6 GiB in Q4_0;
     // default to Q4_0 so 24 GiB GPUs keep ample room for the 30B model + KV cache (STRATA_POLY_DF2_QUANT overrides).
     opts.quant = DFlash2Drafter::WeightQuant::kQ4_0;
@@ -242,13 +247,15 @@ void MuseGlimmer::load_block_drafter() {
             (n_embd_ % q4_draft_head_type_align(output_.type)) == 0) {
             if (hq4_on) {
                 opts.head_q4 = true;
-            } else {
+            } else if (!subquad_requested()) {
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
                 size_t free_b = 0, total_b = 0;
-                if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+                if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && total_b > 0) {
                     const size_t q4_b = q4_draft_head_bytes(n_embd_, n_vocab_);
-                    // Reserve ~1.75 GiB for the Q4_0 drafter + BF16 codebooks + q4_b for Q4 head + ~0.85 GiB headroom.
-                    if (free_b >= q4_b + (size_t(2600) << 20)) opts.head_q4 = true;
+                    // Auto-enable planar Q4_0 draft head only when its copy fits within 1/32 of total VRAM
+                    // and at least 1/4 of total VRAM remains free for drafter body + KV cache + desktop.
+                    // On tighter cards, use the zero-VRAM native head (gfx11 WMMA hip_q6k_head_mul for Q6_K).
+                    if (q4_b <= (total_b / 32) && free_b >= q4_b + (total_b / 4)) opts.head_q4 = true;
                 } else {
                     (void) cudaGetLastError();
                 }
@@ -280,9 +287,18 @@ void MuseGlimmer::load_block_drafter() {
     const size_t ring_bytes = (size_t) kDf2Ring * tap_floats * sizeof(float);
     const size_t stage_bytes = (size_t) kDf2StageRows * tap_floats * sizeof(float);
     const size_t backup_bytes = (size_t) DFlash2Drafter::kMaxRows * tap_floats * sizeof(float);
-    if (cudaHostAlloc((void**) &h_df2_ring_, ring_bytes, cudaHostAllocDefault) != cudaSuccess ||
+    h_df2_ring_pageable_ = false;
+    const char* lock_env = std::getenv("STRATA_ARENA_LOCK");
+    const bool allow_pin = !(lock_env && lock_env[0] == '0');
+    if (!allow_pin || cudaHostAlloc((void**) &h_df2_ring_, ring_bytes, cudaHostAllocDefault) != cudaSuccess) {
+        if (allow_pin) (void) cudaGetLastError();
+        h_df2_ring_ = (float*) std::malloc(ring_bytes);
+        h_df2_ring_pageable_ = (h_df2_ring_ != nullptr);
+    }
+    if (!h_df2_ring_ ||
         cudaMalloc((void**) &d_df2_stage_, stage_bytes) != cudaSuccess ||
         cudaMalloc((void**) &d_df2_backup_, backup_bytes) != cudaSuccess) {
+        (void) cudaGetLastError();
         std::fprintf(stderr, "strata-poly: Muse Glimmer DFlash2 ring/stage alloc failed; disabling drafter\n");
         if (d_df2_backup_) {
             (void) cudaFree(d_df2_backup_);
@@ -293,8 +309,10 @@ void MuseGlimmer::load_block_drafter() {
             d_df2_stage_ = nullptr;
         }
         if (h_df2_ring_) {
-            (void) cudaFreeHost(h_df2_ring_);
+            if (h_df2_ring_pageable_) std::free(h_df2_ring_);
+            else (void) cudaFreeHost(h_df2_ring_);
             h_df2_ring_ = nullptr;
+            h_df2_ring_pageable_ = false;
         }
         return;
     }
@@ -326,40 +344,57 @@ void MuseGlimmer::load_block_drafter() {
     invalidate_df2();
     std::fprintf(stderr,
                  "strata-poly: Muse Glimmer DFlash2 drafter active (%d layers, %d taps, block=%d, quant=%s, cb=%s, "
-                 "head=%s%s, %.1f MiB VRAM)\n",
+                 "head=%s%s%s, %.1f MiB VRAM)\n",
                  df2_->config().num_layers, df2_->n_taps(), df2_->block_size(), df2_->weight_quant_name(),
                  df2_->codebook_q4() ? "q4_0" : "bf16",
                  df2_->head_screen() ? "screen2" : (opts.head_q4 ? "q4_0" : "native"),
+                 df2_->subquad_enabled() ? ", subquad=1" : "",
                  df2_early_commit_ ? ", early_commit=1" : "", (double) df2_->vram_bytes() / 1048576.0);
 }
 
 void MuseGlimmer::alloc_caches() {
+    if (subquad_requested() && !subquad_on()) {
+        std::vector<SubQuadLayerDesc> sq;
+        for (int il = 0; il < (int) blocks_.size(); ++il)
+            if (runs(il) && !blocks_[(size_t) il].swa)
+                sq.push_back({il, n_head_, n_kv_, head_dim_, head_dim_, 0.0f});
+        init_subquad(sq);
+    }
     ring_ = window_ > 0 ? std::min(opt_.max_context, window_ + rows_) : 0;
     keep_ = window_ > 0 ? std::min(window_, ring_) : 0;
     swa_wm_.ensure(std::max<int>({opt_.batch + 1, bound_ + 1, 1}));
+    const bool sq = subquad_on();
+    const int sq_ring = sq ? subquad_ring() : 0;
+    const int score_ctx = sq ? std::min(opt_.max_context, std::max({ring_, sq_ring, 1})) : opt_.max_context;
     const size_t row = (size_t) n_kv_ * head_dim_;
     const size_t scales = (size_t) n_kv_ * (head_dim_ / 32) * sizeof(uint16_t);
     if (q8()) {
         size_t codes = 0, all_scales = 0;
-        for (int il = 0; il < (int) blocks_.size(); ++il)
-            if (runs(il) && blocks_[(size_t) il].swa) {
+        for (int il = 0; il < (int) blocks_.size(); ++il) {
+            if (!runs(il)) continue;
+            if (blocks_[(size_t) il].swa) {
                 codes += 2 * (size_t) ring_ * row;
                 all_scales += 2 * (size_t) ring_ * scales;
+            } else if (sq) {
+                codes += 2 * (size_t) sq_ring * row;
+                all_scales += 2 * (size_t) sq_ring * scales;
             }
+        }
         uint8_t* rc = codes ? (uint8_t*) seq_alloc(codes, "the attention cache") : nullptr;
         uint8_t* rs = all_scales ? (uint8_t*) seq_alloc(all_scales, "the attention cache") : nullptr;
         for (int il = 0; il < (int) blocks_.size(); ++il) {
             Block& B = blocks_[(size_t) il];
             if (!runs(il)) continue;
-            if (B.swa) {
+            if (B.swa || sq) {
+                const size_t rlen = (size_t) (B.swa ? ring_ : sq_ring);
                 B.k_codes = (int8_t*) rc;
-                rc += (size_t) ring_ * row;
+                rc += rlen * row;
                 B.k_scales = (uint16_t*) rs;
-                rs += (size_t) ring_ * scales;
+                rs += rlen * scales;
                 B.v_codes = (int8_t*) rc;
-                rc += (size_t) ring_ * row;
+                rc += rlen * row;
                 B.v_scales = (uint16_t*) rs;
-                rs += (size_t) ring_ * scales;
+                rs += rlen * scales;
             } else {
                 B.k_codes = (int8_t*) kv_alloc(row, 1);
                 B.k_scales = (uint16_t*) kv_alloc(scales, 1);
@@ -367,31 +402,38 @@ void MuseGlimmer::alloc_caches() {
                 B.v_scales = (uint16_t*) kv_alloc(scales, 1);
             }
         }
-        chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * opt_.max_context), 1, (size_t) rows_);
+        chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * score_ctx), 1, (size_t) rows_);
         return;
     }
     size_t rings = 0;
-    for (int il = 0; il < (int) blocks_.size(); ++il)
-        if (runs(il) && blocks_[(size_t) il].swa) rings += 2 * (size_t) ring_ * row;
+    for (int il = 0; il < (int) blocks_.size(); ++il) {
+        if (!runs(il)) continue;
+        if (blocks_[(size_t) il].swa) rings += 2 * (size_t) ring_ * row;
+        else if (sq) rings += 2 * (size_t) sq_ring * row;
+    }
     uint16_t* kv = rings ? (uint16_t*) seq_alloc(rings * sizeof(uint16_t), "the attention cache") : nullptr;
     for (int il = 0; il < (int) blocks_.size(); ++il) {
         Block& B = blocks_[(size_t) il];
         if (!runs(il)) continue;
-        if (B.swa) {
+        if (B.swa || sq) {
+            const size_t rlen = (size_t) (B.swa ? ring_ : sq_ring);
             B.keys = kv;
-            kv += (size_t) ring_ * row;
+            kv += rlen * row;
             B.vals = kv;
-            kv += (size_t) ring_ * row;
+            kv += rlen * row;
         } else {
             B.keys = (uint16_t*) kv_alloc(row * sizeof(uint16_t), 1);
             B.vals = (uint16_t*) kv_alloc(row * sizeof(uint16_t), 1);
         }
     }
-    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * opt_.max_context), 1, (size_t) rows_);
+    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * score_ctx), 1, (size_t) rows_);
 }
 
 void MuseGlimmer::assign_scratch() {
     const size_t n = (size_t) buf_rows_, heads = n * n_head_ * head_dim_, kv = n * n_kv_ * head_dim_;
+    const int score_ctx = subquad_on()
+                              ? std::min(opt_.max_context, std::max({window_ + buf_rows_, subquad_ring(), 1}))
+                              : opt_.max_context;
     qraw_ = fbuf(heads);
     q_ = fbuf(heads);
     kraw_ = fbuf(kv);
@@ -401,10 +443,10 @@ void MuseGlimmer::assign_scratch() {
     att_ = fbuf(heads);
     gate_ = fbuf(heads);   // elementwise attention output gate: [n, n_head * head_dim]
 #if defined(STRATA_GPU_SYCL)
-    score_n_ = (size_t) chunk_ * n_head_ * opt_.max_context;
+    score_n_ = (size_t) chunk_ * n_head_ * score_ctx;
 #else
-    score_n_ = std::max((size_t) chunk_ * n_head_ * opt_.max_context,
-                        attend_split_floats(chunk_, n_head_, opt_.max_context, head_dim_));
+    score_n_ = std::max((size_t) chunk_ * n_head_ * score_ctx,
+                        attend_split_floats(chunk_, n_head_, score_ctx, head_dim_));
 #endif
     score_ = fbuf(score_n_);
     if (buf_rows_ >= kStageRows) awork_ = fbuf(heads + heads / 2 + 1 + 3 * n * n_head_);
@@ -416,9 +458,14 @@ void MuseGlimmer::assign_scratch() {
 
 int MuseGlimmer::widest() const { return std::max({n_head_ * head_dim_, n_ff_, 256}); }
 
-int MuseGlimmer::head_key(int il, int n) const { return blocks_[(size_t) il].swa ? 0 : room_key(n); }
+int MuseGlimmer::head_key(int il, int n) const {
+    if (blocks_[(size_t) il].swa) return 0;
+    if (subquad_on()) return (pos_ + n > subquad_window_at(pos_ + n)) ? 31 : room_key(n);
+    return room_key(n);
+}
 
 size_t MuseGlimmer::card_row_bytes() const {
+    if (subquad_on()) return 0;
     const bool is_q8 = q8();
     const size_t code_row = (size_t) n_kv_ * head_dim_ * (is_q8 ? 1 : sizeof(uint16_t));
     const size_t scale_row = is_q8 ? (size_t) n_kv_ * (head_dim_ / 32) * sizeof(uint16_t) : 0;
@@ -428,7 +475,7 @@ size_t MuseGlimmer::card_row_bytes() const {
 void MuseGlimmer::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
-    if (n == 0) {
+    if (n == 0 || subquad_on()) {
         sync_st("save rows");
         return;
     }
@@ -467,6 +514,7 @@ void MuseGlimmer::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
 void MuseGlimmer::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
+    if (subquad_on()) return;
     cover(first + n);
     if (n == 0) return;
     const bool is_q8 = q8();
@@ -693,7 +741,7 @@ void MuseGlimmer::on_keep_replay(bool active) {
 
 void MuseGlimmer::record_df2_tap(int slot, int n) {
     const int nt = df2_->n_taps();
-    if (!in_read_ && !df2_in_replay_ && n <= DFlash2Drafter::kMaxRows) {
+    if (!in_read_ && (!df2_in_replay_ || d_df2_backup_ != nullptr) && n <= DFlash2Drafter::kMaxRows) {
         float* dst = df2_->landing() + (size_t) slot * (size_t) n_embd_;
         DFlash2Drafter::tap_copy_rows(r_, n_embd_, dst, (int64_t) nt * n_embd_, n_embd_, n, st_);
         return;
@@ -722,7 +770,7 @@ void MuseGlimmer::upload_df2_ring(int64_t pos0, int64_t n) {
         return;
     }
     ck(cudaStreamSynchronize(cs(st_)), "muse_glimmer df2 ring flush sync");
-    const int64_t keep = df2_->config().use_sliding_window
+    const int64_t keep = (df2_->config().use_sliding_window && !df2_->subquad_enabled())
                              ? std::min<int64_t>(df2_->config().sliding_window, kDf2Ring)
                              : kDf2Ring;
     const int64_t start = std::max(pos0, pos0 + n - keep);
@@ -844,26 +892,33 @@ void MuseGlimmer::guess_block(int32_t token) {
 
 void MuseGlimmer::store(const float* x, const Block& B, int64_t pos, int n, bool value) {
     const int width = n_kv_ * head_dim_;
+    const int rlen = B.swa ? ring_ : (subquad_on() ? subquad_ring() : 0);
     if (q8()) {
         int8_t* codes = value ? B.v_codes : B.k_codes;
         uint16_t* scales = value ? B.v_scales : B.k_scales;
-        if (recording_) return store_q8_at(x, codes, scales, width, at_, n, B.swa ? ring_ : 0, st_);
-        if (!B.swa) return store_q8(x, codes, scales, width, pos, n, st_);
-        const int at = (int) (pos % ring_), head = std::min(n, ring_ - at);
-        store_q8(x, codes, scales, width, at, head, st_);
-        if (head < n) store_q8(x + (size_t) head * width, codes, scales, width, 0, n - head, st_);
+        if (recording_) return store_q8_at(x, codes, scales, width, at_, n, rlen, st_);
+        if (rlen <= 0) return store_q8(x, codes, scales, width, pos, n, st_);
+        for (int off = 0; off < n;) {
+            const int at = (int) ((pos + off) % rlen), head = std::min(n - off, rlen - at);
+            store_q8(x + (size_t) off * width, codes, scales, width, at, head, st_);
+            off += head;
+        }
         return;
     }
     uint16_t* cache = value ? B.vals : B.keys;
-    if (recording_) return store_f16_at(x, cache, width, at_, n, B.swa ? ring_ : 0, st_);
-    if (!B.swa) return store_f16(x, cache, width, pos, n, st_);
-    const int at = (int) (pos % ring_), head = std::min(n, ring_ - at);
-    store_f16(x, cache, width, at, head, st_);
-    if (head < n) store_f16(x + (size_t) head * width, cache, width, 0, n - head, st_);
+    if (recording_) return store_f16_at(x, cache, width, at_, n, rlen, st_);
+    if (rlen <= 0) return store_f16(x, cache, width, pos, n, st_);
+    for (int off = 0; off < n;) {
+        const int at = (int) ((pos + off) % rlen), head = std::min(n - off, rlen - at);
+        store_f16(x + (size_t) off * width, cache, width, at, head, st_);
+        off += head;
+    }
 }
 
 void MuseGlimmer::attn(Block& B, int64_t pos, int n, const void* xq_in) {
     if (rows_of_) return attn_rows(B, n, xq_in);
+    const int il = (int) (&B - blocks_.data());
+    const int sq_slot = (!B.swa && subquad_on()) ? subquad_slot(il) : -1;
     const size_t hq = (size_t) n_head_ * head_dim_, kv = (size_t) n_kv_ * head_dim_;
     const bool fused_one = (n == 1 && B.wqkv.p != nullptr);
     {
@@ -889,9 +944,12 @@ void MuseGlimmer::attn(Block& B, int64_t pos, int n, const void* xq_in) {
                    nullptr, nullptr, 1, rot, /*interleaved=*/true);
     store(k_, B, pos, n, false);
     store(vsrc, B, pos, n, true);
+    if (sq_slot >= 0) subquad_append_d2h(bound_, sq_slot, pos, n, k_, (int) kv, vsrc, (int) kv);
 
     const float scale = 1.f / std::sqrt((float) head_dim_);
-    const int window = B.swa ? window_ : 0, ring = B.swa ? ring_ : 0;
+    const int window = B.swa ? window_ : (sq_slot >= 0 ? subquad_window_at(pos + n) : 0);
+    const int ring = B.swa ? ring_ : (sq_slot >= 0 ? subquad_ring() : 0);
+    float* near_ml = (sq_slot >= 0 && pos + n > window) ? subquad_near_ml() : nullptr;
     const bool is_q8 = q8();
     const Kvq8 kq = is_q8 ? Kvq8{B.k_codes, B.k_scales} : Kvq8{};
     const Kvq8 vq = is_q8 ? Kvq8{B.v_codes, B.v_scales} : Kvq8{};
@@ -900,12 +958,14 @@ void MuseGlimmer::attn(Block& B, int64_t pos, int n, const void* xq_in) {
         uint16_t* vw = is_q8 ? kw + work_halves_ : nullptr;
         attend_batch(blas_, q_, is_q8 ? nullptr : B.keys, is_q8 ? nullptr : B.vals, pos, n, score_, score_n_, awork_,
                      att_, head_dim_, n_head_, n_kv_, scale, st_, window, ring, false, kq, vq, kw, vw,
-                     is_q8 ? work_halves_ : 0);
+                     is_q8 ? work_halves_ : 0, nullptr, near_ml);
     } else {
         attend(q_, is_q8 ? nullptr : B.keys, is_q8 ? nullptr : B.vals, pos, n, score_, chunk_, att_, head_dim_, n_head_,
                n_kv_, scale, st_, window, ring, false, at,
-               !at ? 0 : B.swa ? std::min(window_ + n - 1, opt_.max_context) : room(n), score_n_, kq, vq);
+               !at ? 0 : window > 0 ? std::min({window + n - 1, room(n), opt_.max_context}) : room(n), score_n_, kq, vq,
+               nullptr, 0, near_ml);
     }
+    if (near_ml) subquad_merge_far(bound_, sq_slot, pos, n, n_head_, head_dim_, head_dim_, scale, q_, att_, near_ml);
     // Elementwise attention output gate: att_ *= sigmoid(gate_) before o_proj (fused with Q8_1 quant on decode/verify).
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
     if (!opt_.dump && n < kStageRows && (hq % 32) == 0 && q8_ != nullptr &&
@@ -940,8 +1000,11 @@ void MuseGlimmer::attn_rows(Block& B, int n, const void* xq_in) {
                        rms_eps_, st_, nullptr, nullptr, 1, ai + 1, /*interleaved=*/true);
     }
 #endif
+    const int il = (int) (&B - blocks_.data());
+    const int sq_slot = (!B.swa && subquad_on()) ? subquad_slot(il) : -1;
     const float scale = 1.f / std::sqrt((float) head_dim_);
-    const int window = B.swa ? window_ : 0, ring = B.swa ? ring_ : 0;
+    const int window = B.swa ? window_ : (sq_slot >= 0 ? subquad_window() : 0);
+    const int ring = B.swa ? ring_ : (sq_slot >= 0 ? subquad_ring() : 0);
     const bool is_q8 = q8();
     for (int i = 0; i < n; ++i) {
         const Row& r = rows_of_[i];
@@ -959,12 +1022,17 @@ void MuseGlimmer::attn_rows(Block& B, int n, const void* xq_in) {
             store_f16_at(k_ + i * kv, kch, (int) kv, ai, 1, ring, st_);
             store_f16_at(v_ + i * kv, vch, (int) kv, ai, 1, ring, st_);
         }
+        if (sq_slot >= 0) subquad_append_d2h(r.seq, sq_slot, r.pos, 1, k_ + i * kv, (int) kv, v_ + i * kv, (int) kv);
+        const int r_win = B.swa ? window : (sq_slot >= 0 ? subquad_window_at(r.pos + 1) : 0);
         const int64_t keep = pos_;
         pos_ = r.pos;
-        const int sized = B.swa ? std::min(window_, opt_.max_context) : room(1);
+        const int sized = r_win > 0 ? std::min(r_win, opt_.max_context) : room(1);
         pos_ = keep;
+        float* near_ml = (sq_slot >= 0 && r.pos + 1 > r_win) ? subquad_near_ml() : nullptr;
         attend(q_ + i * hq, kch, vch, r.pos, 1, score_, chunk_, att_ + i * hq, head_dim_, n_head_, n_kv_, scale, st_,
-               window, ring, false, ai, sized, score_n_, kq, vq);
+               r_win, ring, false, ai, sized, score_n_, kq, vq, nullptr, 0, near_ml);
+        if (near_ml) subquad_merge_far(r.seq, sq_slot, r.pos, 1, n_head_, head_dim_, head_dim_, scale,
+                                       q_ + i * hq, att_ + i * hq, near_ml);
     }
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
     if (!opt_.dump && n < kStageRows && (hq % 32) == 0 && q8_ != nullptr &&

@@ -4657,7 +4657,7 @@ def _nemo_scan_json_object(buf: str, start: int, *, final: bool = False, cut: bo
                     pieces.append(buf[last:end])
                     raw = "".join(pieces)
                 try:
-                    args = json.loads(raw)
+                    args = json.loads(raw, strict=False)
                     encoded = json.dumps(args, ensure_ascii=False, allow_nan=False)
                     encoded.encode("utf-8")
                 except (ValueError, RecursionError):

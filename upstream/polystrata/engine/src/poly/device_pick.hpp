@@ -51,7 +51,7 @@ inline Pick pick(const std::vector<Dev>& devs, bool env_set) {
     if (discrete.empty()) {
         p.why = "only integrated device(s) found, using them";
     } else if ((int) discrete.size() == n) {
-        p.why = "no integrated device, all " + std::to_string(n) + " device(s) are kept";
+        p.why = "all " + std::to_string(n) + " discrete GPU(s) kept (no integrated iGPU found)";
     } else {
         p.ids = discrete;
         p.why = "skipped " + std::to_string(n - (int) discrete.size()) +

@@ -83,5 +83,11 @@
  "ui82": "URL of your local or self-hosted SearXNG instance with JSON format enabled.",
  "ui83": "Save address",
  "ui84": "Address saved",
- "ui85": "This site blocks sign-in inside embedded browsers. Open a real browser window to sign in and keep your session."
+ "ui85": "This site blocks sign-in inside embedded browsers. Open a real browser window to sign in and keep your session.",
+ "ui86": "Attention mechanism",
+ "ui87": "Standard (Full)",
+ "ui88": "Subquadratic",
+ "ui89": "Layer sharing (CLSA)",
+ "ui90": "2-layer pairs (Recommended)",
+ "ui91": "4-layer groups (Experimental)"
 }

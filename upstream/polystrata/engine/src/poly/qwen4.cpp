@@ -322,6 +322,7 @@ Qwen4::~Qwen4() {
     basin_store_.reset();
     if (ple_stream_) cudaStreamSynchronize(cs(ple_stream_));
     if (ev_ple_) cudaEventDestroy((cudaEvent_t) ev_ple_);
+    if (ev_ple_used_) cudaEventDestroy((cudaEvent_t) ev_ple_used_);
     if (ple_stream_) cudaStreamDestroy(cs(ple_stream_));
     if (kv_stream_) cudaStreamSynchronize(cs(kv_stream_));
     for (int i = 0; i < 2; ++i) {
@@ -1120,13 +1121,25 @@ bool Qwen4::ensure_shared_draft_screen(int64_t n_rows) {
     const size_t tbl_bytes = draft_head_screen_bytes(n_embd_, n_rows);
     const size_t dv_bytes = draft_vocab_ids_.empty() ? 0u : (draft_vocab_ids_.size() * sizeof(int32_t));
     sync_st("draft screen check");
+    const char* scr_env = std::getenv("STRATA_POLY_DRAFT_SCREEN");
+    const bool scr_forced = (scr_env && scr_env[0] == '1');
     size_t free_b = 0, total_b = 0;
-    if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
-        if (free_b < tbl_bytes + dv_bytes + (size_t(256) << 20)) {
+    if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && total_b > 0) {
+        const size_t auto_tbl_cap = total_b / 64;
+        const size_t margin_b = scr_forced ? (total_b / 256) : (total_b / 16);
+        if (!scr_forced && tbl_bytes > auto_tbl_cap) {
             std::fprintf(stderr,
-                         "strata-poly: qwen4: shared DraftHeadScreen needs %.1f MiB (+256 MiB margin), only %.1f MiB "
-                         "free; falling back to native head\n",
-                         double(tbl_bytes + dv_bytes) / 1048576.0, double(free_b) / 1048576.0);
+                         "strata-poly: qwen4: shared DraftHeadScreen %.1f MiB exceeds proportional auto budget "
+                         "%.1f MiB; falling back to native head\n",
+                         double(tbl_bytes) / 1048576.0, double(auto_tbl_cap) / 1048576.0);
+            return false;
+        }
+        if (free_b < tbl_bytes + dv_bytes + margin_b) {
+            std::fprintf(stderr,
+                         "strata-poly: qwen4: shared DraftHeadScreen needs %.1f MiB (+%.1f MiB proportional margin), "
+                         "only %.1f MiB free; falling back to native head\n",
+                         double(tbl_bytes + dv_bytes) / 1048576.0, double(margin_b) / 1048576.0,
+                         double(free_b) / 1048576.0);
             return false;
         }
     } else {
@@ -1394,6 +1407,8 @@ bool Qwen4::load_dmtp_drafter(const std::string& dir) {
     const bool want_dmtp_screen = false;
 #endif
     opts.max_context = (int) opt_.max_context;
+    opts.subquad = subquad_requested();
+    opts.subquad_top_k = opt_.subquad_top_k;
     // Strict geometry validation only — NO hardcoded model-name check so fine-tunes/Unbound/GSQ-RCO GGUFs all work
     opts.target_n_layer = n_layer_;
     opts.target_n_embd = n_embd_;
@@ -1495,8 +1510,11 @@ bool Qwen4::load_dmtp_drafter(const std::string& dir) {
         (uint16_t*) dmalloc((size_t) kDmtpStageRows * (size_t) n_embd_ * sizeof(uint16_t), "DMTP prompt tap stage");
     d_dmtp_bf16_upload_ =
         (uint16_t*) dmalloc((size_t) kDmtpUploadRows * tap_floats * sizeof(uint16_t), "DMTP prompt upload stage");
+    const int64_t dmtp_eff_cap = d->subquad_enabled()
+                                     ? std::max<int64_t>(d->full_ring_cap(), d->subquad_max_tokens())
+                                     : (int64_t) d->full_ring_cap();
     dmtp_ring_cap_ =
-        std::max<int64_t>(d->config().sliding_window, std::min<int64_t>(opt_.max_context, d->full_ring_cap()));
+        std::max<int64_t>(d->config().sliding_window, std::min<int64_t>(opt_.max_context, dmtp_eff_cap));
     h_dmtp_ring_.clear();
 
     cudaEvent_t ev1 = nullptr, ev2 = nullptr;
@@ -1548,10 +1566,11 @@ bool Qwen4::load_dmtp_drafter(const std::string& dir) {
     }
 
     std::fprintf(stderr,
-                 "strata-poly: DMTP drafter loaded (%s, %d layers, block=%d, taps=%d, slide=%d, l4_win=%d/%s, "
+                 "strata-poly: DMTP drafter loaded (%s, %d layers, block=%d, taps=%d, slide=%d, l4_win=%d/%s%s, "
                  "head=%s, head_vocab=%lld/%d%s%s, conf_cut=%s%.2f, %.1f MiB VRAM, capture=%.1f ms)\n",
                  d->weight_format_name(), d->config().num_layers, d->block_size(), d->n_taps(),
                  d->config().sliding_window, d->full_ring_window(), d->l4_is_q8() ? "q8_0" : "f16",
+                 d->subquad_enabled() ? "+subquad" : "",
                  d->head_screen() ? "screen2" : (draft_head_q4_ ? "q4_0" : "native"), (long long) active_rows, n_vocab_,
                  !draft_vocab_ids_.empty() ? " (file)" : "", dmtp_early_commit_ ? ", early_commit=1" : "",
                  dmtp_conf_cut_mode_ ? "" : "off/", dmtp_conf_cut_mode_ ? dmtp_conf_adapt_.base : 0.f,
@@ -1592,6 +1611,10 @@ void Qwen4::load_block_drafter() {
     opts.target_n_vocab = n_vocab_;
     opts.quant = DFlash2Drafter::WeightQuant::kAuto;
     opts.head_q4 = draft_head_q4_;
+    opts.ring_window_fallback = true;
+    opts.subquad = subquad_requested();
+    opts.subquad_max_context = (int) opt_.max_context;
+    opts.subquad_top_k = opt_.subquad_top_k;
     if (const char* cb = std::getenv("STRATA_POLY_DF2_CB_Q4"); cb && cb[0] == '1') opts.codebook_q4 = true;
 
     auto d = std::make_unique<DFlash2Drafter>();
@@ -1746,11 +1769,12 @@ void Qwen4::load_block_drafter() {
 
     std::fprintf(stderr,
                  "strata-poly: DFlash2 drafter loaded (%s, %d layers, block=%d, taps=%d/%s, head=%s, "
-                 "head_vocab=%lld/%d%s, causal=%d%s%s, %.1f MiB VRAM, capture=%.1f ms)\n",
+                 "head_vocab=%lld/%d%s, causal=%d%s%s%s, %.1f MiB VRAM, capture=%.1f ms)\n",
                  d->weight_quant_name(), d->config().num_layers, d->block_size(), d->n_taps(),
                  df2_tap_block_input_ ? "block-input" : "output",
                  d->head_screen() ? "screen2" : (draft_head_q4_ ? "q4_0" : "native"), (long long) active_rows, n_vocab_,
                  !draft_vocab_ids_.empty() ? " (file)" : "", d->is_causal() ? 1 : 0,
+                 d->subquad_enabled() ? ", subquad=1" : "",
                  df2_early_commit_ ? ", early_commit=1" : "",
                  (opt_.batch > 0 && hybrid_df2_enabled()) ? ", hybrid_batch=1" : "",
                  (double) d->vram_bytes() / 1048576.0, d->ms_capture);
@@ -1840,6 +1864,19 @@ void Qwen4::upload_loop_adapter() {
 }
 
 void Qwen4::alloc_caches() {
+    if (subquad_requested() && !subquad_on()) {
+        std::vector<SubQuadLayerDesc> sq_layers;
+        for (size_t si = 0; si < slots_.size(); ++si) {
+            const CacheSlot& S = slots_[si];
+            if (runs(S.il) && !blocks_[(size_t) S.il].gdn) {
+                sq_layers.push_back({(int) si, n_head_, n_kv_, head_dim_, head_dim_, 0.0f, S.il == n_layer_});
+            }
+        }
+        init_subquad(sq_layers);
+    }
+    const bool sq = subquad_on();
+    const int sq_ring = sq ? subquad_ring() : 0;
+    const int score_ctx = sq ? std::min(opt_.max_context, std::max(sq_ring, 1)) : opt_.max_context;
     const int ring = kv_ring_alloc();
     if (ring > 0 && !axes_)
         std::fprintf(stderr, "strata-poly: Qwen4 KV resident: %d cells in VRAM, %d in pinned RAM\n",
@@ -1870,7 +1907,7 @@ void Qwen4::alloc_caches() {
     int8_t* codes = nullptr;
     uint16_t* scales = nullptr;
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
-    if (opt_.kv_format == KvFmt::kQ8_0 && ring == 0) {
+    if (opt_.kv_format == KvFmt::kQ8_0 && ring == 0 && !sq) {
         int attn_n = 0;
         for (const CacheSlot& S : slots_) attn_n += runs(S.il) && !blocks_[(size_t) S.il].gdn;
         kv_rs_ = size_t(attn_n) * 2 * width;
@@ -1903,6 +1940,16 @@ void Qwen4::alloc_caches() {
             st += past_n;
             S.s = st;
             st += s_n;
+        } else if (sq) {
+            if (opt_.kv_format == KvFmt::kQ8_0) {
+                S.k_codes = (int8_t*) seq_alloc((size_t) sq_ring * codes_row, "SubQuad near-field k_codes");
+                S.k_scales = (uint16_t*) seq_alloc((size_t) sq_ring * scales_row, "SubQuad near-field k_scales");
+                S.v_codes = (int8_t*) seq_alloc((size_t) sq_ring * codes_row, "SubQuad near-field v_codes");
+                S.v_scales = (uint16_t*) seq_alloc((size_t) sq_ring * scales_row, "SubQuad near-field v_scales");
+            } else {
+                S.keys = (uint16_t*) seq_alloc((size_t) sq_ring * row, "SubQuad near-field keys");
+                S.vals = (uint16_t*) seq_alloc((size_t) sq_ring * row, "SubQuad near-field vals");
+            }
         } else if (basinkv_on()) {
             S.basin_layer = basin_idx++;
             // --basinkv-qsa: keep the trunk QSA indexer's raw ring and pooled block keys resident across full context.
@@ -2000,7 +2047,7 @@ void Qwen4::alloc_caches() {
         }
     }
 
-    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * opt_.max_context), size_t(1), (size_t) rows_);
+    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * (size_t) score_ctx), size_t(1), (size_t) rows_);
     if (axes_) return;
 
     if (basinkv_on() && basin_idx > 0 && basinkvs_.empty()) {
@@ -2125,13 +2172,13 @@ void Qwen4::alloc_caches() {
     // Ensure score_ holds dense attention scores (non-Metal) and QSA split-K partial buffers (<= 16 rows).
 #if defined(STRATA_GPU_METAL)
     // Metal dense attention uses online softmax (attend_split_floats() == 0) and never reads score_; drop it under BasinKV.
-    const size_t dense_sf = basinkv_on() ? 0 : (size_t) chunk_ * (size_t) n_head_ * (size_t) opt_.max_context;
+    const size_t dense_sf = basinkv_on() ? 0 : (size_t) chunk_ * (size_t) n_head_ * (size_t) score_ctx;
 #else
-    const size_t dense_sf = (size_t) chunk_ * (size_t) n_head_ * (size_t) opt_.max_context;
+    const size_t dense_sf = (size_t) chunk_ * (size_t) n_head_ * (size_t) score_ctx;
 #endif
-    const size_t qsa_chunks = (qsa_sel_cap_ > 0 && !basinkv_on()) ? (size_t) ((qsa_sel_cap_ + 63) / 64) : 0;
+    const size_t qsa_chunks = (qsa_sel_cap_ > 0 && !basinkv_on() && !sq) ? (size_t) ((qsa_sel_cap_ + 63) / 64) : 0;
     const size_t qsa_part_sf = qsa_chunks > 0 ? size_t(16) * (size_t) n_head_ * qsa_chunks * (size_t) (head_dim_ + 2) : 0;
-    const size_t qsa_score_min = (qsa_sel_cap_ > 0 && !basinkv_on()) ? (size_t) std::max(8, opt_.window) * (size_t) ((opt_.max_context + 3) / 4) : 0;
+    const size_t qsa_score_min = (qsa_sel_cap_ > 0 && !basinkv_on() && !sq) ? (size_t) std::max(8, opt_.window) * (size_t) ((opt_.max_context + 3) / 4) : 0;
     score_floats_ = std::max({dense_sf, qsa_part_sf, qsa_score_min});
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     score_ = (float*) dmalloc(score_floats_ * sizeof(float), "the attention's scores");
@@ -2151,6 +2198,9 @@ void Qwen4::alloc_caches() {
         cudaEvent_t pev = nullptr;
         ck(cudaEventCreateWithFlags(&pev, cudaEventDisableTiming), "ev_ple");
         ev_ple_ = pev;
+        cudaEvent_t pevu = nullptr;
+        ck(cudaEventCreateWithFlags(&pevu, cudaEventDisableTiming), "ev_ple_used");
+        ev_ple_used_ = pevu;
 #if defined(STRATA_GPU_METAL)
         if (!ple_reader_ && metal_gpu_ple_enabled() && ple_ngram_ > 0 && ple_n_heads_ > 0) {
             d_ple_mult_ = (uint64_t*) dmalloc(ple_mult_.size() * sizeof(uint64_t), "PLE mult");
@@ -2435,10 +2485,10 @@ void Qwen4::assign_scratch() {
         n * (size_t) v_heads_,                 // beta_
         n * (size_t) d_inner_                  // gated_
     };
-    const bool need_idx_proj = idx_dim_ > 0 && (!basinkv_on() || (basinkv_qsa_on() && n_qsa_ > 0));
+    const bool need_idx_proj = !subquad_on() && idx_dim_ > 0 && (!basinkv_on() || (basinkv_qsa_on() && n_qsa_ > 0));
     const size_t idx_q_sz = need_idx_proj ? n * (size_t) idx_heads_ * (size_t) idx_dim_ : 0;
     const size_t idx_k_sz = need_idx_proj ? n * (size_t) idx_dim_ : 0;
-    const size_t sel_sz = (qsa_sel_cap_ > 0 && !basinkv_on()) ? n * (size_t) qsa_sel_cap_ : 0;
+    const size_t sel_sz = (qsa_sel_cap_ > 0 && !basinkv_on() && !subquad_on()) ? n * (size_t) qsa_sel_cap_ : 0;
     const std::array<size_t, 12> attention = {
         2 * heads,                                                                  // qg_
         heads,                                                                      // q_
@@ -3120,6 +3170,15 @@ void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool di
         }
         const size_t ctx_bytes = (size_t) n * (size_t) ple_ngram_ * sizeof(int32_t);
         if (async_stream && ple_stream_) {
+            if (ev_ple_used_) {
+                if (ple_graph_used_) {
+                    ck(cudaEventRecord((cudaEvent_t) ev_ple_used_, cs(st_)), "ev_ple_used");
+                    ple_used_recorded_ = true;
+                    ple_graph_used_ = false;
+                }
+                if (ple_used_recorded_)
+                    ck(cudaStreamWaitEvent(cs(ple_stream_), (cudaEvent_t) ev_ple_used_, 0), "wait ple_used");
+            }
             ck(cudaMemcpyAsync(d_ple_ctx_, h_ple_ctx_, ctx_bytes, cudaMemcpyHostToDevice, cs(ple_stream_)),
                "ple ctx h2d");
             ck(cudaEventRecord((cudaEvent_t) ev_ple_, cs(ple_stream_)), "ev_ple");
@@ -3275,6 +3334,15 @@ void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool di
         ple_inflight_ = true;
         ple_wait_needed_ = false;
     } else if (async_stream && ple_stream_) {
+        if (ev_ple_used_) {
+            if (ple_graph_used_) {
+                ck(cudaEventRecord((cudaEvent_t) ev_ple_used_, cs(st_)), "ev_ple_used");
+                ple_used_recorded_ = true;
+                ple_graph_used_ = false;
+            }
+            if (ple_used_recorded_)
+                ck(cudaStreamWaitEvent(cs(ple_stream_), (cudaEvent_t) ev_ple_used_, 0), "wait ple_used");
+        }
         ck(cudaMemcpyAsync(ple_emb_, h_ple_emb_, bytes, cudaMemcpyHostToDevice, cs(ple_stream_)), "ple h2d");
         ck(cudaEventRecord((cudaEvent_t) ev_ple_, cs(ple_stream_)), "ev_ple");
         ple_inflight_ = true;
@@ -3504,6 +3572,11 @@ void Qwen4::ple(Block& B, int n) {
     }
 #endif
     lin_pair(B.ple_key, B.ple_value, ple_emb_, ple_k_, ple_v_, n, nullptr);
+    if (!recording_ && ev_ple_used_) {
+        ck(cudaEventRecord((cudaEvent_t) ev_ple_used_, cs(st_)), "ev_ple_used");
+        ple_used_recorded_ = true;
+        ple_graph_used_ = false;
+    }
     q4_ple_gate_norm(ple_k_, ple_v_, r_, fp(B.ple_norm_key), fp(B.ple_norm_query), fp(B.ple_norm_conv),
                      ple_gated_, ple_conv_in_, n_embd_, hc_, n, rms_eps_, st_);
     if (rows_of_) {
@@ -4264,6 +4337,37 @@ void Qwen4::attn_store(Block& B, CacheSlot& S, int64_t pos, int n, bool kv_proj_
             head_norm_rope(kraw_, head_dim_, fp(B.k_norm), k_, head_dim_, n_kv_, n_rot_, theta_scale_, first, n,
                            rms_eps_, st_, nullptr, axes, sections_, at ? at + 1 : nullptr);
         }
+    }
+    if (subquad_on()) {
+        const int slot_idx = (int) (&S - slots_.data());
+        const int sq_slot = subquad_slot(slot_idx);
+        const int sq_ring = subquad_ring();
+        const int kv_stride = n_kv_ * head_dim_;
+        if (opt_.kv_format == KvFmt::kQ8_0) {
+            if (at) {
+                store_q8_at(k_, S.k_codes, S.k_scales, kv_stride, at, n, sq_ring, st_, kv_rs_);
+                store_q8_at(v_, S.v_codes, S.v_scales, kv_stride, at, n, sq_ring, st_, kv_rs_);
+            } else {
+                for (int off = 0; off < n;) {
+                    const int p0 = (int) ((pos + off) % sq_ring), head = std::min(n - off, sq_ring - p0);
+                    store_q8(k_ + (size_t) off * kv_stride, S.k_codes, S.k_scales, kv_stride, p0, head, st_, kv_rs_);
+                    store_q8(v_ + (size_t) off * kv_stride, S.v_codes, S.v_scales, kv_stride, p0, head, st_, kv_rs_);
+                    off += head;
+                }
+            }
+        } else if (at) {
+            store_f16_at(k_, S.keys, kv_stride, at, n, sq_ring, st_);
+            store_f16_at(v_, S.vals, kv_stride, at, n, sq_ring, st_);
+        } else {
+            for (int off = 0; off < n;) {
+                const int p0 = (int) ((pos + off) % sq_ring), head = std::min(n - off, sq_ring - p0);
+                store_f16(k_ + (size_t) off * kv_stride, S.keys, kv_stride, p0, head, st_);
+                store_f16(v_ + (size_t) off * kv_stride, S.vals, kv_stride, p0, head, st_);
+                off += head;
+            }
+        }
+        if (sq_slot >= 0) subquad_append_d2h(bound_, sq_slot, pos, n, k_, kv_stride, v_, kv_stride);
+        return;
     }
     if (basinkv_on()) {
         BasinKvPool* pool = basinkv_cur();
@@ -5078,7 +5182,9 @@ void Qwen4::attn_run_stream(Block& B, CacheSlot& S, int slot_idx, int64_t pos, i
 int Qwen4::head_key(int il, int n) const {
     int base = 0;
     if (!blocks_[(size_t) il].gdn) {
-        if (tree_verify_) {
+        if (subquad_on()) {
+            base = (pos_ + n > subquad_window_at(pos_ + n)) ? 31 : room_key(n);
+        } else if (tree_verify_) {
             base = 32 + room_key(n);
         } else if (basinkv_on()) {
             const BasinKvPool* pool = basinkv_cur();
@@ -5134,7 +5240,7 @@ void Qwen4::on_after_keep(int64_t new_pos) {
 bool Qwen4::can_direct_bell(int n) const {
     // not with BasinKV (its appends may wait for the card inside the pass), a KV ring, or a picture's rows (a QSA
     // layer's index block looks back up to idx_block - 1 rows)
-    if (basinkv_on() || kv_ring() > 0) return false;
+    if (basinkv_on() || subquad_on() || kv_ring() > 0) return false;
     int lookback = 0;
     for (int il = lo_; il < hi_; ++il) lookback = std::max(lookback, blocks_[(size_t) il].idx_block - 1);
     return std::none_of(images_.begin(), images_.end(),
@@ -5165,6 +5271,7 @@ void Qwen4::on_end_capture() {
 }
 
 void Qwen4::on_graph_launch() {
+    if (has_ple_ && ev_ple_used_) ple_graph_used_ = true;
     if (step_launch_seqs_ && step_launch_n_ > 0) {
         for (int i = 0; i < step_launch_n_; ++i) {
             if (BasinKvPool* p = basinkv_of(step_launch_seqs_[i])) {
@@ -5440,10 +5547,12 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
     const long long* at = (recording_ || tree_verify_) ? at_ : nullptr;
     const bool q8 = codes_read();
 
+    const int eff_idx_block = subquad_on() ? 0 : B.idx_block;
     // (the cut cache's recorded layers always take QSA: its top-k returns every cell while there are few, and the dense branch
     // below reads rows 0..pos by cell, which a wrapped ring does not hold)
-    const bool use_qsa = B.idx_block > 0 && ((recording_ && kv_ring() > 0 && hk_recordable(B, n)) ||
-                                             (at ? (room(n) > idx_top_k_) : (pos + n > qsa_dense_limit(B.idx_block))));
+    const bool use_qsa = !standard_attention_requested() && !subquad_on() && eff_idx_block > 0 &&
+                         ((recording_ && kv_ring() > 0 && hk_recordable(B, n)) ||
+                          (at ? (room(n) > idx_top_k_) : (pos + n > qsa_dense_limit(eff_idx_block))));
     // Always update QSA indexer raw ring and pooled keys (even while pos+n <= 2051) so later long context has all pools!
 #if defined(STRATA_GPU_METAL)
     bool idx_proj_done = false;
@@ -5452,11 +5561,11 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
     bool idx_q_rope_done = false;
     const bool par_waves = q4_metal_parallel_waves_enabled() && n < kStageRows && xq_ != nullptr &&
                            B.wq.scale == 1.0f && B.wk.scale == 1.0f && B.wv.scale == 1.0f &&
-                           (!B.idx_block || (B.idx_k_proj.scale == 1.0f && (!use_qsa || B.idx_q_proj.scale == 1.0f)));
+                           (!eff_idx_block || (B.idx_k_proj.scale == 1.0f && (!use_qsa || B.idx_q_proj.scale == 1.0f)));
     if (par_waves) {
         {
             gpu::metal::ParallelScope par(static_cast<gpu::Stream>(st_), true);
-            if (B.idx_block > 0) {
+            if (eff_idx_block > 0) {
                 if (use_qsa) {
                     const Dev* ws5[5] = {&B.wq, &B.wk, &B.wv, &B.idx_q_proj, &B.idx_k_proj};
                     float* ys5[5] = {qg_, kraw_, v_, idx_qraw_, idx_kraw_};
@@ -5477,7 +5586,7 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
                 lin_pair(B.wk, B.wv, xn_, kraw_, v_, n, xq_);
                 qkv_proj_done = true;
             }
-            if (B.idx_block > 0 && !idx_proj_done) {
+            if (eff_idx_block > 0 && !idx_proj_done) {
                 if (use_qsa) lin_pair(B.idx_q_proj, B.idx_k_proj, xn_, idx_qraw_, idx_kraw_, n, xq_);
                 else lin(B.idx_k_proj, xn_, idx_kraw_, n, xq_);
             }
@@ -5495,7 +5604,7 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
                 head_norm_rope(kraw_, head_dim_, fp(B.k_norm), k_, head_dim_, n_kv_, n_rot_, theta_scale_, first, n,
                                rms_eps_, st_, nullptr, axes, sections_, at ? at + 1 : nullptr);
             }
-            if (B.idx_block > 0) {
+            if (eff_idx_block > 0) {
                 if (tree_verify_ && qsa_ro_kraw_ && S.qsa_ro_idx >= 0) {
                     float* dst = qsa_ro_kraw_ + (size_t) S.qsa_ro_idx * 8u * (size_t) idx_dim_;
                     ck(cudaMemcpyAsync(dst, idx_kraw_, (size_t) n * (size_t) idx_dim_ * sizeof(float),
@@ -5513,7 +5622,7 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
         }
         k_rope_done = true;
     } else {
-        if (B.idx_block > 0) {
+        if (eff_idx_block > 0) {
             if (use_qsa) {
                 const Dev* ws5[5] = {&B.wq, &B.wk, &B.wv, &B.idx_q_proj, &B.idx_k_proj};
                 float* ys5[5] = {qg_, kraw_, v_, idx_qraw_, idx_kraw_};
@@ -5529,12 +5638,12 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
             float* ys3[3] = {qg_, kraw_, v_};
             qkv_proj_done = lin_mixed(ws3, ys3, 3, n);
         }
-        if (B.idx_block > 0 && !idx_proj_done) {
+        if (eff_idx_block > 0 && !idx_proj_done) {
             if (use_qsa) lin_pair(B.idx_q_proj, B.idx_k_proj, xn_, idx_qraw_, idx_kraw_, n, nullptr);
             else lin(B.idx_k_proj, xn_, idx_kraw_, n);
         }
         if (!qkv_proj_done) lin(B.wq, xn_, qg_, n, xq_);
-        if (B.idx_block > 0) {
+        if (eff_idx_block > 0) {
             if (tree_verify_ && qsa_ro_kraw_ && S.qsa_ro_idx >= 0) {
                 float* dst = qsa_ro_kraw_ + (size_t) S.qsa_ro_idx * 8u * (size_t) idx_dim_;
                 ck(cudaMemcpyAsync(dst, idx_kraw_, (size_t) n * (size_t) idx_dim_ * sizeof(float),
@@ -5556,7 +5665,7 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
     bool idx_proj_done = false;
     bool qkv_proj_done = false;
     const bool idx_q_rope_done = false;
-    if (B.idx_block > 0) {
+    if (eff_idx_block > 0) {
         const Dev* ws5[5] = {&B.wq, &B.wk, &B.wv, &B.idx_q_proj, &B.idx_k_proj};
         float* ys5[5] = {qg_, kraw_, v_, idx_qraw_, idx_kraw_};
         if (lin_mixed(ws5, ys5, 5, n)) idx_proj_done = qkv_proj_done = true;
@@ -5566,7 +5675,7 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
         float* ys3[3] = {qg_, kraw_, v_};
         qkv_proj_done = lin_mixed(ws3, ys3, 3, n);
     }
-    if (B.idx_block > 0) {
+    if (eff_idx_block > 0) {
         if (!idx_proj_done) lin_pair(B.idx_q_proj, B.idx_k_proj, xn_, idx_qraw_, idx_kraw_, n, xq_);
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
         if (tree_verify_ && qsa_ro_kraw_ && S.qsa_ro_idx >= 0) {
@@ -5604,7 +5713,7 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
     bool attn_gated_done = false;
 
 #if !defined(STRATA_GPU_SYCL)
-    if (tree_verify_ && d_tree_ && !use_qsa) {
+    if (tree_verify_ && d_tree_ && !use_qsa && !subquad_on()) {
         // Fast path: reuse fdec_xor/fdec_kernel with 8-byte device tree mask on CUDA/HIP; on Metal (fdec_==false)
         // falls through to q4_tree_build_dense_sel + q4_qsa_attend (with Metal MMA batch / split kernels).
         bool ok_fdec = false;
@@ -5765,21 +5874,34 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
         }
 #endif
     } else if (n >= kStageRows) {
+        const bool sq = subquad_on();
+        const int sq_slot = sq ? subquad_slot((int) (&S - slots_.data())) : -1;
+        const int window = sq_slot >= 0 ? subquad_window_at(pos + n) : 0;
+        const int rlen = sq_slot >= 0 ? subquad_ring() : 0;
+        float* near_ml = (sq_slot >= 0 && pos + n > window) ? subquad_near_ml() : nullptr;
         uint16_t* kw = q8 ? (uint16_t*) q8w_ : nullptr;
         uint16_t* vw = q8 ? kw + work_halves_ : nullptr;
-        if (!(fattn_ && (q8 ? fattn_q8(q_, kq8, vq8, pos, n, att_, head_dim_, n_head_, n_kv_, attn_scale_, score_,
-                                       score_floats_, st_)
-                            : fattn_f16(q_, S.keys, S.vals, pos, n, att_, head_dim_, n_head_, n_kv_, attn_scale_,
-                                        score_, score_floats_, st_))))
+        if (!(!sq && fattn_ && (q8 ? fattn_q8(q_, kq8, vq8, pos, n, att_, head_dim_, n_head_, n_kv_, attn_scale_, score_,
+                                              score_floats_, st_)
+                                   : fattn_f16(q_, S.keys, S.vals, pos, n, att_, head_dim_, n_head_, n_kv_, attn_scale_,
+                                               score_, score_floats_, st_))))
             attend_batch(blas_, q_, kc, vc, pos, n, score_, score_floats_, awork_, att_, head_dim_, n_head_, n_kv_,
-                         attn_scale_, st_, 0, 0, false, kq8, vq8, kw, vw, q8 ? work_halves_ : 0);
-    } else if (!(fdec_ && pos >= fdec_from_ &&
+                         attn_scale_, st_, window, rlen, false, kq8, vq8, kw, vw, q8 ? work_halves_ : 0,
+                         nullptr, near_ml);
+        if (near_ml) subquad_merge_far(bound_, sq_slot, pos, n, n_head_, head_dim_, head_dim_, attn_scale_, q_, att_, near_ml);
+    } else if (!(!subquad_on() && fdec_ && pos >= fdec_from_ &&
                  (q8 ? fdec_q8(q_, kq8, vq8, pos, n, at, at ? room(n) : 0, att_, head_dim_, n_head_, n_kv_,
                                attn_scale_, score_, score_floats_, st_)
                      : fdec_f16(q_, S.keys, S.vals, pos, n, at, at ? room(n) : 0, att_, head_dim_, n_head_, n_kv_,
                                 attn_scale_, score_, score_floats_, st_)))) {
+        const int sq_slot = subquad_on() ? subquad_slot((int) (&S - slots_.data())) : -1;
+        const int window = sq_slot >= 0 ? subquad_window_at(pos + n) : 0;
+        const int rlen = sq_slot >= 0 ? subquad_ring() : 0;
+        const int sized = !at ? 0 : (window > 0 ? std::min(window + n - 1, opt_.max_context) : room(n));
+        float* near_ml = (sq_slot >= 0 && pos + n > window) ? subquad_near_ml() : nullptr;
         attend(q_, kc, vc, pos, n, score_, chunk_, att_, head_dim_, n_head_, n_kv_, attn_scale_, st_,
-               0, 0, false, at, at ? room(n) : 0, 0, kq8, vq8, nullptr, score_floats_);
+               window, rlen, false, at, sized, 0, kq8, vq8, nullptr, score_floats_, near_ml);
+        if (near_ml) subquad_merge_far(bound_, sq_slot, pos, n, n_head_, head_dim_, head_dim_, attn_scale_, q_, att_, near_ml);
     }
 
     if (attn_gated_done) {
@@ -5810,7 +5932,7 @@ void Qwen4::attn_rows(Block& B, CacheSlot& S, int, int n, bool store_only) {
     // covers ALL 4 KV formats (nvfp4, q8_0, q4_0, fp16), single-token and multi-token --batch-mtp windows,
     // and both dense causal and mixed/sparse QSA batches in ONE attention launch + fused gate/Q8_1 quant.
     // STRATA_POLY_MULTI_SEG_ATTN=0 rolls back to the exact stock per-slot loop below.
-    if (!basinkv_on() && ring == 0 && d_seg_slots_ != nullptr && S.seg_idx >= 0 && seg_slot_stride_ > 0 &&
+    if (!basinkv_on() && !subquad_on() && ring == 0 && d_seg_slots_ != nullptr && S.seg_idx >= 0 && seg_slot_stride_ > 0 &&
         n >= 1 && n <= kQsaSegMaxRows && q4_multi_seg_attn_enabled()) {
         const QsaSegSlot* layer_slots = d_seg_slots_ + (size_t) S.seg_idx * (size_t) seg_slot_stride_;
         QsaSegRowMap row_map{};
@@ -5823,7 +5945,7 @@ void Qwen4::attn_rows(Block& B, CacheSlot& S, int, int n, bool store_only) {
             pos_ = keep;
             if (sized > max_sized) max_sized = sized;
         }
-        const bool any_sparse = (B.idx_block > 0 && max_sized > idx_top_k_);
+        const bool any_sparse = !standard_attention_requested() && (B.idx_block > 0 && max_sized > idx_top_k_);
 
         if (B.idx_block > 0) {
             if (store_only) {
@@ -5925,7 +6047,7 @@ void Qwen4::attn_rows(Block& B, CacheSlot& S, int, int n, bool store_only) {
     }
 #endif
 
-    const bool want_idx = (B.idx_block > 0 && !basinkv_on()) || use_qsa_sel;
+    const bool want_idx = !subquad_on() && ((B.idx_block > 0 && !basinkv_on()) || use_qsa_sel);
     bool idx_proj_done = false;
     bool qkv_proj_done = false;
     if (!store_only) {
@@ -5973,7 +6095,7 @@ void Qwen4::attn_rows(Block& B, CacheSlot& S, int, int n, bool store_only) {
 
     // Check if any sequence exceeds idx_top_k_ (requiring QSA sparse path) or BasinKV resident_tokens under --basinkv-qsa.
     bool any_sparse = false;
-    if (!store_only && ((B.idx_block > 0 && !basinkv_on()) || use_qsa_sel)) {
+    if (!store_only && !standard_attention_requested() && !subquad_on() && ((B.idx_block > 0 && !basinkv_on()) || use_qsa_sel)) {
         for (int i = 0, m; i < n; i += m) {
             const Row& r = rows_of_[i];
             m = i + 1 < n && rows_of_[i + 1].seq == r.seq ? 2 : 1;
@@ -6007,7 +6129,7 @@ void Qwen4::attn_rows(Block& B, CacheSlot& S, int, int n, bool store_only) {
                         st_, sections_, at + 1);
 #if !defined(STRATA_GPU_METAL)
     const bool batch_kv_f16 =
-        !basinkv_on() && ring == 0 && !nv4 && !q4 && !q8 && n <= Q4KvF16Seqs::kMax && q4_batch_kv_f16_enabled();
+        !basinkv_on() && !subquad_on() && ring == 0 && !nv4 && !q4 && !q8 && n <= Q4KvF16Seqs::kMax && q4_batch_kv_f16_enabled();
     if (batch_kv_f16) {
         Q4KvF16Seqs kv_seqs{};
         for (int i = 0, m; i < n; i += m) {
@@ -6024,7 +6146,7 @@ void Qwen4::attn_rows(Block& B, CacheSlot& S, int, int n, bool store_only) {
     }
 #else
     const bool batch_kv_f16 = false;
-    if (!basinkv_on() && !any_sparse && !nv4 && !q4 && ring == 0 && head_dim_ == 256 &&
+    if (!basinkv_on() && !subquad_on() && !any_sparse && !nv4 && !q4 && ring == 0 && head_dim_ == 256 &&
         n >= 1 && n <= Q4MetalKvSeqs::kMax && opt_.metal_optimize) {
         Q4MetalKvSeqs kv_seqs{};
         kv_seqs.n_rows = n;
@@ -6182,24 +6304,30 @@ void Qwen4::attn_rows(Block& B, CacheSlot& S, int, int n, bool store_only) {
             dequant_q4_to_q8(kb, (int8_t*) kq.codes, (uint16_t*) kq.scales, (int) kv, m, st_, ai);
             dequant_q4_to_q8(vb, (int8_t*) vq.codes, (uint16_t*) vq.scales, (int) kv, m, st_, ai);
         } else if (q8) {
+            const int rlen = subquad_on() ? subquad_ring() : 0;
             kq = {(int8_t*) seq_buf(r.seq, S.k_codes), (uint16_t*) seq_buf(r.seq, S.k_scales), kv_rs_};
             vq = {(int8_t*) seq_buf(r.seq, S.v_codes), (uint16_t*) seq_buf(r.seq, S.v_scales), kv_rs_};
-            store_q8_at(k_ + (size_t) i * kv, (int8_t*) kq.codes, (uint16_t*) kq.scales, (int) kv, ai, m, 0, st_, kv_rs_);
-            store_q8_at(v_ + (size_t) i * kv, (int8_t*) vq.codes, (uint16_t*) vq.scales, (int) kv, ai, m, 0, st_, kv_rs_);
+            store_q8_at(k_ + (size_t) i * kv, (int8_t*) kq.codes, (uint16_t*) kq.scales, (int) kv, ai, m, rlen, st_, kv_rs_);
+            store_q8_at(v_ + (size_t) i * kv, (int8_t*) vq.codes, (uint16_t*) vq.scales, (int) kv, ai, m, rlen, st_, kv_rs_);
         } else {
+            const int rlen = subquad_on() ? subquad_ring() : 0;
             kc = (uint16_t*) seq_buf(r.seq, S.keys);
             vc = (uint16_t*) seq_buf(r.seq, S.vals);
             if (!batch_kv_f16) {
-                store_f16_at(k_ + (size_t) i * kv, kc, (int) kv, ai, m, 0, st_);
-                store_f16_at(v_ + (size_t) i * kv, vc, (int) kv, ai, m, 0, st_);
+                store_f16_at(k_ + (size_t) i * kv, kc, (int) kv, ai, m, rlen, st_);
+                store_f16_at(v_ + (size_t) i * kv, vc, (int) kv, ai, m, rlen, st_);
             }
         }
+        const int sq_slot = subquad_on() ? subquad_slot(slot_idx) : -1;
+        const int window = sq_slot >= 0 ? subquad_window_at(r.pos + m) : 0;
+        const int rlen = sq_slot >= 0 ? subquad_ring() : 0;
+        if (sq_slot >= 0) subquad_append_d2h(r.seq, sq_slot, r.pos, m, k_ + (size_t) i * kv, (int) kv, v_ + (size_t) i * kv, (int) kv);
         if (store_only) continue;
         const int64_t keep = pos_;
         pos_ = r.pos;
-        const int sized = room(m);
+        const int sized = window > 0 ? std::min(window + m - 1, opt_.max_context) : room(m);
         pos_ = keep;
-        if (B.idx_block > 0 && sized > idx_top_k_) {
+        if (!standard_attention_requested() && !subquad_on() && B.idx_block > 0 && sized > idx_top_k_) {
             const int max_blocks = sized / B.idx_block;
             const float* pool = (const float*) seq_buf(r.seq, S.idx_pool);
             q4_qsa_score(idx_q_ + (size_t) i * iq, pool, score_, max_blocks, max_blocks,
@@ -6221,13 +6349,16 @@ void Qwen4::attn_rows(Block& B, CacheSlot& S, int, int n, bool store_only) {
             q4_attend_nvfp4(q_ + (size_t) i * hq, knv4, vnv4, r.pos, m, att_ + (size_t) i * hq, score_, score_floats_,
                             head_dim_, n_head_, n_kv_, attn_scale_, st_, false, ai, sized, 0, nullptr);
 #endif
-        } else if (!(fdec_ && r.pos >= fdec_from_ &&
+        } else if (!(!subquad_on() && fdec_ && r.pos >= fdec_from_ &&
                      (codes ? fdec_q8(q_ + (size_t) i * hq, kq, vq, r.pos, m, ai, sized, att_ + (size_t) i * hq,
                                       head_dim_, n_head_, n_kv_, attn_scale_, score_, score_floats_, st_)
                             : fdec_f16(q_ + (size_t) i * hq, kc, vc, r.pos, m, ai, sized, att_ + (size_t) i * hq,
                                        head_dim_, n_head_, n_kv_, attn_scale_, score_, score_floats_, st_)))) {
+            float* near_ml = (sq_slot >= 0 && r.pos + m > window) ? subquad_near_ml() : nullptr;
             attend(q_ + (size_t) i * hq, kc, vc, r.pos, m, score_, chunk_, att_ + (size_t) i * hq, head_dim_, n_head_,
-                   n_kv_, attn_scale_, st_, 0, 0, false, ai, sized, 0, kq, vq);
+                   n_kv_, attn_scale_, st_, window, rlen, false, ai, sized, 0, kq, vq, nullptr, 0, near_ml);
+            if (near_ml) subquad_merge_far(r.seq, sq_slot, r.pos, m, n_head_, head_dim_, head_dim_, attn_scale_,
+                                           q_ + (size_t) i * hq, att_ + (size_t) i * hq, near_ml);
         }
     }
     if (store_only) return;
@@ -6763,7 +6894,9 @@ void Qwen4::upload_df2_ring(int64_t pos0, int64_t n) {
     if (!df2_ || n <= 0) return;
     ck(cudaStreamSynchronize(cs(st_)), "df2 ring sync");
     const size_t tap_floats = (size_t) df2_->n_taps() * (size_t) n_embd_;
-    const int64_t keep = df2_->config().use_sliding_window ? df2_->config().sliding_window : kDf2Ring;
+    const int64_t keep = (df2_->config().use_sliding_window && !df2_->subquad_enabled())
+                             ? df2_->config().sliding_window
+                             : kDf2Ring;
     const int64_t end = pos0 + n;
     int64_t cur = std::max(pos0, end - keep);
     std::string err;
@@ -6832,7 +6965,10 @@ void Qwen4::upload_dmtp_ring(int64_t pos0, int64_t n) {
         return;
     }
     const size_t tap_elems = (size_t) dmtp_->n_taps() * (size_t) n_embd_;
-    const int64_t keep = std::min<int64_t>(dmtp_ring_cap_, dmtp_->full_ring_cap());
+    const int64_t dmtp_cap = dmtp_->subquad_enabled()
+                                 ? std::max<int64_t>(dmtp_->full_ring_cap(), dmtp_->subquad_max_tokens())
+                                 : (int64_t) dmtp_->full_ring_cap();
+    const int64_t keep = std::min<int64_t>(dmtp_ring_cap_, dmtp_cap);
     const int64_t end = pos0 + n;
     const int64_t slide_start = std::max(pos0, end - (int64_t) dmtp_->config().sliding_window);
     int64_t cur = std::max(pos0, end - keep);
@@ -9004,6 +9140,7 @@ std::string Qwen4::row_format_tag() const {
 }
 
 size_t Qwen4::card_row_bytes() const {
+    if (subquad_on()) return 0;
     if (basinkv_on()) {
         const BasinKvPool* pool = basinkv_of(0);
         const BasinHostQuant hq = pool ? pool->config().host_quant : basinkv_parse_host_quant(opt_.basinkv_kv_quant);
@@ -9026,6 +9163,7 @@ size_t Qwen4::card_row_bytes() const {
 }
 
 void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
+    if (subquad_on()) { ck(cudaStreamSynchronize(cs(st_)), "save rows"); return; }
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
     ck(cudaStreamSynchronize(cs(st_)), "save rows");
@@ -9125,6 +9263,7 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
 }
 
 void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
+    if (subquad_on()) return;
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     qsa_mc_clear();

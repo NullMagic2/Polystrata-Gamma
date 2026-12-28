@@ -21,7 +21,40 @@ export interface CustomRow {
 }
 
 /** The display groups the Models screen shows (native-catalog.ts), by the id of the group. */
-export type CustomGroup = 'nemochonk' | 'muse-glimmer' | 'qwen4-35b-a3b' | 'ling-3.2-air' | 'qwen3.8' | 'qwen3.6' | 'ornith' | 'hy4-flash' | 'inkling-2-mini';
+export type CustomGroup =
+  | 'nemochonk'
+  | 'muse-glimmer'
+  | 'qwen4-35b-a3b'
+  | 'ling-3.2-air'
+  | 'qwen3.8'
+  | 'qwen3.6'
+  | 'ornith'
+  | 'ornith122'
+  | 'hy4-flash'
+  | 'inkling-2-mini'
+  | 'gemma4'
+  | 'glm'
+  | 'deepseek'
+  | 'lfm25'
+  | 'flint'
+  | 'clover'
+  | 'kolibri'
+  | 'minicpmv'
+  | 'groot';
+
+const DIRECT_POLY_GROUPS = new Set<CustomGroup>([
+  'muse-glimmer',
+  'gemma4',
+  'glm',
+  'deepseek',
+  'lfm25',
+  'flint',
+  'clover',
+  'kolibri',
+  'minicpmv',
+  'groot',
+  'ornith122',
+]);
 
 /** Which display group a setup family belongs to; undefined for a family PolyStrata does not run as a custom build. */
 export function customGroupOf(baseFamily: string | undefined | null): CustomGroup | undefined {
@@ -29,17 +62,40 @@ export function customGroupOf(baseFamily: string | undefined | null): CustomGrou
   if (!f) return undefined;
   if (f === 'muse-glimmer' || f === 'muse_glimmer') return 'muse-glimmer';
   if (f === 'nemochonk' || f === 'nemochonk-uncensored' || f === 'nemochonk-maya') return 'nemochonk';
-  if (f === 'qwen4-35b-a3b' || f === 'ling-3.2-air') return f;
+  if (f === 'qwen4-35b-a3b' || f === 'thinkingcap-qwen4' || f === 'qwen4-gsq') return 'qwen4-35b-a3b';
+  if (f === 'ling-3.2-air') return 'ling-3.2-air';
   if (f === 'hy4-flash') return 'hy4-flash';
-  if (f === 'inkling-2-mini') return 'inkling-2-mini';
-  if (/ornith|qwen3[._-]?6|35b[-_]?a3b/.test(f)) return 'qwen3.6';
+  if (f === 'inkling-2-mini' || f === 'inkling-poly') return 'inkling-2-mini';
+  if (f === 'ornith122') return 'ornith122';
+  if (f === 'tiel' || /ornith|qwen3[._-]?6|35b[-_]?a3b/.test(f)) return 'qwen3.6';
   if (['qwen', 'swift', 'coder', 'unsloth', 'gyro', 'nvfp4', 'qwen3.8'].includes(f)) return 'qwen3.8';
+  if (['gemma4', 'glm', 'deepseek', 'lfm25', 'flint', 'clover', 'kolibri', 'minicpmv', 'groot'].includes(f)) {
+    return f as CustomGroup;
+  }
   return undefined;
 }
 
 /** The file types each display group's engine reads as a custom build. HY-4 Flash has no GGUF loader. */
 export const CUSTOM_FILE_TYPES: Record<CustomGroup, readonly ('gguf' | 'strata')[]> = {
-  nemochonk: ['gguf'], 'muse-glimmer': ['gguf'], 'qwen4-35b-a3b': ['gguf','strata'], 'ling-3.2-air': ['strata'], 'qwen3.8': ['gguf'], 'qwen3.6': ['gguf'], ornith: ['gguf'], 'hy4-flash': ['strata'], 'inkling-2-mini': ['strata', 'gguf'],
+  nemochonk: ['gguf'],
+  'muse-glimmer': ['gguf'],
+  'qwen4-35b-a3b': ['gguf', 'strata'],
+  'ling-3.2-air': ['strata'],
+  'qwen3.8': ['gguf'],
+  'qwen3.6': ['gguf'],
+  ornith: ['gguf'],
+  ornith122: ['gguf'],
+  'hy4-flash': ['strata'],
+  'inkling-2-mini': ['strata', 'gguf'],
+  gemma4: ['gguf'],
+  glm: ['gguf'],
+  deepseek: ['gguf'],
+  lfm25: ['gguf'],
+  flint: ['gguf'],
+  clover: ['gguf'],
+  kolibri: ['gguf'],
+  minicpmv: ['gguf'],
+  groot: ['gguf'],
 };
 
 /** A name for the person to read: printable characters only, no path separators, one line, at most `max` characters. */
@@ -81,6 +137,7 @@ export function customVersion<T extends NativeSize & { sourceFamily?: string }>(
     about: '', on_this_pc: null, ...profile,
     ...(group === 'nemochonk' ? {polyEngine: true, polyDraft: row.nemoK === false ? 'none' : 'mtp', imagesCapable: !!row.nemoK} : {}),
     ...(group === 'muse-glimmer' ? {polyEngine: true, polyDraft: 'dflash2', imagesCapable: true} : {}),
+    ...(row.base_family === 'inkling-poly' || (DIRECT_POLY_GROUPS.has(group) && group !== 'muse-glimmer') ? {polyEngine: true, polyDraft: 'mtp'} : {}),
     id: row.model, model: String(row.base_model ?? profile.model ?? ''),
     download_gb: gb, ram_needed_gb: base ? shift(profile.ram_needed_gb) : gb, experts_gb: base ? shift(profile.experts_gb) : gb,
     ...(finite(profile.fit_gb) ? { fit_gb: shift(profile.fit_gb) } : {}),
@@ -101,7 +158,27 @@ export function withCustomBuilds<S extends NativeSize & { sourceFamily?: string 
   const custom = (rows ?? []).filter(r => r?.custom === true && typeof r.model === 'string' && r.model);
   if (!custom.length) return groups;
   const out = groups.map(g => ({ ...g, sizes: [...g.sizes] }));
-  const TITLES: Record<CustomGroup, string> = { nemochonk:'NemoChonk', 'muse-glimmer':'Muse Glimmer 1.5', 'qwen4-35b-a3b':'Qwen4-35B-A3B', 'ling-3.2-air':'Ling-3.2-Air', 'qwen3.8': 'Qwen3.8-Flash-Next', 'qwen3.6': 'Qwen3.6-35B-A3B', ornith: 'Ornith-1.5-35B-A3B', 'hy4-flash': 'HY-4 Flash', 'inkling-2-mini': 'Inkling-2-Mini' };
+  const TITLES: Record<CustomGroup, string> = {
+    nemochonk: 'NemoChonk',
+    'muse-glimmer': 'Muse Glimmer 1.5',
+    'qwen4-35b-a3b': 'Qwen4-35B-A3B',
+    'ling-3.2-air': 'Ling-3.2-Air',
+    'qwen3.8': 'Qwen3.8-Flash-Next',
+    'qwen3.6': 'Qwen3.6-35B-A3B',
+    ornith: 'Ornith-1.5-35B-A3B',
+    ornith122: 'Ornith-122B',
+    'hy4-flash': 'HY-4 Flash',
+    'inkling-2-mini': 'Inkling-2-Mini',
+    gemma4: 'Gemma 4',
+    glm: 'GLM-5 Next',
+    deepseek: 'DeepSeek v4',
+    lfm25: 'LFM 2.5 MoE',
+    flint: 'Flint',
+    clover: 'Clover MoE',
+    kolibri: 'Kolibri',
+    minicpmv: 'MiniCPM-V',
+    groot: 'Laguna',
+  };
   for (const row of custom) {
     const group = customGroupOf(row.base_family);
     if (!group || out.some(g => g.sizes.some(s => s.id === row.model))) continue;

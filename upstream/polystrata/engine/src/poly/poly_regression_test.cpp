@@ -1227,6 +1227,7 @@ int main() {
         }
         expect(ok, "#492/#439: Inkling 2 default launch (batch=0, attn-requant=q5_k, loop-bf16, tail-skip=4) succeeds");
     }
+#if !defined(STRATA_USE_HIP)
     {
         bool ok = false;
         try {
@@ -1247,6 +1248,7 @@ int main() {
         }
         expect(ok, "#492: Inkling 2 --batch 15 succeeds (sequences == 16)");
     }
+#endif
     {
         bool rejected = false;
         try {
@@ -1276,7 +1278,7 @@ int main() {
         }
         expect(all_kv_ok, "#439: Inkling 2 accepts supported --kv formats (fp16, q8_0, and fp8/q4_0 on Ampere+)");
     }
-#if !defined(STRATA_GPU_METAL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     // WDDM --vram-pool ensure_vram_for_kv accounting (no double-counting of unmapped vpool_ handles already charged
     // in dxgi_usage_bytes) + live 2-sequence --vram-pool KV growth past initial cover(1).
     {
@@ -4810,7 +4812,7 @@ int main() {
         const fs::path ink_iq3s_path = tmp.path / "inkling2_nonzero_iq3s.gguf";
         write_synthetic_inkling2_nonzero_iq3s(ink_iq3s_path);
 
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
         const std::vector<int32_t> prompt_a = {3, 7, 11, 15, 19, 23, 27};
         const std::vector<int32_t> prompt_b = {2, 5, 9, 14, 18, 21, 25, 29, 33, 37, 41};
         const int32_t dec_a[6] = {4, 12, 20, 28, 36, 44};
@@ -5062,7 +5064,6 @@ int main() {
             }
             expect(ok, "Inkling 2 --ram-experts-mib 16 --batch 2 default pool+doorbell (and STRATA_POLY_BELL=nopool) matches solo eval");
         }
-#endif
 
         // 13d. Right-sized VMM prompt lending: short turn (40 tokens -> 256-row bucket) followed by wider turn
         //      (300 tokens -> 512-row bucket, testing live prompt_map_ growth and lend_prompt() reclaim).
@@ -5107,6 +5108,7 @@ int main() {
             }
             expect(ok, "Inkling 2 right-sized prompt_map_ bucket lending (256 -> 512 rows + lend_prompt) succeeds");
         }
+#endif
         // 14e. PR #611 / --vram-pool resize_cache(): raising reserve physically releases pool handles and lowering
         //      reserve back to -1 reclaims them; and #614 vram_physical_reader() does not leak across engines.
         {

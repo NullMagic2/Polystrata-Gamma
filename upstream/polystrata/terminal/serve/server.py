@@ -1499,6 +1499,28 @@ def configured_decode_cap(cfg: dict) -> tuple[int | str | None, int | None]:
     return parse_max_active_decode(raw_cap), parse_decode_quantum(raw_q)
 
 
+def strip_kv_resident_args(args: list[str]) -> list[str]:
+    """Remove --kv-resident N / --kv-resident=N when the OS or GPU driver refuses host KV pinning."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = str(args[i])
+        if a == "--kv-resident":
+            i += 2 if (i + 1 < len(args) and not str(args[i + 1]).startswith("--")) else 1
+            continue
+        if a.startswith("--kv-resident="):
+            i += 1
+            continue
+        out.append(args[i])
+        i += 1
+    return out
+
+
+def kv_pin_refused(log_text: str) -> bool:
+    """Detect engine startup failure caused by host KV page-locking refusal alongside active VMs or memlock limits."""
+    return bool(log_text) and ("KV streaming: cannot pin" in log_text or "or run without --kv-resident" in log_text)
+
+
 class StrataEngine:
     """The resident engine: `strata --serve` reads `GEN <max_new> <ids>` lines and streams `T <id>` lines, then
     `DONE ...`.  Requests are serialized by the service's FIFO, so one pipe is enough.
@@ -1714,7 +1736,26 @@ class StrataEngine:
                 time.sleep(wait_s)
                 StrataEngine.__init__(self, exe, args, cwd, log, env, lazy, cpus, _attempt + 1, retry_args, retry_vram_args)
                 return
-            short_reason = None if timed_out else vram_fit.engine_stop_reason(start_log_text(log, log_start).splitlines())
+            start_text = "" if timed_out else start_log_text(log, log_start)
+            if not timed_out and kv_pin_refused(start_text):
+                no_kvr = strip_kv_resident_args(list(args))
+                if no_kvr != list(args):
+                    print("[strata] KV streaming could not pin host RAM alongside active workloads; starting again with the KV cache on the GPU",
+                          flush=True)
+                    try:
+                        if log:
+                            with open(log, "a", encoding="utf-8") as handle:
+                                handle.write(f"[strata] {time.strftime('%Y-%m-%d %H:%M:%S')} KV streaming could not pin host RAM "
+                                             f"(exit code {proc.returncode}); starting again without --kv-resident\n")
+                    except (OSError, TypeError):
+                        pass
+                    StrataEngine.__init__(
+                        self, exe, no_kvr, cwd, log, env, lazy, cpus, 0,
+                        strip_kv_resident_args(retry_args) if retry_args else None,
+                        strip_kv_resident_args(retry_vram_args) if retry_vram_args else None,
+                    )
+                    return
+            short_reason = None if timed_out else vram_fit.engine_stop_reason(start_text.splitlines())
             if short_reason and retry_vram_args and retry_vram_args != list(args):
                 # a card ran out of memory (the engine's own reason is in its log): one more start with no drafter, in one quiet line
                 print(f"[strata] {drafting.line('off', drafting.SHORT_OF_VRAM)}: starting again without a drafter ({short_reason})", flush=True)
@@ -5837,6 +5878,9 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         if cfg.get("_cli_prefill_cache_bias_max"):
             args = _strip_flag_with_val(args, "--prefill-cache-bias-max")
         args += poly_prefill_ttft_args(cfg, args)
+        attn_mode = str(cfg.get("attention_mode") or "").strip().lower()
+        if attn_mode in ("standard", "subquadratic") and "--attention" not in args and not any(str(a).startswith("--attention=") for a in args):
+            args += ["--attention", attn_mode]
     args = conversation_cache_min_tokens_args(args, exe or cfg.get("exe"))
     if is_qwen4_cfg(cfg):                            # #8413: Windows discrete Qwen4 keeps WDDM VRAM and host RAM free
         engine_exe = exe or cfg.get("exe")
@@ -6377,6 +6421,10 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
         env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in ordered_gpus(cfg))
     for k, v in (cfg.get("env") or {}).items():      # engine settings the config carries (AMD: the GEMM tuning table)
         env[str(k)] = str(v)
+    if str(cfg.get("attention_mode") or "").strip().lower() == "subquadratic":
+        clsa_group = str(cfg.get("subquad_clsa_group") or "").strip()
+        if clsa_group == "4" and "STRATA_SUBQUAD_CLSA" not in env:
+            env["STRATA_SUBQUAD_CLSA"] = "group=4"
     configure_conv_disk_env(env, cfg)                # opt-in async conversation disk-tier env vars (W1-E)
     if is_qwen4_cfg(cfg):                            # #8413: Windows Qwen4 keeps host RAM free (STRATA_RAM_KEEP_GIB)
         qwen4_with_ram_keep_env(cfg, user_args.merge(list(cfg.get("args") or []), user_args.capture(cfg)), env)

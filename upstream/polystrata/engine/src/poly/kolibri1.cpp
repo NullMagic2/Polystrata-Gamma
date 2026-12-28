@@ -128,33 +128,43 @@ void Kolibri1::load_layer(int il) {
 // --kv q8_0 a row is its codes and, in a second array, an fp16 scale a 32-value block (store_q8); the rings, one
 // block for the whole model as the fp16 ones are, take two arrays for that.
 void Kolibri1::alloc_caches() {
+    if (subquad_requested() && !subquad_on()) {
+        std::vector<SubQuadLayerDesc> sq;
+        for (int il = 0; il < (int) blocks_.size(); ++il)
+            if (runs(il) && !blocks_[(size_t) il].swa)
+                sq.push_back({il, n_head_, n_kv_, head_dim_, head_dim_, 0.0f});
+        init_subquad(sq);
+    }
     ring_ = std::min(opt_.max_context, window_ + rows_);
     keep_ = std::min(window_, ring_);
+    const bool sq = subquad_on();
+    const int sq_ring = sq ? subquad_ring() : 0;
+    const int score_ctx = sq ? std::min(opt_.max_context, std::max({ring_, sq_ring, 1})) : opt_.max_context;
     const size_t row = (size_t) n_kv_ * head_dim_;                               // codes, or fp16 values
     const size_t scales = (size_t) n_kv_ * (head_dim_ / 32) * sizeof(uint16_t);  // a q8_0 row's scales
     if (q8()) {
         size_t codes = 0, all_scales = 0;
-        for (const Block& B : blocks_)
-            if (B.swa) {
-                codes += 2 * (size_t) ring_ * row;
-                all_scales += 2 * (size_t) ring_ * scales;
-            }
-        // A window layer's rows are a ring, whatever the sequence's length, and the ring is the sequence's own
-        // (seq_buf() reaches it): seq_alloc() gives each sequence its own and records it for the others.
+        for (int il = 0; il < (int) blocks_.size(); ++il) {
+            if (!runs(il) || (!blocks_[(size_t) il].swa && !sq)) continue;
+            const size_t rlen = (size_t) (blocks_[(size_t) il].swa ? ring_ : sq_ring);
+            codes += 2 * rlen * row;
+            all_scales += 2 * rlen * scales;
+        }
         uint8_t* rc = codes ? (uint8_t*) seq_alloc(codes, "the attention cache") : nullptr;
         uint8_t* rs = all_scales ? (uint8_t*) seq_alloc(all_scales, "the attention cache") : nullptr;
         for (int il = 0; il < (int) blocks_.size(); ++il) {
             Block& B = blocks_[(size_t) il];
             if (!runs(il)) continue;
-            if (B.swa) {
+            if (B.swa || sq) {
+                const size_t rlen = (size_t) (B.swa ? ring_ : sq_ring);
                 B.k_codes = (int8_t*) rc;
-                rc += (size_t) ring_ * row;
+                rc += rlen * row;
                 B.k_scales = (uint16_t*) rs;
-                rs += (size_t) ring_ * scales;
+                rs += rlen * scales;
                 B.v_codes = (int8_t*) rc;
-                rc += (size_t) ring_ * row;
+                rc += rlen * row;
                 B.v_scales = (uint16_t*) rs;
-                rs += (size_t) ring_ * scales;
+                rs += rlen * scales;
             } else {
                 B.k_codes = (int8_t*) kv_alloc(row, 1);
                 B.k_scales = (uint16_t*) kv_alloc(scales, 1);
@@ -162,42 +172,49 @@ void Kolibri1::alloc_caches() {
                 B.v_scales = (uint16_t*) kv_alloc(scales, 1);
             }
         }
-        chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * opt_.max_context), 1, (size_t) rows_);
+        chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * score_ctx), 1, (size_t) rows_);
         return;
     }
     size_t rings = 0;   // a window layer's rows are a ring, whatever the sequence's length
-    for (const Block& B : blocks_)
-        if (B.swa) rings += 2 * (size_t) ring_ * n_kv_ * head_dim_;
+    for (int il = 0; il < (int) blocks_.size(); ++il) {
+        if (!runs(il) || (!blocks_[(size_t) il].swa && !sq)) continue;
+        const size_t rlen = (size_t) (blocks_[(size_t) il].swa ? ring_ : sq_ring);
+        rings += 2 * rlen * n_kv_ * head_dim_;
+    }
     uint16_t* kv = rings ? (uint16_t*) seq_alloc(rings * sizeof(uint16_t), "the attention cache") : nullptr;
     for (int il = 0; il < (int) blocks_.size(); ++il) {
         Block& B = blocks_[(size_t) il];
         if (!runs(il)) continue;
-        if (B.swa) {
+        if (B.swa || sq) {
+            const size_t rlen = (size_t) (B.swa ? ring_ : sq_ring);
             B.keys = kv;
-            kv += ring_ * row;
+            kv += rlen * row;
             B.vals = kv;
-            kv += ring_ * row;
+            kv += rlen * row;
         } else {
             B.keys = (uint16_t*) kv_alloc(row * sizeof(uint16_t), 1);
             B.vals = (uint16_t*) kv_alloc(row * sizeof(uint16_t), 1);
         }
     }
-    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * opt_.max_context), 1, (size_t) rows_);
+    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * score_ctx), 1, (size_t) rows_);
 }
 
 // Per-token buffers hold rows_ tokens, row after row.
 void Kolibri1::assign_scratch() {
     const size_t n = (size_t) rows_, heads = n * widest(), kv = n * n_kv_ * head_dim_;
+    const int score_ctx = subquad_on()
+                              ? std::min(opt_.max_context, std::max({window_ + rows_, subquad_ring(), 1}))
+                              : opt_.max_context;
     qraw_ = fbuf(heads);
     q_ = fbuf(heads);
     kraw_ = fbuf(kv);
     k_ = fbuf(kv);
     v_ = fbuf(kv);
     att_ = fbuf(heads);
-    score_ = fbuf((size_t) chunk_ * n_head_ * opt_.max_context);
+    score_ = fbuf((size_t) chunk_ * n_head_ * score_ctx);
     // STRATA_KV_INT8=1 reads the q8_0 cache with attend_int8's dp4a instead of the float q8 readers and the
     // dequantized prompt batch.  Opt-in: it changes the arithmetic (the queries are quantized too).
-    if (q8() && !q8c_) {
+    if (q8() && !q8c_ && !subquad_on()) {
         const char* e = std::getenv("STRATA_KV_INT8");
         if (e && std::atoi(e) != 0) {
             q8c_ = (int8_t*) dmalloc((size_t) rows_ * n_head_ * head_dim_, "the queries as codes");
@@ -217,12 +234,17 @@ int Kolibri1::widest() const { return std::max({n_head_ * head_dim_, n_ff_exp_, 
 
 // The recordings of a full layer's head are numbered by the rows they are sized for; a window layer's never reads
 // more than its window.
-int Kolibri1::head_key(int il, int n) const { return blocks_[(size_t) il].swa ? 0 : room_key(n); }
+int Kolibri1::head_key(int il, int n) const {
+    if (blocks_[(size_t) il].swa) return 0;
+    if (subquad_on()) return (pos_ + n > subquad_window_at(pos_ + n)) ? 31 : room_key(n);
+    return room_key(n);
+}
 
 // A sequence's rows are the full layers': a window layer's are part of its state (save_layer()).  Under --kv q8_0
 // a row is its codes and, in a second array, a scale every 32 of them; the two are saved one after the other, as
 // the layer's other side is.
 size_t Kolibri1::card_row_bytes() const {
+    if (subquad_on()) return 0;
     if (q8()) {
         const size_t codes = (size_t) n_kv_ * head_dim_,
                      scales = (size_t) n_kv_ * (head_dim_ / 32) * sizeof(uint16_t);
@@ -232,6 +254,7 @@ size_t Kolibri1::card_row_bytes() const {
 }
 
 void Kolibri1::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
+    if (subquad_on()) { ck(cudaStreamSynchronize(cs(st_)), "save rows"); return; }
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
     ck(cudaStreamSynchronize(cs(st_)), "save rows");
@@ -267,6 +290,7 @@ void Kolibri1::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
 }
 
 void Kolibri1::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
+    if (subquad_on()) return;
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     cover(first + n);
@@ -383,28 +407,34 @@ void Kolibri1::load_extra(const uint8_t* src, int64_t pos) {
 // recorded launch stores them from the position at_ holds when it runs.
 void Kolibri1::store(const float* x, uint16_t* cache, const Block& B, int64_t pos, int n) {
     const int width = n_kv_ * head_dim_;
-    if (recording_) return store_f16_at(x, cache, width, at_, n, B.swa ? ring_ : 0, st_);
-    if (!B.swa) return store_f16(x, cache, width, pos, n, st_);
-    const int at = (int) (pos % ring_), head = std::min(n, ring_ - at);
-    store_f16(x, cache, width, at, head, st_);
-    if (head < n) store_f16(x + (size_t) head * width, cache, width, 0, n - head, st_);
+    const int rlen = B.swa ? ring_ : (subquad_on() ? subquad_ring() : 0);
+    if (recording_) return store_f16_at(x, cache, width, at_, n, rlen, st_);
+    if (rlen <= 0) return store_f16(x, cache, width, pos, n, st_);
+    for (int off = 0; off < n;) {
+        const int at = (int) ((pos + off) % rlen), head = std::min(n - off, rlen - at);
+        store_f16(x + (size_t) off * width, cache, width, at, head, st_);
+        off += head;
+    }
 }
 
-// The same for a --kv q8_0 cache: the tokens' rows as codes and scales (store_q8).  A ring's rows may end and go
-// on from its start, and a recorded launch stores them from the position at_ holds when it runs.
 void Kolibri1::store_q8(const float* x, int8_t* codes, uint16_t* scales, const Block& B, int64_t pos, int n) {
     const int width = n_kv_ * head_dim_;
-    if (recording_) return store_q8_at(x, codes, scales, width, at_, n, B.swa ? ring_ : 0, st_);
-    if (!B.swa) return strata::poly::store_q8(x, codes, scales, width, pos, n, st_);
-    const int at = (int) (pos % ring_), head = std::min(n, ring_ - at);
-    strata::poly::store_q8(x, codes, scales, width, at, head, st_);
-    if (head < n) strata::poly::store_q8(x + (size_t) head * width, codes, scales, width, 0, n - head, st_);
+    const int rlen = B.swa ? ring_ : (subquad_on() ? subquad_ring() : 0);
+    if (recording_) return store_q8_at(x, codes, scales, width, at_, n, rlen, st_);
+    if (rlen <= 0) return strata::poly::store_q8(x, codes, scales, width, pos, n, st_);
+    for (int off = 0; off < n;) {
+        const int at = (int) ((pos + off) % rlen), head = std::min(n - off, rlen - at);
+        strata::poly::store_q8(x + (size_t) off * width, codes, scales, width, at, head, st_);
+        off += head;
+    }
 }
 
 // Queries and keys are normed a head and, in a window layer, turned by the position; the values are normed
 // without weights and go as they come.
 void Kolibri1::attn(Block& B, int64_t pos, int n) {
     if (rows_of_) return attn_rows(B, n);   // step(): every row in its own sequence
+    const int il = (int) (&B - blocks_.data());
+    const int sq_slot = (!B.swa && subquad_on()) ? subquad_slot(il) : -1;
     const float scale = 1.f / std::sqrt((float) head_dim_);   // llama.cpp's kq_scale
     const long long* at = recording_ ? at_ : nullptr;   // a recorded launch: the tokens from what at_ holds
     const long long* rot = at ? at + 1 : nullptr;   // and the turn each of them is given, read there too
@@ -414,8 +444,7 @@ void Kolibri1::attn(Block& B, int64_t pos, int n) {
     lin(B.wk, xn_, kraw_, n, xq_);
     head_norm_rope(kraw_, head_dim_, fp(B.k_norm), k_, head_dim_, n_kv_, B.n_rot, theta_scale_, pos, n, rms_eps_, st_,
                    nullptr, nullptr, 1, rot);
-    lin(B.wv, xn_, v_, n, xq_);   // the values are not normed: the full layers have no position, and their queries
-                                   // and keys have no turn there either (n_rot is 0)
+    lin(B.wv, xn_, v_, n, xq_);
     const bool is_q8 = q8();
     if (is_q8) {
         store_q8(k_, B.k_codes, B.k_scales, B, pos, n);
@@ -424,43 +453,48 @@ void Kolibri1::attn(Block& B, int64_t pos, int n) {
         store(k_, B.keys, B, pos, n);
         store(v_, B.vals, B, pos, n);
     }
-    const int window = B.swa ? window_ : 0, ring = B.swa ? ring_ : 0;
+    if (sq_slot >= 0) subquad_append_d2h(bound_, sq_slot, pos, n, k_, n_kv_ * head_dim_, v_, n_kv_ * head_dim_);
+    const int window = B.swa ? window_ : (sq_slot >= 0 ? subquad_window_at(pos + n) : 0);
+    const int ring = B.swa ? ring_ : (sq_slot >= 0 ? subquad_ring() : 0);
+    const int score_ctx = subquad_on()
+                              ? std::min(opt_.max_context, std::max({window_ + rows_, subquad_ring(), 1}))
+                              : opt_.max_context;
+    float* near_ml = (sq_slot >= 0 && pos + n > window) ? subquad_near_ml() : nullptr;
     const Kvq8 kq = is_q8 ? Kvq8{B.k_codes, B.k_scales} : Kvq8{},
                 vq = is_q8 ? Kvq8{B.v_codes, B.v_scales} : Kvq8{};
-    // a prompt batch through cuBLAS; a few tokens with the kernels that give a token the same bits in any company
     if (is_q8 && q8c_) {
         attend_int8(q_, KvInt8{q8c_, q8d_}, KvInt8{B.k_codes, B.k_scales}, KvInt8{B.v_codes, B.v_scales}, pos, n,
                     score_, chunk_, att_, head_dim_, n_head_, n_kv_, scale, st_, window, ring, false, at,
-                    !at ? 0 : B.swa ? std::min(window_ + n - 1, opt_.max_context) : room(n));
+                    !at ? 0 : window > 0 ? std::min(window + n - 1, opt_.max_context) : room(n));
     } else if (n >= kStageRows) {
-        // the fp16 path reads the caches where they lie; under q8 each block of K and V the products read is
-        // dequantized into q8w_ (kwork then vwork)
         uint16_t* kw = is_q8 ? (uint16_t*) q8w_ : nullptr;
         uint16_t* vw = is_q8 ? kw + work_halves_ : nullptr;
         attend_batch(blas_, q_, is_q8 ? nullptr : B.keys, is_q8 ? nullptr : B.vals, pos, n, score_,
-                     (size_t) chunk_ * n_head_ * opt_.max_context, awork_, att_, head_dim_, n_head_, n_kv_, scale, st_,
-                     window, ring, false, kq, vq, kw, vw, is_q8 ? work_halves_ : 0);
+                     (size_t) chunk_ * n_head_ * score_ctx, awork_, att_, head_dim_, n_head_, n_kv_, scale, st_,
+                     window, ring, false, kq, vq, kw, vw, is_q8 ? work_halves_ : 0, nullptr, near_ml);
     } else {
         attend(q_, is_q8 ? nullptr : B.keys, is_q8 ? nullptr : B.vals, pos, n, score_, chunk_, att_, head_dim_, n_head_,
                n_kv_, scale, st_, window, ring, false, at,
-               !at ? 0 : B.swa ? std::min(window_ + n - 1, opt_.max_context) : room(n), /*score_floats*/ 0, kq, vq);
+               !at ? 0 : window > 0 ? std::min(window + n - 1, opt_.max_context) : room(n), /*score_floats*/ 0,
+               kq, vq, nullptr, 0, near_ml);
     }
+    if (near_ml) subquad_merge_far(bound_, sq_slot, pos, n, n_head_, head_dim_, head_dim_, scale, q_, att_, near_ml);
     lin(B.wo, att_, ao_, n);
 }
 
-// step()'s rows, each of its own sequence and past its pictures: the products for all of them at once, and a row at
-// a time the turn (it takes one position and counts on from it), the stored keys and values and the attention, in
-// the row's sequence.
 void Kolibri1::attn_rows(Block& B, int n) {
+    const int il = (int) (&B - blocks_.data());
+    const int sq_slot = (!B.swa && subquad_on()) ? subquad_slot(il) : -1;
     const float scale = 1.f / std::sqrt((float) head_dim_);
     lin(B.wq, xn_, qraw_, n, xq_);
     lin(B.wk, xn_, kraw_, n, xq_);
     lin(B.wv, xn_, v_, n, xq_);
     const size_t hq = (size_t) n_head_ * head_dim_, kv = (size_t) n_kv_ * head_dim_;
-    const int window = B.swa ? window_ : 0, ring = B.swa ? ring_ : 0;
+    const int ring = B.swa ? ring_ : (sq_slot >= 0 ? subquad_ring() : 0);
     const bool is_q8 = q8();
     for (int i = 0; i < n; ++i) {
         const Row& r = rows_of_[i];
+        const int window = B.swa ? window_ : (sq_slot >= 0 ? subquad_window_at(r.pos + 1) : 0);
         const long long* ai = at_ + 2 * i;
         head_norm_rope(qraw_ + i * hq, head_dim_, fp(B.q_norm), q_ + i * hq, head_dim_, n_head_, B.n_rot, theta_scale_, 0,
                        1, rms_eps_, st_, nullptr, nullptr, 1, ai + 1);
@@ -480,17 +514,21 @@ void Kolibri1::attn_rows(Block& B, int n) {
             store_f16_at(k_ + i * kv, kc, (int) kv, ai, 1, ring, st_);
             store_f16_at(v_ + i * kv, vc, (int) kv, ai, 1, ring, st_);
         }
+        if (sq_slot >= 0) subquad_append_d2h(r.seq, sq_slot, r.pos, 1, k_ + i * kv, (int) kv, v_ + i * kv, (int) kv);
         const int64_t keep = pos_;
-        pos_ = r.pos;   // room(1) sizes the launch for the row's own place in its sequence
-        const int sized = B.swa ? std::min(window_, opt_.max_context) : room(1);
+        pos_ = r.pos;
+        const int sized = window > 0 ? std::min(window, opt_.max_context) : room(1);
         pos_ = keep;
+        float* near_ml = (sq_slot >= 0 && r.pos + 1 > window) ? subquad_near_ml() : nullptr;
         if (is_q8 && q8c_)
             attend_int8(q_ + i * hq, KvInt8{q8c_, q8d_}, KvInt8{kq.codes, kq.scales}, KvInt8{vq.codes, vq.scales},
                         r.pos, 1, score_, chunk_, att_ + i * hq, head_dim_, n_head_, n_kv_, scale, st_, window, ring,
                         false, ai, sized);
         else
             attend(q_ + i * hq, kc, vc, r.pos, 1, score_, chunk_, att_ + i * hq, head_dim_, n_head_, n_kv_, scale, st_,
-                   window, ring, false, ai, sized, 0, kq, vq);
+                   window, ring, false, ai, sized, 0, kq, vq, nullptr, 0, near_ml);
+        if (near_ml) subquad_merge_far(r.seq, sq_slot, r.pos, 1, n_head_, head_dim_, head_dim_, scale,
+                                       q_ + i * hq, att_ + i * hq, near_ml);
     }
     lin(B.wo, att_, ao_, n);
 }

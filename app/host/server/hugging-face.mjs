@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, open, lstat, realpath, statfs, unlink, rmdir } from 'no
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { customLabel } from './local-models.mjs';
+import { DIRECT_POLY_ARCHITECTURES, HUB_ARCH_FAMILIES, candidatesForGgufHeader, inspectGgufHeaderPrefix } from './model-capabilities.mjs';
 
 const hub = 'https://huggingface.co';
 const repoId = /^[a-z\d][\w.-]{0,95}\/[a-z\d][\w.-]{0,95}$/i;
@@ -91,9 +92,10 @@ export function groupedModelFiles(siblings, requireHash) {
   const groups = new Map();
   for (const row of siblings ?? []) {
     const path = row.rfilename;
-    // Some full Tiel builds name the embedded MTP layer before the quant.
+    // Full models whose quant tag follows an embedded -MTP- marker stay selectable;
+    // standalone MTP sidecar files/folders (`mtp-*.gguf`, `MTP/*.gguf`, `*-mtp.gguf`) are excluded.
     const isAuxMtp = /(?:^|[-_. /])mtp(?:$|[-_. /])/i.test(path) &&
-      !/^Tiel-Coder-35B-A3B-MTP-UD-I?Q[0-9_]+[A-Z_]*\.gguf$/i.test(path);
+      !/(?:^|[-_])MTP[-_](?:UD[-_])?(?:I?Q\d|BF16|F16|F32|MXFP4)/i.test(basename(path));
     if (typeof path !== 'string' || !/\.(gguf|strata)$/i.test(path) ||
         !safePath(path) || isAuxMtp ||
         /(?:^|[-_. /])(?:mmproj\w*|dflash2?|draft(?:er)?|lora|adapter|imatrix|projector|vision|tokenizer|vocab|clip|embedding|ple|loop)(?:$|[-_. /])/i.test(path)) continue;
@@ -165,24 +167,13 @@ async function requestFile(url, fetcher, signal, token, range) {
   throw new Error(downloadError);
 }
 
-const archFamilies = {
-  nemochonk:['nemochonk'],
-  'muse-glimmer':['muse-glimmer'], muse_glimmer:['muse-glimmer'],
-  qwen4exp:['qwen4-35b-a3b','qwen','unsloth','swift','gyro','coder'],
-  qwen35moe:['qwen36','ornith'], inkling2:['inkling-2-mini'], inkling2_loop:['inkling-2-mini'],
-  hy_v4_flash:['hy4-flash'], qwen3vl_moe:[], qwen3moe:[], bailing_moe_v3:['ling-3.2-air']
-};
+const archFamilies = HUB_ARCH_FAMILIES;
 export function checkHeader(head) {
-  check(head.subarray(0,4).equals(Buffer.from('GGUF')), incompatible);
-  const tag = Buffer.from('general.architecture'), pos = head.indexOf(tag);
-  if (pos < 8 || head.readBigUInt64LE(pos-8) !== BigInt(tag.length)) return;
-  const type = pos + tag.length;
-  if (type+12 > head.length || head.readUInt32LE(type) !== 8) return;
-  const len = Number(head.readBigUInt64LE(type+4));
-  if (len > 0 && type+12+len <= head.length) {
-    const arch=head.toString('utf8',type+12,type+12+len);
-    check(Object.hasOwn(archFamilies,arch),incompatible);
-    return arch;
+  const parsed = inspectGgufHeaderPrefix(head);
+  check(parsed.validMagic, incompatible);
+  if (parsed.arch !== undefined) {
+    check(Object.hasOwn(archFamilies, parsed.arch), incompatible);
+    return parsed.arch;
   }
 }
 
@@ -281,12 +272,14 @@ export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSigna
     try {
       const prefix=await probe(repo,sha,file.parts[0],token,fetcher,AbortSignal.any([signal,AbortSignal.timeout(18000)]));
       if (/\.gguf$/i.test(path)) {
+        const headerInfo=inspectGgufHeaderPrefix(prefix);
         arch=checkHeader(prefix);
         if (arch) {
-          const candidates=archFamilies[arch];
+          const candidates=candidatesForGgufHeader(headerInfo);
+          const directPoly=DIRECT_POLY_ARCHITECTURES[arch];
           family=candidates.find(id=>available.some(f=>f.family===id));
           const polyEngineReady=!catalog || available.some(f=>f.sizes?.some(s=>s.polyEngine));
-          if ((arch==='muse-glimmer' || arch==='muse_glimmer') && !family && polyEngineReady) family='muse-glimmer';
+          if (directPoly && directPoly.engine==='strata-poly' && !family && polyEngineReady) family=directPoly.family;
           status=family || !catalog ? 'likely' : candidates.length ? 'unsupported' : 'unknown';
           if (layout && candidates.includes(layout.family)) {
             ({family,model,extra}=layout);
@@ -303,13 +296,14 @@ export async function inspectHub(args, catalog, fetcher=fetch, signal=AbortSigna
   }
   // A matching architecture can use the custom-build route. Only the
   // catalog matches above are verified builds. Do not mutate cached listings.
-  if (arch==='nemochonk') {
+  const directPoly = arch ? DIRECT_POLY_ARCHITECTURES[arch] : undefined;
+  if (directPoly && (!pin && !model)) {
     if (!family) status='unsupported';
-    return {file:{...file,arch}, info:{status,family,arch,extra:0}, restricted:listing.restricted};
-  }
-  if (arch==='muse-glimmer' || arch==='muse_glimmer') {
-    if (!family) status='unsupported';
-    return {file:{...file,arch:'muse-glimmer'}, info:{status,family,arch:'muse-glimmer',extra:0}, restricted:listing.restricted};
+    return {
+      file:{...file,arch:directPoly.canonicalArch},
+      info:{status,family,arch:directPoly.canonicalArch,extra:0},
+      restricted:listing.restricted,
+    };
   }
   const version=available.find(f=>f.family===family)?.sizes.find(v=>v.model===model);
   const compatible=pin ? [pin] : pins.filter(row=>row.family===family && (!model || row.model===model));
@@ -476,16 +470,18 @@ export async function hubSelection(control, download, signal, catalog) {
     if (family === 'nemochonk-maya') options.drafting = 'auto';
     return {...options,family,model,gguf_dir:dir};
   }
-  if (file?.arch==='nemochonk') {
-    // Each conversion needs its own config and tokenizer, even at the same bit depth.
+  const directPoly = file?.arch ? DIRECT_POLY_ARCHITECTURES[file.arch] : undefined;
+  if (directPoly) {
     const id=createHash('sha256').update(file.parts.map(p=>p.hash).join('')).digest('hex').slice(0,16);
-    return {...options,family:'nemochonk',model:'hf-'+id,context:32768,gguf_dir:dir,
-      custom_label:customLabel(basename(file.name).replace(/\.gguf$/i,''))};
-  }
-  if (file?.arch==='muse-glimmer' || file?.arch==='muse_glimmer') {
-    const id=createHash('sha256').update(file.parts.map(p=>p.hash).join('')).digest('hex').slice(0,16);
-    return {...options,family:'muse-glimmer',model:'hf-'+id,context:32768,kv:'int8',gguf_dir:dir,
-      custom_label:customLabel(basename(file.name).replace(/\.gguf$/i,''))};
+    return {
+      ...options,
+      family:directPoly.family,
+      model:'hf-'+id,
+      context:directPoly.defaultContext,
+      kv:'int8',
+      gguf_dir:dir,
+      custom_label:customLabel(basename(file.name).replace(/\.gguf$/i,'')),
+    };
   }
   const flash=file && pinFor(file);
   if(flash && ['qwen','coder','swift','gyro','unsloth'].includes(flash.family)) return {...options,family:flash.family,model:flash.model,gguf_dir:dir};

@@ -838,6 +838,28 @@ def configure_batch_telemetry_env(env: dict, cfg: dict, override: bool | None) -
         env.pop("STRATA_BATCH_TELEMETRY", None)
 
 
+def strip_kv_resident_args(args: list[str]) -> list[str]:
+    """Remove --kv-resident N / --kv-resident=N when the OS or GPU driver refuses host KV pinning."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = str(args[i])
+        if a == "--kv-resident":
+            i += 2 if (i + 1 < len(args) and not str(args[i + 1]).startswith("--")) else 1
+            continue
+        if a.startswith("--kv-resident="):
+            i += 1
+            continue
+        out.append(args[i])
+        i += 1
+    return out
+
+
+def kv_pin_refused(log_text: str) -> bool:
+    """Detect engine startup failure caused by host KV page-locking refusal alongside active VMs or memlock limits."""
+    return bool(log_text) and ("KV streaming: cannot pin" in log_text or "or run without --kv-resident" in log_text)
+
+
 class StrataEngine:
     """The resident engine: `strata --serve` reads `GEN <max_new> <ids>` lines and streams `T <id>` lines, then
     `DONE ...`.  Requests are serialized by the service's FIFO, so one pipe is enough.
@@ -1043,7 +1065,27 @@ class StrataEngine:
                 time.sleep(wait_s)
                 StrataEngine.__init__(self, exe, args, cwd, log, env, lazy, cpus, _attempt + 1, retry_args, retry_vram_args)
                 return
-            short_reason = None if timed_out else vram_fit.engine_stop_reason(start_log_text(log, log_start).splitlines())
+            start_text = "" if timed_out else start_log_text(log, log_start)
+            if not timed_out and kv_pin_refused(start_text):
+                no_kvr = strip_kv_resident_args(list(args))
+                if no_kvr != list(args):
+                    print("[strata] KV streaming could not pin host RAM alongside active workloads; starting again with the KV cache on the GPU",
+                          flush=True)
+                    try:
+                        if log:
+                            with open(log, "a", encoding="utf-8") as handle:
+                                handle.write(f"[strata] {time.strftime('%Y-%m-%d %H:%M:%S')} KV streaming could not pin host RAM "
+                                             f"(exit code {proc.returncode}); starting again without --kv-resident\n")
+                    except (OSError, TypeError):
+                        pass
+                    StrataEngine.__init__(
+                        self, exe, no_kvr, cwd, log, env, lazy, cpus, 0,
+                        strip_kv_resident_args(retry_args) if retry_args else None,
+                        strip_kv_resident_args(retry_vram_args) if retry_vram_args else None,
+                        inkling=inkling,
+                    )
+                    return
+            short_reason = None if timed_out else vram_fit.engine_stop_reason(start_text.splitlines())
             if short_reason and retry_vram_args and retry_vram_args != list(args):
                 # a card ran out of memory (the engine's own reason is in its log): one more start with no drafter, in one quiet line
                 print(f"[strata] {drafting.line('off', drafting.SHORT_OF_VRAM)}: starting again without a drafter ({short_reason})", flush=True)
@@ -4158,6 +4200,10 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
             print("[strata] This engine does not support spreading prompt cache checkpoints, so it uses its usual checkpoint policy.", flush=True)
     args = conversation_cache_min_tokens_args(args, exe or cfg.get("exe"))
     args = conversation_cache_budget_args(args, exe or cfg.get("exe"), announce)
+    attn_mode = str(cfg.get("attention_mode") or "").strip().lower()
+    if attn_mode in ("standard", "subquadratic") and "--attention" not in args and not any(str(a).startswith("--attention=") for a in args):
+        if Path(str(exe or cfg.get("exe") or "")).stem.lower() == "strata-poly" or (binary and engine_has_text(binary, b"--attention") is True):
+            args += ["--attention", attn_mode]
     return draft_costs_args(cfg, learned_profile_args(cfg, args), exe or cfg.get("exe"))
 
 

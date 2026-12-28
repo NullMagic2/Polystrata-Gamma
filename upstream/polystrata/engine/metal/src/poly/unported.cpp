@@ -43,11 +43,11 @@ void store_int8_at(const float*, int8_t*, uint16_t*, int, int, int, const long l
     unported("int8 attention cache (--kv int8 / int8k, Gemma 4)");
 }
 void attend_int8(const float*, KvInt8, KvInt8, KvInt8, int64_t, int, float*, int, float*, int, int, int, float, void*,
-                 int, int, bool, const long long*, int) {
+                 int, int, bool, const long long*, int, float*) {
     unported("int8 attention cache (--kv int8 / int8k, Gemma 4)");
 }
 void attend_int8_mixed(const float*, KvInt8, KvInt8, const uint16_t*, int64_t, int, float*, int, float*, int, int,
-                       int, float, void*, int, int, bool, const long long*, int) {
+                       int, float, void*, int, int, bool, const long long*, int, float*) {
     unported("int8 attention cache (--kv int8 / int8k, Gemma 4)");
 }
 void dequant_int8_to_f16(const int8_t*, const uint16_t*, uint16_t*, int64_t, void*) {

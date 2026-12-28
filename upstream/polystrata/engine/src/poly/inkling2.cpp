@@ -1953,6 +1953,20 @@ int Inkling2::widest() const { return std::max(n_head_ * head_dim_, (ds2_ ? 4 : 
 void Inkling2::alloc_caches() {
     ring_ = std::min(opt_.max_context, window_ + rows_);
     keep_ = std::min(window_, ring_);
+    if (subquad_requested() && !subquad_on()) {
+        std::vector<SubQuadLayerDesc> sq_layers;
+        int32_t sq_max_extent = 0;
+        for (size_t si = 0; si < slots_.size(); ++si) {
+            const Slot& s = slots_[si];
+            if (runs(s.il) && !blocks_[(size_t) s.il].swa) {
+                sq_layers.push_back({(int) si, n_head_, n_kv_, head_dim_, head_dim_, 0.0f});
+                sq_max_extent = std::max(sq_max_extent, blocks_[(size_t) s.il].extent);
+            }
+        }
+        init_subquad(sq_layers, sq_max_extent + 64);
+    }
+    const bool sq = subquad_on();
+    const int sq_ring = sq ? subquad_ring() : 0;
     const size_t row = kv_row();
     float* st = state_;
     basin_layer_of_.assign(slots_.size(), -1);
@@ -1966,6 +1980,9 @@ void Inkling2::alloc_caches() {
         if (blocks_[(size_t) s.il].swa) {
             s.keys = (uint16_t*) seq_alloc((size_t) ring_ * row, "the attention cache");
             s.vals = (uint16_t*) seq_alloc((size_t) ring_ * row, "the attention cache");
+        } else if (sq) {
+            s.keys = (uint16_t*) seq_alloc((size_t) sq_ring * row, "SubQuad near-field cache");
+            s.vals = (uint16_t*) seq_alloc((size_t) sq_ring * row, "SubQuad near-field cache");
         } else if (basinkv_on()) {
             s.keys = nullptr;
             s.vals = nullptr;
@@ -1975,6 +1992,9 @@ void Inkling2::alloc_caches() {
             s.keys = (uint16_t*) kv_alloc(row, 1);
             s.vals = (uint16_t*) kv_alloc(row, 1);
         }
+    }
+    if (sq && !basin_ml_) {
+        basin_ml_ = (float*) dmalloc(2 * (size_t) rows_ * (size_t) n_head_ * sizeof(float), "SubQuad near-field ml");
     }
     if (basinkv_on() && basin_idx > 0 && basinkvs_.empty()) {
         BasinKvConfig cfg;
@@ -2111,7 +2131,9 @@ void Inkling2::assign_scratch() {
     aoraw_ = fbuf(e);
     fc_ = fbuf(e);
     // a token's scores of the whole context, and what ink_attend() keeps beside them
-    const int64_t score_keys = basinkv_on() ? std::max<int64_t>(window_, opt_.basinkv_resident) : (int64_t) opt_.max_context;
+    const int64_t score_keys = basinkv_on() ? std::max<int64_t>(window_, opt_.basinkv_resident)
+                             : subquad_on() ? std::max<int64_t>(window_, subquad_ring())
+                                            : (int64_t) opt_.max_context;
     score_n_ = std::max(kScoreFloats, ink_attend_floats(n_head_, n_kv_, head_dim_, score_keys));
     if (scores_apart()) {   // sized for the context, not for a call's tokens: 64 MiB that both layouts share
         if (!scores_) scores_ = (float*) dmalloc(score_n_ * sizeof(float), "the attention's scores");
@@ -2805,7 +2827,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
 #if defined(STRATA_GPU_METAL)
     const bool rows_launch = false;
 #else
-    const bool rows_launch = per_row && n > 1;
+    const bool rows_launch = per_row && n > 1 && !(subquad_on() && !B.swa);
 #endif
 
     // the tokens' embeddings, normed (a picture's rows are not: whole(); step()'s rows have none)
@@ -2999,7 +3021,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
             c.dim = head_dim_;
             c.n_rel = n_rel_;
             c.taps = taps_;
-            c.ring = B.swa ? ring_ : 0;
+            c.ring = B.swa ? ring_ : (subquad_on() ? subquad_ring() : 0);
             c.kv8 = kv8_;
             c.kvq8 = kvq8_;
             c.kvq4 = kvq4_;
@@ -3050,7 +3072,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
         c.dim = head_dim_;
         c.n_rel = n_rel_;
         c.taps = taps_;
-        c.ring = B.swa ? ring_ : 0;
+        c.ring = B.swa ? ring_ : (subquad_on() ? subquad_ring() : 0);
         c.kv8 = kv8_;
         c.kvq8 = kvq8_;
         c.kvq4 = kvq4_;
@@ -3091,7 +3113,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
         c.rows = n;
         c.cache[1] = S.keys;   // and the keys and values to their caches
         c.cache[2] = S.vals;
-        c.ring = B.swa ? ring_ : 0;
+        c.ring = B.swa ? ring_ : (subquad_on() ? subquad_ring() : 0);
         c.kv8 = kv8_;
         c.kvq8 = kvq8_;
         c.kvq4 = kvq4_;
@@ -3116,8 +3138,8 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
     a.dim = head_dim_;
     a.n_rel = n_rel_;
     a.extent = B.extent;
-    a.window = B.swa ? window_ : 0;
-    a.ring = B.swa ? ring_ : 0;
+    a.window = B.swa ? window_ : (subquad_on() ? subquad_window_at(pos_ + n) : 0);
+    a.ring = B.swa ? ring_ : (subquad_on() ? subquad_ring() : 0);
     a.scale = 1.f / std::sqrt((float) head_dim_);
     a.gate = gate_;   // the output gate in the join's launch, or the flash kernel's
     a.kv8 = kv8_;
@@ -3128,10 +3150,101 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
     a.int8_dot = int8_dot_ && (n == 1 || windowed_);
     bool att_q8 = false;
     const int si_basin = slot_of(il, pass_of(il));
+    const int sq_slot = (!B.swa && subquad_on()) ? subquad_slot(si_basin) : -1;
+    if (sq_slot >= 0) {
+        if (per_row) {
+            for (int i = 0; i < n; ++i) {
+                subquad_append_d2h(rows_of_[i].seq, sq_slot, rows_of_[i].pos, 1,
+                                   k_ + (size_t) i * kv, kv, v_ + (size_t) i * kv, kv);
+            }
+        } else {
+            subquad_append_d2h(bound(), sq_slot, pos_, n, k_, kv, v_, kv);
+        }
+    }
+    const int sq_win = sq_slot >= 0 ? subquad_window_at(pos_ + n) : 0;
+    const int sq_local_win = sq_slot >= 0 ? subquad_window() : 0;
+    const int sq_ring = sq_slot >= 0 ? subquad_ring() : 0;
+    const auto run_sq_ink = [&](int seq_id, const Slot& sl, int64_t p0, int rows_n,
+                                const float* q_p, const float* r_p, const float* sk_p,
+                                const float* g_p, float* out_p) {
+#if !defined(STRATA_GPU_METAL)
+        const int64_t k0 = std::max<int64_t>(0, p0 - sq_local_win + 1);
+        const int64_t k1 = p0 + rows_n;
+        const size_t row_elems = (size_t) n_kv_ * (size_t) head_dim_;
+        bool first_span = true;
+        for (int64_t cur = k0; cur < k1;) {
+            const int64_t at_ring = cur % sq_ring;
+            const int64_t m_span = std::min<int64_t>(k1 - cur, sq_ring - at_ring);
+            InkAttn ca = a;
+            ca.q = q_p;
+            ca.r = r_p;
+            ca.sink = sk_p;
+            ca.gate = g_p;
+            ca.out = out_p;
+            ca.pos = p0;
+            ca.at = nullptr;
+            ca.room = 0;
+            ca.rows = rows_n;
+            ca.window = sq_local_win;
+            ca.ring = 0;
+            ca.keys = sl.keys + (size_t) at_ring * row_elems;
+            ca.vals = sl.vals + (size_t) at_ring * row_elems;
+            ca.chunk_ml = basin_ml_;
+            ca.chunk_start = cur;
+            ca.chunk_end = cur + m_span;
+            ca.chunk_first = first_span;
+            ca.chunk_last = false;
+            ink_attend_chunk(ca, st_);
+            first_span = false;
+            cur += m_span;
+        }
+        subquad_finish_inkling(seq_id, sq_slot, p0, rows_n, n_head_, head_dim_, a.scale,
+                               q_p, sk_p, g_p, out_p, basin_ml_);
+#else
+        (void) seq_id; (void) sl; (void) p0; (void) rows_n;
+        (void) q_p; (void) r_p; (void) sk_p; (void) g_p; (void) out_p;
+        throw std::logic_error("Inkling 2 SubQuad far-field is not supported on Metal");
+#endif
+    };
     const int bl_basin = (basinkv_on() && !basinkvs_.empty() && !B.swa && si_basin < (int) basin_layer_of_.size())
                              ? basin_layer_of_[(size_t) si_basin]
                              : -1;
-    if (bl_basin >= 0) {
+    if (sq_slot >= 0 && !per_row && pos_ + n > sq_win) {
+        run_sq_ink(bound(), S, pos_, n, q_, rr_, sink_, gate_, att_);
+    } else if (sq_slot >= 0 && per_row) {
+        const int64_t keep = pos_;
+        for (int i = 0; i < n; ++i) {
+            const Slot s = run_slot(il, i);
+            const int64_t rpos = rows_of_[i].pos;
+            const int r_sq_win = subquad_window_at(rpos + 1);
+            if (rpos + 1 > r_sq_win) {
+                run_sq_ink(rows_of_[i].seq, s, rpos, 1,
+                           q_ + (size_t) i * hq, rr_ + (size_t) i * n_head_ * n_rel_,
+                           sink_ + (size_t) i * n_head_, gate_ + (size_t) i * hq,
+                           att_ + (size_t) i * hq);
+            } else {
+                InkAttn b = a;
+                b.window = B.swa ? window_ : r_sq_win;
+                b.q = q_ + (size_t) i * hq;
+                b.r = rr_ + (size_t) i * n_head_ * n_rel_;
+                b.sink = sink_ + (size_t) i * n_head_;
+                b.keys = s.keys;
+                b.vals = s.vals;
+                b.out = att_ + (size_t) i * hq;
+                b.gate = gate_ + (size_t) i * hq;
+                b.pos = pos_ = rpos;
+                b.at = nullptr;
+                b.room = 0;
+                b.rows = 1;
+                if (n == 1) {
+                    b.q8 = xqo_;
+                    att_q8 = true;
+                }
+                ink_attend(b, st_);
+            }
+        }
+        pos_ = keep;
+    } else if (bl_basin >= 0) {
         const bool graph_cap = recording_ && !direct_;
         a.kv8 = false;
         a.kvq8 = false;
@@ -3812,6 +3925,7 @@ void Inkling2::on_keep_truncate(int64_t new_pos, int, int) {
 }
 
 bool Inkling2::can_record(int n) const {
+    if (subquad_on()) return false;
     if (!basinkv_on()) return true;
     const BasinKvPool* pool = basinkv_of(0);
     return n == 1 && pool && pool->is_using_uva();
@@ -4066,6 +4180,7 @@ void Inkling2::load_extra(const uint8_t* src, int64_t pos) {
 
 // The full slots' rows of the whole context, keys then values a slot.
 size_t Inkling2::card_row_bytes() const {
+    if (subquad_on()) return 0;
     size_t n = 0;
     for (const Slot& s : slots_) n += blocks_[(size_t) s.il].swa ? 0 : 1;
     const size_t row = basinkv_on() ? ((size_t) n_kv_ * head_dim_ * sizeof(uint16_t)) : kv_row();
@@ -4073,6 +4188,7 @@ size_t Inkling2::card_row_bytes() const {
 }
 
 void Inkling2::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
+    if (subquad_on()) { ck(cudaStreamSynchronize(cs(st_)), "save rows"); return; }
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
     ck(cudaStreamSynchronize(cs(st_)), "save rows");
@@ -4101,6 +4217,7 @@ void Inkling2::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
 }
 
 void Inkling2::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
+    if (subquad_on()) return;
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     cover(first + n);

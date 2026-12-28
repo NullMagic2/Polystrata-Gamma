@@ -87,11 +87,12 @@ inline void fdec_xor_override(int) {}
 inline void fdec_xor_warmup(int = -1) {}
 inline size_t fdec_xor_ring_scratch_floats(int, int, int = 64) { return 0; }
 inline bool fdec_xor_ring_f16(const float*, const uint16_t*, const uint16_t*, const FdecRingParams&, int, int, int,
-                              int, float, float*, size_t, float*, const float*, void*) {
+                              int, float, float*, size_t, float*, const float*, void*, const float* = nullptr,
+                              const float* = nullptr) {
     return false;
 }
 inline bool fdec_xor_ring_q8(const float*, Kvq8, Kvq8, const FdecRingParams&, int, int, int, int, float, float*,
-                             size_t, float*, const float*, void*) {
+                             size_t, float*, const float*, void*, const float* = nullptr, const float* = nullptr) {
     return false;
 }
 inline bool fdec_nvfp4(const float*, const uint8_t*, const uint8_t*, int64_t, int, const long long*, int, float*, int,
@@ -115,12 +116,14 @@ size_t fdec_xor_ring_scratch_floats(int n_head, int n, int max_splits = 64);
 /// (`gate_q` interleaved `[n, n_head, 2, 256]`, reading gate at head offset `+256`).
 bool fdec_xor_ring_f16(const float* q, const uint16_t* k_ring, const uint16_t* v_ring, const FdecRingParams& p, int n,
                        int dim, int n_head, int kv_heads, float scale, float* scratch, size_t scratch_floats,
-                       float* out, const float* gate_q, void* stream);
+                       float* out, const float* gate_q, void* stream, const float* far_out = nullptr,
+                       const float* far_ml = nullptr);
 
 /// Same as fdec_xor_ring_f16 over a ring-buffered PolyStrata Kvq8 cache (8 FP16 scales per 256-dim head).
 bool fdec_xor_ring_q8(const float* q, Kvq8 k_ring, Kvq8 v_ring, const FdecRingParams& p, int n, int dim, int n_head,
                       int kv_heads, float scale, float* scratch, size_t scratch_floats, float* out,
-                      const float* gate_q, void* stream);
+                      const float* gate_q, void* stream, const float* far_out = nullptr,
+                      const float* far_ml = nullptr);
 
 /// Opt-in XOR-swizzled Tensor Core decode over native unrotated NVFP4-G16 caches (`STRATA_POLY_FDEC_XOR=1`).
 bool fdec_nvfp4(const float* q, const uint8_t* k_nvfp4, const uint8_t* v_nvfp4, int64_t pos, int n,

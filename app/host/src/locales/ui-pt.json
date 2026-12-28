@@ -83,5 +83,11 @@
  "ui82": "URL da sua instância local ou própria do SearXNG com formato JSON ativado.",
  "ui83": "Salvar endereço",
  "ui84": "Endereço salvo",
- "ui85": "Este site bloqueia o login em navegadores embutidos. Abra uma janela real do navegador para entrar e manter sua sessão."
+ "ui85": "Este site bloqueia o login em navegadores embutidos. Abra uma janela real do navegador para entrar e manter sua sessão.",
+ "ui86": "Mecanismo de atenção",
+ "ui87": "Padrão (Completa)",
+ "ui88": "Subquadrática",
+ "ui89": "Compartilhamento de camadas (CLSA)",
+ "ui90": "Pares de 2 camadas (Recomendado)",
+ "ui91": "Grupos de 4 camadas (Experimental)"
 }

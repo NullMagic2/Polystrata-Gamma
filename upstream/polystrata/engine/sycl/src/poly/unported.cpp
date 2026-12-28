@@ -23,8 +23,8 @@
     std::_Exit(3);   // not abort(): no core and no crash handler for a kernel that is simply not written yet
 }
 
-auto strata::poly::attend_int8(float const*, strata::poly::KvInt8, strata::poly::KvInt8, strata::poly::KvInt8, long, int, float*, int, float*, int, int, int, float, void*, int, int, bool, long long const*, int) -> void { strata_poly_sycl_unported("poly::attend_int8"); }
-auto strata::poly::attend_int8_mixed(float const*, strata::poly::KvInt8, strata::poly::KvInt8, unsigned short const*, long, int, float*, int, float*, int, int, int, float, void*, int, int, bool, long long const*, int) -> void { strata_poly_sycl_unported("poly::attend_int8_mixed"); }
+auto strata::poly::attend_int8(float const*, strata::poly::KvInt8, strata::poly::KvInt8, strata::poly::KvInt8, long, int, float*, int, float*, int, int, int, float, void*, int, int, bool, long long const*, int, float*) -> void { strata_poly_sycl_unported("poly::attend_int8"); }
+auto strata::poly::attend_int8_mixed(float const*, strata::poly::KvInt8, strata::poly::KvInt8, unsigned short const*, long, int, float*, int, float*, int, int, int, float, void*, int, int, bool, long long const*, int, float*) -> void { strata_poly_sycl_unported("poly::attend_int8_mixed"); }
 auto strata::poly::attend_seqs(strata::poly::AttnSeqs const&, int, int, int, float, void*) -> void { strata_poly_sycl_unported("poly::attend_seqs"); }
 auto strata::poly::attend_seqs_plan(strata::poly::AttnSeqs&, float*, unsigned long, int, int, int, int) -> bool { strata_poly_sycl_unported("poly::attend_seqs_plan"); }
 auto strata::poly::attend_split_floats(int, int, int, int) -> size_t { strata_poly_sycl_unported("poly::attend_split_floats"); }

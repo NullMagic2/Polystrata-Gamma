@@ -204,20 +204,31 @@ void Laguna::load_layer(int il) {
 
 // The caches: a full layer keeps a row a position, a window layer a ring of the rows a call can read (Flint's).
 void Laguna::alloc_caches() {
+    if (subquad_requested() && !subquad_on()) {
+        std::vector<SubQuadLayerDesc> sq;
+        for (int il = 0; il < (int) blocks_.size(); ++il)
+            if (runs(il) && !blocks_[(size_t) il].swa)
+                sq.push_back({il, blocks_[(size_t) il].n_head, n_kv_, head_dim_, head_dim_, 0.0f});
+        init_subquad(sq);
+    }
     ring_ = window_ > 0 ? std::min(opt_.max_context, window_ + rows_) : 0;
     keep_ = std::min(window_, ring_);
+    const bool sq = subquad_on();
+    const int sq_ring = sq ? subquad_ring() : 0;
+    const int score_ctx = sq ? std::min(opt_.max_context, std::max({ring_, sq_ring, 1})) : opt_.max_context;
     const bool q8 = opt_.kv_format == KvFmt::kQ8_0;
     const size_t row = (size_t) n_kv_ * head_dim_;
     const size_t scale_row = (size_t) n_kv_ * (head_dim_ / 32) * sizeof(uint16_t);   // a Q8_0 block's scale
     if (q8) std::fprintf(stderr, "strata-poly: q8_0 KV cache: %zu bytes a row\n", row + scale_row);
     size_t rings = 0, codes = 0, scales = 0;
     for (int il = 0; il < (int) blocks_.size(); ++il) {
-        if (!runs(il) || !blocks_[(size_t) il].swa) continue;
+        if (!runs(il) || (!blocks_[(size_t) il].swa && !sq)) continue;
+        const size_t rlen = (size_t) (blocks_[(size_t) il].swa ? ring_ : sq_ring);
         if (q8) {
-            codes += 2 * (size_t) ring_ * row;
-            scales += 2 * (size_t) ring_ * scale_row;
+            codes += 2 * rlen * row;
+            scales += 2 * rlen * scale_row;
         } else {
-            rings += 2 * (size_t) ring_ * row;
+            rings += 2 * rlen * row;
         }
     }
     uint8_t* rc = codes ? (uint8_t*) seq_alloc(codes, "the attention cache") : nullptr;
@@ -226,21 +237,22 @@ void Laguna::alloc_caches() {
     for (int il = 0; il < (int) blocks_.size(); ++il) {
         Block& B = blocks_[(size_t) il];
         if (!runs(il)) continue;
-        if (B.swa) {
+        if (B.swa || sq) {
+            const size_t rlen = (size_t) (B.swa ? ring_ : sq_ring);
             if (q8) {
                 B.k_codes = (int8_t*) rc;
-                rc += (size_t) ring_ * row;
+                rc += rlen * row;
                 B.k_scales = (uint16_t*) rs;
-                rs += (size_t) ring_ * scale_row;
+                rs += rlen * scale_row;
                 B.v_codes = (int8_t*) rc;
-                rc += (size_t) ring_ * row;
+                rc += rlen * row;
                 B.v_scales = (uint16_t*) rs;
-                rs += (size_t) ring_ * scale_row;
+                rs += rlen * scale_row;
             } else {
                 B.keys = kv;
-                kv += ring_ * row;
+                kv += rlen * row;
                 B.vals = kv;
-                kv += ring_ * row;
+                kv += rlen * row;
             }
         } else if (q8) {
             B.k_codes = (int8_t*) kv_alloc(row, 1);
@@ -252,12 +264,15 @@ void Laguna::alloc_caches() {
             B.vals = (uint16_t*) kv_alloc(row * sizeof(uint16_t), 1);
         }
     }
-    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) max_head_ * opt_.max_context), 1, (size_t) rows_);
+    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) max_head_ * score_ctx), 1, (size_t) rows_);
 }
 
 // Per-token buffers hold rows_ tokens, row after row, sized for the layer with the most query heads.
 void Laguna::assign_scratch() {
     const size_t n = (size_t) rows_, heads = n * max_head_ * head_dim_, kv = n * n_kv_ * head_dim_;
+    const int score_ctx = subquad_on()
+                              ? std::min(opt_.max_context, std::max({window_ + rows_, subquad_ring(), 1}))
+                              : opt_.max_context;
     qraw_ = fbuf(heads);
     q_ = fbuf(heads);
     kraw_ = fbuf(kv);
@@ -265,7 +280,7 @@ void Laguna::assign_scratch() {
     v_ = fbuf(kv);
     att_ = fbuf(heads);
     gate_ = fbuf(n * max_gate_);
-    score_n_ = (size_t) chunk_ * max_head_ * opt_.max_context;
+    score_n_ = (size_t) chunk_ * max_head_ * score_ctx;
     score_ = fbuf(score_n_);
     if (rows_ >= kStageRows) awork_ = fbuf(heads + heads / 2 + 1 + 3 * n * max_head_);   // a prompt batch's attention
     if (rows_ >= kStageRows && opt_.kv_format == KvFmt::kQ8_0) {
@@ -277,6 +292,7 @@ void Laguna::assign_scratch() {
 // A sequence's rows are the full layers': a window layer's are part of its state (save_layer()).  Under --kv q8_0
 // a row is its codes and, in a second array, a scale every 32 of them, saved one after the other.
 size_t Laguna::card_row_bytes() const {
+    if (subquad_on()) return 0;
     const bool q8 = opt_.kv_format == KvFmt::kQ8_0;
     const size_t code_row = (size_t) n_kv_ * head_dim_ * (q8 ? 1 : sizeof(uint16_t));
     const size_t scale_row = q8 ? (size_t) n_kv_ * (head_dim_ / 32) * sizeof(uint16_t) : 0;
@@ -287,6 +303,7 @@ size_t Laguna::card_row_bytes() const {
 }
 
 void Laguna::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
+    if (subquad_on()) { ck(cudaStreamSynchronize(cs(st_)), "save rows"); return; }
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
     ck(cudaStreamSynchronize(cs(st_)), "save rows");
@@ -316,6 +333,7 @@ void Laguna::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
 }
 
 void Laguna::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
+    if (subquad_on()) return;
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     cover(first + n);
@@ -427,27 +445,36 @@ void Laguna::load_extra(const uint8_t* src, int64_t pos) {
 
 // The recordings of a full layer's head are numbered by the rows they are sized for; a window layer's never
 // reads more than its window.
-int Laguna::head_key(int il, int n) const { return blocks_[(size_t) il].swa ? 0 : room_key(n); }
+int Laguna::head_key(int il, int n) const {
+    if (blocks_[(size_t) il].swa) return 0;
+    if (subquad_on()) return (pos_ + n > subquad_window_at(pos_ + n)) ? 31 : room_key(n);
+    return room_key(n);
+}
 
 // A side of a layer's cache: a full layer's at the positions, a window layer's at their places in the ring.
 void Laguna::store(const float* x, const Block& B, int64_t pos, int n, bool value) {
     const int width = n_kv_ * head_dim_;
+    const int rlen = B.swa ? ring_ : (subquad_on() ? subquad_ring() : 0);
     if (opt_.kv_format == KvFmt::kQ8_0) {
         int8_t* codes = value ? B.v_codes : B.k_codes;
         uint16_t* scales = value ? B.v_scales : B.k_scales;
-        if (recording_) return store_q8_at(x, codes, scales, width, at_, n, B.swa ? ring_ : 0, st_);
-        if (!B.swa) return store_q8(x, codes, scales, width, pos, n, st_);
-        const int at = (int) (pos % ring_), head = std::min(n, ring_ - at);
-        store_q8(x, codes, scales, width, at, head, st_);
-        if (head < n) store_q8(x + (size_t) head * width, codes, scales, width, 0, n - head, st_);
+        if (recording_) return store_q8_at(x, codes, scales, width, at_, n, rlen, st_);
+        if (rlen <= 0) return store_q8(x, codes, scales, width, pos, n, st_);
+        for (int off = 0; off < n;) {
+            const int at = (int) ((pos + off) % rlen), head = std::min(n - off, rlen - at);
+            store_q8(x + (size_t) off * width, codes, scales, width, at, head, st_);
+            off += head;
+        }
         return;
     }
     uint16_t* cache = value ? B.vals : B.keys;
-    if (recording_) return store_f16_at(x, cache, width, at_, n, B.swa ? ring_ : 0, st_);
-    if (!B.swa) return store_f16(x, cache, width, pos, n, st_);
-    const int at = (int) (pos % ring_), head = std::min(n, ring_ - at);
-    store_f16(x, cache, width, at, head, st_);
-    if (head < n) store_f16(x + (size_t) head * width, cache, width, 0, n - head, st_);
+    if (recording_) return store_f16_at(x, cache, width, at_, n, rlen, st_);
+    if (rlen <= 0) return store_f16(x, cache, width, pos, n, st_);
+    for (int off = 0; off < n;) {
+        const int at = (int) ((pos + off) % rlen), head = std::min(n - off, rlen - at);
+        store_f16(x + (size_t) off * width, cache, width, at, head, st_);
+        off += head;
+    }
 }
 
 // A head's norm and its turn, the layer's kind: a full layer of a scaled file by YaRN, else plain RoPE.
@@ -473,6 +500,8 @@ void Laguna::gate(const Block& B, int n) {
 // each head's softmax over the rows (no sinks); the gate; the output matrix.
 void Laguna::attn(Block& B, int64_t pos, int n) {
     if (rows_of_) return attn_rows(B, n);
+    const int il = (int) (&B - blocks_.data());
+    const int sq_slot = (!B.swa && subquad_on()) ? subquad_slot(il) : -1;
     const long long* at = recording_ ? at_ : nullptr;   // a recorded launch: the tokens from what at_ holds
     const long long* rot = at ? at + 1 : nullptr;       // and the turn each of them is given, read there too
     const int heads = B.n_head;
@@ -484,8 +513,11 @@ void Laguna::attn(Block& B, int64_t pos, int n) {
     lin(B.wg, xn_, gate_, n, xq_);
     store(k_, B, pos, n, false);
     store(v_, B, pos, n, true);
+    if (sq_slot >= 0) subquad_append_d2h(bound_, sq_slot, pos, n, k_, n_kv_ * head_dim_, v_, n_kv_ * head_dim_);
     const float scale = 1.f / std::sqrt((float) head_dim_);
-    const int window = B.swa ? window_ : 0, ring = B.swa ? ring_ : 0;
+    const int window = B.swa ? window_ : (sq_slot >= 0 ? subquad_window_at(pos + n) : 0);
+    const int ring = B.swa ? ring_ : (sq_slot >= 0 ? subquad_ring() : 0);
+    float* near_ml = (sq_slot >= 0 && pos + n > window) ? subquad_near_ml() : nullptr;
     const bool q8 = opt_.kv_format == KvFmt::kQ8_0;
     const Kvq8 kq = q8 ? Kvq8{B.k_codes, B.k_scales} : Kvq8{};
     const Kvq8 vq = q8 ? Kvq8{B.v_codes, B.v_scales} : Kvq8{};
@@ -493,18 +525,20 @@ void Laguna::attn(Block& B, int64_t pos, int n) {
         attend_batch(blas_, q_, q8 ? nullptr : B.keys, q8 ? nullptr : B.vals, pos, n, score_, score_n_, awork_,
                      att_, head_dim_, heads, n_kv_, scale, st_, window, ring, false, kq, vq,
                      q8 ? (uint16_t*) q8w_ : nullptr, q8 ? (uint16_t*) q8w_ + work_halves_ : nullptr,
-                     q8 ? work_halves_ : 0);
+                     q8 ? work_halves_ : 0, nullptr, near_ml);
     else
         attend(q_, q8 ? nullptr : B.keys, q8 ? nullptr : B.vals, pos, n, score_, chunk_, att_, head_dim_, heads, n_kv_,
                scale, st_, window, ring, false, at,
-               !at ? 0 : B.swa ? std::min(window_ + n - 1, opt_.max_context) : room(n), score_n_, kq, vq);
+               !at ? 0 : window > 0 ? std::min(window + n - 1, opt_.max_context) : room(n), score_n_, kq, vq,
+               nullptr, 0, near_ml);
+    if (near_ml) subquad_merge_far(bound_, sq_slot, pos, n, heads, head_dim_, head_dim_, scale, q_, att_, near_ml);
     gate(B, n);
     lin(B.wo, att_, ao_, n);
 }
 
-// step()'s rows, each of its own sequence: the products for all of them at once, and a row at a time the turn (it
-// takes one position and counts on from it), the stored keys and values and the attention, in the row's sequence.
 void Laguna::attn_rows(Block& B, int n) {
+    const int il = (int) (&B - blocks_.data());
+    const int sq_slot = (!B.swa && subquad_on()) ? subquad_slot(il) : -1;
     const int heads = B.n_head;
     lin(B.wq, xn_, qraw_, n, xq_);
     lin(B.wk, xn_, kraw_, n, xq_);
@@ -512,10 +546,11 @@ void Laguna::attn_rows(Block& B, int n) {
     lin(B.wg, xn_, gate_, n, xq_);
     const float scale = 1.f / std::sqrt((float) head_dim_);
     const size_t kv = (size_t) n_kv_ * head_dim_, hq = (size_t) heads * head_dim_;
-    const int window = B.swa ? window_ : 0, ring = B.swa ? ring_ : 0;
+    const int ring = B.swa ? ring_ : (sq_slot >= 0 ? subquad_ring() : 0);
     const bool q8 = opt_.kv_format == KvFmt::kQ8_0;
     for (int i = 0; i < n; ++i) {
         const Row& r = rows_of_[i];
+        const int window = B.swa ? window_ : (sq_slot >= 0 ? subquad_window_at(r.pos + 1) : 0);
         const long long* ai = at_ + 2 * i;
         rope_heads(B, qraw_ + i * hq, B.q_norm, q_ + i * hq, heads, 0, 1, ai + 1);
         rope_heads(B, kraw_ + i * kv, B.k_norm, k_ + i * kv, n_kv_, 0, 1, ai + 1);
@@ -532,12 +567,16 @@ void Laguna::attn_rows(Block& B, int n) {
             store_f16_at(k_ + i * kv, kch, (int) kv, ai, 1, ring, st_);
             store_f16_at(v_ + i * kv, vch, (int) kv, ai, 1, ring, st_);
         }
+        if (sq_slot >= 0) subquad_append_d2h(r.seq, sq_slot, r.pos, 1, k_ + i * kv, (int) kv, v_ + i * kv, (int) kv);
         const int64_t keep = pos_;
         pos_ = r.pos;
-        const int sized = B.swa ? std::min(window_, opt_.max_context) : room(1);
+        const int sized = window > 0 ? std::min(window, opt_.max_context) : room(1);
         pos_ = keep;
+        float* near_ml = (sq_slot >= 0 && r.pos + 1 > window) ? subquad_near_ml() : nullptr;
         attend(q_ + i * hq, kch, vch, r.pos, 1, score_, chunk_, att_ + i * hq, head_dim_, heads, n_kv_, scale, st_,
-               window, ring, false, ai, sized, score_n_, kq, vq);
+               window, ring, false, ai, sized, score_n_, kq, vq, nullptr, 0, near_ml);
+        if (near_ml) subquad_merge_far(r.seq, sq_slot, r.pos, 1, heads, head_dim_, head_dim_, scale,
+                                       q_ + i * hq, att_ + i * hq, near_ml);
     }
     gate(B, n);
     lin(B.wo, att_, ao_, n);

@@ -8,6 +8,7 @@ import {groupedModelFiles, checkHeader} from './hugging-face.mjs';
 import {readGGUF} from './gguf.mjs';
 import {nemoKFile, nemoKGguf} from './model-resources.mjs';
 import {customLabel} from './local-models.mjs';
+import {DIRECT_POLY_ARCHITECTURES} from './model-capabilities.mjs';
 
 const entries = dir => readdir(dir, {withFileTypes:true}).catch(() => []);
 const unsupported = 'This model is not supported by the installed engine.';
@@ -80,9 +81,9 @@ export async function studioSelection(id, control, options) {
     tensors+=tensorCount;
   }
   if (expected!=null && tensors!==expected) throw new Error('Some parts of this model are missing.');
-  const args={gguf_dir:paths[0],custom_label:customLabel(name),context:32768,kv:'int8',vision:'no',loadAfter:false};
-  if (arch==='nemochonk') return {...args,family:'nemochonk',model:'studio-'+id};
-  if (arch==='muse-glimmer' || arch==='muse_glimmer') return {...args,family:'muse-glimmer',model:'studio-'+id};
+  const direct = DIRECT_POLY_ARCHITECTURES[arch];
+  const args={gguf_dir:paths[0],custom_label:customLabel(name),context:direct?.defaultContext ?? 32768,kv:'int8',vision:'no',loadAfter:false};
+  if (direct) return {...args,family:direct.family,model:'studio-'+id};
   const pick=await compatiblePick(path=>control.importPlan(path),paths[0]);
   return {...args,family:pick.family,model:pick.model};
 }
@@ -100,16 +101,15 @@ async function compatiblePick(preview,path) {
 export async function studioLibrary(preview, options) {
   const rows=[];
   for (const {id,arch,name,bytes,paths} of await studioModels(options)) {
-    const nemo=arch==='nemochonk';
-    const muse=arch==='muse-glimmer' || arch==='muse_glimmer';
-    const pick=nemo ? {family:arch,model:'studio-'+id} :
-      muse ? {family:'muse-glimmer',model:'studio-'+id} :
+    const direct = DIRECT_POLY_ARCHITECTURES[arch];
+    const nemo = arch==='nemochonk';
+    const pick = direct ? {family:direct.family,model:'studio-'+id} :
       await compatiblePick(preview,paths[0]).catch(()=>null);
     if (!pick) continue;
-    const nemoK=nemo && (nemoKFile(name) || nemoKGguf(paths[0]));
+    const nemoK=nemo && (nemoKGguf(paths[0]) || nemoKFile(name));
     rows.push({model:pick.family+'-studio-'+id,model_name:name,display_name:customLabel(name),
       base_family:pick.family,base_model:pick.model,custom:true,custom_bytes:bytes,diskGb:bytes/2**30,
-      ready:true,context:32768,images:'off',nemoK,studioId:id});
+      ready:true,context:direct?.defaultContext ?? 32768,images:'off',nemoK,studioId:id});
   }
   return rows;
 }

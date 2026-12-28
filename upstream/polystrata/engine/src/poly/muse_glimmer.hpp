@@ -156,6 +156,7 @@ private:
     bool df2_early_commit_ = false;
     bool df2_ring_dirty_ = false;
     bool df2_in_replay_ = false;
+    bool h_df2_ring_pageable_ = false;
 };
 
 }  // namespace strata::poly

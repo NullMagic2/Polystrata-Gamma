@@ -4,9 +4,9 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import { readGGUF } from './gguf.mjs';
-const ARCHITECTURES=new Set(['qwen2','qwen2moe','qwen3','qwen3moe','qwen3next','qwen35','qwen35moe','qwen4exp','llama','gemma','gemma2','gemma3','phi3','inkling2','inkling2_loop','hy4','hy4flash','muse-glimmer','muse_glimmer','nemochonk']);
+const ARCHITECTURES=new Set(['qwen2','qwen2moe','qwen3','qwen3moe','qwen3next','qwen35','qwen35moe','clover_moe','qwen4exp','llama','gemma','gemma2','gemma3','gemma4','phi3','inkling2','inkling2_loop','hy4','hy4flash','muse-glimmer','muse_glimmer','nemochonk','glm5-next','glm5next','glm_moe_dsa','deepseek4','deepseek_v2','lfm2moe','flint','kolibri1','laguna']);
 /** Architectures only PolyStrata's own engines run (the other names above are also read by the llama-server route): their GGUF metadata keys can differ, so a missing size key falls back to a plain default instead of refusing a file the engine reads. */
-const ENGINE_ARCHITECTURES=new Set(['qwen4exp','qwen35moe','inkling2','inkling2_loop','hy4','hy4flash','muse-glimmer','muse_glimmer','nemochonk']);
+const ENGINE_ARCHITECTURES=new Set(['qwen4exp','qwen35moe','clover_moe','gemma4','inkling2','inkling2_loop','hy4','hy4flash','muse-glimmer','muse_glimmer','nemochonk','glm5-next','glm5next','glm_moe_dsa','deepseek4','deepseek_v2','lfm2moe','flint','kolibri1','laguna']);
 const STRATA_MAGIC=Buffer.from([0x53,0x54,0x52,0x41,0x54,0x41,0x00,0x01]);
 export const STRATA_MIN_BYTES=32;
 /** A name the person sees: printable characters only, no path separators, at most 160 characters. */
@@ -53,7 +53,7 @@ export function inspectLocalModel(input){
  const bytes=files.reduce((sum,f)=>sum+f.bytes,0),name=clean(m['general.name'])||basename(file).replace(/-00001-of-\d{5}/,'').replace(/\.gguf$/i,''),quant=QUANTS[m['general.file_type']]??'GGUF';
  const id=`local-${createHash('sha256').update(file).digest('hex').slice(0,24)}`,gb=bytes/1024**3;
  const local={path:file,files,architecture:arch,hasChatTemplate:!!m['tokenizer.chat_template'],contextLength:context,shards:count,metadataSignature:createHash('sha256').update(JSON.stringify(m)).digest('hex')};
- const variant={id,name,family:'Local models',quant,label:`${name} · ${quant}`,params:parameters>=1e9?`${(parameters/1e9).toFixed(1)}B`:`${Math.round(parameters/1e6)}M`,blurb:'Local model. Engine compatibility is checked when loading.',role:'option',tier:'local',ramClass:{minGb:gb+2,maxGb:gb+6,label:'From GGUF metadata'},diskGb:gb,downloadGb:0,contextMax:Math.min(context,1048576),layerCount:layers,experts,kvKbPerToken:layers*kvHeads*(keyLength+valueLength)/1024,hasDraft:false,kvModes:['INT8','FP16'],tags:['local'],source:{repo:'local',file:basename(file),bytes},local};
+ const variant={id,name,family:'Local models',quant,label:`${name} · ${quant}`,params:parameters>=1e9?`${(parameters/1e9).toFixed(1)}B`:`${Math.round(parameters/1e6)}M`,blurb:'Local model. Engine compatibility is checked when loading.',role:'option',tier:'local',ramClass:{minGb:gb+2,maxGb:gb+6,label:'From GGUF metadata'},diskGb:gb,downloadGb:0,contextMax:Math.min(context,16777216),layerCount:layers,experts,kvKbPerToken:layers*kvHeads*(keyLength+valueLength)/1024,hasDraft:false,kvModes:['INT8','FP16'],tags:['local'],source:{repo:'local',file:basename(file),bytes},local};
  return {variant,files:names,warnings:[...(local.hasChatTemplate?[]:['No chat template was declared. Response formatting depends on the engine.']),'Memory is estimated from metadata; engine support and actual allocation are checked when loading.']};
 }
 /** The name a person gives a custom build (sent to setup as --custom-label): a short printable string, never a path. Empty or not a string: undefined. */

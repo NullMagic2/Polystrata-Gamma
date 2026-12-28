@@ -47,6 +47,10 @@
 #include "strata/poly/kernels.hpp"
 #include "strata/poly/vram_budget.hpp"
 #include "strata/poly/vmm_rollback.hpp"
+#if defined(STRATA_HAVE_SUBQUAD)
+#include "strata_subquad.h"
+#include "subquad_gpu.hpp"
+#endif
 #if defined(STRATA_POLY_HAS_STACK_LIMIT)
 #include "poly_stack_limit.hpp"
 #else
@@ -1484,9 +1488,502 @@ void step_way_took(const Engine* e, int r, bool halves, double ms) {
         (st.way[1][r].n >= kFirst && st.way[0][r].n >= kFirst) ? (st.way[1][r].ms < st.way[0][r].ms) : halves;
 }
 
+#if defined(STRATA_HAVE_SUBQUAD)
+std::mutex& subquad_gpu_map_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+struct SubQuadRuntimeMeta {
+    SubQuadGpuPool* gpu = nullptr;
+    int min_seq_len = 8192;
+    int user_top_k_pages = 0;
+    int anchor_pages = 16;
+    int draft_sq_slot = -1;
+};
+
+std::unordered_map<const SubQuadEngine*, SubQuadRuntimeMeta>& subquad_gpu_map() {
+    static std::unordered_map<const SubQuadEngine*, SubQuadRuntimeMeta> mp;
+    return mp;
+}
+
+SubQuadRuntimeMeta find_subquad_meta(const SubQuadEngine* eng) noexcept {
+    if (!eng) return {};
+    std::lock_guard<std::mutex> lk(subquad_gpu_map_mutex());
+    auto it = subquad_gpu_map().find(eng);
+    return it == subquad_gpu_map().end() ? SubQuadRuntimeMeta{} : it->second;
+}
+
+SubQuadGpuPool* find_subquad_gpu(const SubQuadEngine* eng) noexcept {
+    return find_subquad_meta(eng).gpu;
+}
+#endif
+
 }  // namespace
 
 Engine::Engine() = default;
+
+int Engine::subquad_window_at(int64_t end_pos) const noexcept {
+    if (!subquad_) return 0;
+#if defined(STRATA_HAVE_SUBQUAD)
+    const SubQuadRuntimeMeta meta = find_subquad_meta(subquad_);
+    if (end_pos <= (int64_t) meta.min_seq_len) {
+        return std::max(subquad_window_, meta.min_seq_len);
+    }
+#else
+    (void) end_pos;
+#endif
+    return subquad_window_;
+}
+
+void Engine::destroy_subquad() noexcept {
+#if defined(STRATA_HAVE_SUBQUAD)
+    if (subquad_) {
+        SubQuadGpuPool* gp = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(subquad_gpu_map_mutex());
+            auto it = subquad_gpu_map().find(subquad_);
+            if (it != subquad_gpu_map().end()) {
+                gp = it->second.gpu;
+                subquad_gpu_map().erase(it);
+            }
+        }
+        if (gp) subquad_gpu_destroy(gp);
+        strata_subquad_destroy(subquad_);
+        subquad_ = nullptr;
+    }
+#else
+    subquad_ = nullptr;
+#endif
+    subquad_window_ = 0;
+    subquad_ring_ = 0;
+    subquad_slot_of_.clear();
+}
+
+void Engine::subquad_truncate_trunk(int seq_id, int64_t new_len) noexcept {
+#if defined(STRATA_HAVE_SUBQUAD)
+    if (!subquad_) return;
+    const SubQuadRuntimeMeta meta = find_subquad_meta(subquad_);
+    const int clamped = (int) std::max<int64_t>(0, new_len);
+    if (meta.gpu) subquad_gpu_truncate_trunk(meta.gpu, seq_id, clamped);
+    const int64_t gpu_len = meta.gpu ? (int64_t) subquad_gpu_seq_len(meta.gpu, seq_id, 0) : 0;
+    const int32_t host_len = (int32_t) std::max<int64_t>(0, new_len - gpu_len);
+    (void) strata_subquad_truncate(subquad_, (int32_t) seq_id, host_len);
+#else
+    (void) seq_id; (void) new_len;
+#endif
+}
+
+void Engine::subquad_truncate_draft(int seq_id, int64_t new_len) noexcept {
+#if defined(STRATA_HAVE_SUBQUAD)
+    if (!subquad_) return;
+    const SubQuadRuntimeMeta meta = find_subquad_meta(subquad_);
+    if (meta.draft_sq_slot < 0) return;
+    const int clamped = (int) std::max<int64_t>(0, new_len);
+    if (meta.gpu) subquad_gpu_truncate_layer(meta.gpu, seq_id, meta.draft_sq_slot, clamped);
+#else
+    (void) seq_id; (void) new_len;
+#endif
+}
+
+void Engine::init_subquad(const std::vector<SubQuadLayerDesc>& layers, int min_local_window) {
+    if (subquad_ || !subquad_requested() || layers.empty()) return;
+#if !defined(STRATA_HAVE_SUBQUAD)
+    (void) min_local_window;
+    throw std::runtime_error("SubQuad S2 attention is not compiled into this build");
+#else
+    const int max_rows = std::max({buf_rows_, rows_, opt_.window, 1});
+    int win = std::max({256, opt_.subquad_local_window, min_local_window});
+    win = (win + 15) & ~15;
+    if (opt_.max_context > 0) win = std::min(win, opt_.max_context);
+
+    const int n_seqs_est = std::max(1, opt_.batch + 1);
+    const bool kv_is_8bit = (opt_.kv_format == KvFmt::kQ8_0 || opt_.kv_format == KvFmt::kQ4_0 ||
+                             opt_.kv_format == KvFmt::kInt8);
+    size_t full_kv_row_bytes = 0;
+    size_t q4_row_bytes = 0;
+    for (const SubQuadLayerDesc& d : layers) {
+        const int vd = d.v_dim > 0 ? d.v_dim : d.k_dim;
+        if (kv_is_8bit) {
+            full_kv_row_bytes += (size_t) d.n_kv * (size_t) (d.k_dim + vd + ((d.k_dim + vd + 31) / 32) * 2);
+        } else {
+            full_kv_row_bytes += (size_t) d.n_kv * (size_t) (d.k_dim + vd) * sizeof(uint16_t);
+        }
+        const int kb = (d.k_dim + 31) / 32;
+        const int vb = (vd + 31) / 32;
+        q4_row_bytes += (size_t) d.n_kv * (size_t) (kb + vb) * 20u + (size_t) d.n_kv * 52u;
+    }
+
+    int auto_min_seq = 32768;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    {
+        size_t free_vram = 0, total_vram = 0;
+        if (cudaMemGetInfo(&free_vram, &total_vram) == cudaSuccess && free_vram > 0 && full_kv_row_bytes > 0) {
+            const size_t q4_need = (opt_.max_context > 49152) ? ((size_t) opt_.max_context * q4_row_bytes) : 0;
+            const size_t headroom = free_vram * 3 / 10;
+            const size_t usable = (free_vram > q4_need + headroom) ? (free_vram - q4_need - headroom) : (free_vram / 8);
+            const size_t ring_budget = usable / (size_t) (2 * n_seqs_est);
+            const size_t est_tok = ring_budget / full_kv_row_bytes;
+            auto_min_seq = (int) ((std::clamp<size_t>(est_tok, 8192, 49152) / 1024) * 1024);
+        } else {
+            (void) cudaGetLastError();
+        }
+    }
+#endif
+
+    int min_seq = auto_min_seq;
+    bool explicit_subquad_override = (opt_.subquad_local_window > 0) || (opt_.subquad_top_k > 0);
+    const char* min_seq_env = std::getenv("STRATA_SUBQUAD_MIN_SEQ");
+    if (min_seq_env && *min_seq_env) {
+        char* endp = nullptr;
+        const long parsed = std::strtol(min_seq_env, &endp, 10);
+        if (endp != min_seq_env && parsed >= 0) {
+            min_seq = (int) std::min<long>(parsed, 1 << 24);
+            explicit_subquad_override = true;
+        }
+    } else if (opt_.subquad_local_window > 0 && opt_.subquad_local_window < 1024) {
+        min_seq = win;
+    }
+
+    // Zellige SubQuad S2 short/medium-context split: if the entire session max_context fits within min_subq_seq_len
+    // and no explicit override was requested, run 100% native dense GPU FlashAttention with zero overhead.
+    if (!explicit_subquad_override && opt_.max_context > 0 && opt_.max_context <= std::max(win, min_seq)) {
+        std::fprintf(stderr,
+                     "strata-poly: SubQuad S2 dense split active (max_context=%d <= min_subq_seq_len=%d; "
+                     "running exact dense GPU FlashAttention with zero overhead)\n",
+                     opt_.max_context, std::max(win, min_seq));
+        return;
+    }
+
+    subquad_window_ = win;
+    min_seq = std::max(win, (min_seq + 15) & ~15);
+    if (opt_.max_context > 0) min_seq = std::min(min_seq, opt_.max_context);
+
+    const int ring_base = std::max(win, min_seq);
+    subquad_ring_ = opt_.max_context > 0
+                        ? std::min(opt_.max_context, ring_base + max_rows + 64)
+                        : (ring_base + max_rows + 64);
+
+    int max_il = -1;
+    int max_n_head = 1, max_hq = 1, max_hv = 1, max_kv_k = 1, max_kv_v = 1;
+    std::vector<SubQuadLayerSpecEx> specs;
+    specs.reserve(layers.size());
+    for (const SubQuadLayerDesc& d : layers) {
+        max_il = std::max(max_il, d.il);
+        const int vd = d.v_dim > 0 ? d.v_dim : d.k_dim;
+        max_n_head = std::max(max_n_head, d.n_head);
+        max_hq = std::max(max_hq, d.n_head * d.k_dim);
+        max_hv = std::max(max_hv, d.n_head * vd);
+        max_kv_k = std::max(max_kv_k, d.n_kv * d.k_dim);
+        max_kv_v = std::max(max_kv_v, d.n_kv * vd);
+        SubQuadLayerSpecEx sp{};
+        sp.num_q_heads = d.n_head;
+        sp.num_kv_heads = d.n_kv;
+        sp.k_dim = d.k_dim;
+        sp.v_dim = vd;
+        sp.logit_softcap = d.softcap;
+        specs.push_back(sp);
+    }
+    subquad_slot_of_.assign((size_t) (max_il + 1), -1);
+    for (size_t i = 0; i < layers.size(); ++i) {
+        if (layers[i].il >= 0) subquad_slot_of_[(size_t) layers[i].il] = (int) i;
+    }
+
+    SubQuadConfig cfg{};
+    strata_subquad_default_config(&cfg);
+    cfg.num_layers = (int32_t) specs.size();
+    cfg.max_seqs = std::max(1, opt_.batch + 1);
+    if (opt_.subquad_top_k > 0) {
+        cfg.top_k_pages = std::max<int32_t>(16, (opt_.subquad_top_k + cfg.page_size - 1) / cfg.page_size);
+    }
+    std::string qm = opt_.subquad_kv_quant;
+    for (char& c : qm) c = (char) std::tolower((unsigned char) c);
+    if (qm == "fp16" || qm == "f16") cfg.host_quant = STRATA_SUBQUAD_QUANT_FP16;
+    else if (qm == "int8" || qm == "q8" || qm == "q8_0") cfg.host_quant = STRATA_SUBQUAD_QUANT_INT8;
+    else if (qm == "wht_int4" || qm == "int4" || qm == "q4" || qm == "q4_0") cfg.host_quant = STRATA_SUBQUAD_QUANT_WHT_INT4;
+    else cfg.host_quant = STRATA_SUBQUAD_QUANT_AUTO;
+    cfg.num_threads = opt_.threads;
+    cfg.min_free_ram_bytes = host_min_free_bytes_;
+
+    subquad_ = strata_subquad_create_ex(&cfg, specs.data());
+    if (!subquad_) throw std::runtime_error("SubQuad S2: failed to initialize Rust SubQuadEngine");
+
+    std::string idx_path = opt_.subquad_indexer;
+    if (idx_path.empty() && !opt_.model.empty()) {
+        std::error_code ec;
+        const std::filesystem::path dir = std::filesystem::path(opt_.model).parent_path();
+        for (const char* cand : {"subquad_indexer.safetensors", "visit_indexer.safetensors"}) {
+            const std::filesystem::path p = dir / cand;
+            if (std::filesystem::is_regular_file(p, ec)) {
+                idx_path = p.string();
+                break;
+            }
+        }
+    }
+    if (!idx_path.empty()) {
+        const int32_t lrc = strata_subquad_load_distilled_indexer(subquad_, idx_path.c_str());
+        if (lrc == 0) {
+            std::fprintf(stderr, "strata-poly: SubQuad S2 loaded distilled Visit indexer (%s)\n", idx_path.c_str());
+        } else {
+            std::fprintf(stderr, "strata-poly: SubQuad S2 Visit indexer %s skipped (code %d); using universal WHT indexer\n",
+                         idx_path.c_str(), (int) lrc);
+        }
+    }
+
+    if (!d_subquad_ml_) {
+        d_subquad_ml_ = (float*) dmalloc(4 * (size_t) max_rows * (size_t) max_n_head * sizeof(float), "SubQuad ml");
+    }
+    if (!d_subquad_far_) {
+        d_subquad_far_ = (float*) dmalloc((size_t) max_rows * (size_t) max_hv * sizeof(float), "SubQuad far out");
+    }
+    h_subquad_q_.reserve((size_t) max_rows * (size_t) max_hq);
+    h_subquad_k_.reserve((size_t) max_rows * (size_t) max_kv_k);
+    h_subquad_v_.reserve((size_t) max_rows * (size_t) max_kv_v);
+    h_subquad_out_.reserve((size_t) max_rows * (size_t) max_hv);
+    h_subquad_lse_.reserve((size_t) max_rows * (size_t) max_n_head);
+    h_subquad_ml_.reserve(2 * (size_t) max_rows * (size_t) max_n_head);
+
+    SubQuadGpuPool* gpu_pool = subquad_gpu_create(
+        subquad_, specs.data(), (int) specs.size(), cfg.max_seqs, max_rows, opt_.max_context, min_seq);
+    int draft_sq_slot = -1;
+    for (size_t i = 0; i < layers.size(); ++i) {
+        if (gpu_pool) subquad_gpu_set_host_layer(gpu_pool, (int) i, layers[i].il);
+        if (layers[i].is_draft) {
+            draft_sq_slot = (int) i;
+            if (gpu_pool) subquad_gpu_mark_draft_layer(gpu_pool, (int) i);
+        }
+    }
+    const int user_top_k_pages = (opt_.subquad_top_k > 0) ? (int) cfg.top_k_pages : 0;
+    {
+        std::lock_guard<std::mutex> lk(subquad_gpu_map_mutex());
+        subquad_gpu_map()[subquad_] =
+            SubQuadRuntimeMeta{gpu_pool, min_seq, user_top_k_pages, (int) cfg.anchor_pages, draft_sq_slot};
+    }
+
+    SubQuadStats st{};
+    strata_subquad_get_stats(subquad_, &st);
+    const char* qname = st.host_quant_used == 0 ? "fp16" : (st.host_quant_used == 1 ? "int8" : "wht_int4");
+    std::fprintf(stderr,
+                 "strata-poly: SubQuad S2 attention active (%zu full layers, dense_below=%d, recent_window=%d, ring=%d, "
+                 "lookup=O(sqrt(L))..%d tok, tree=M256/beam48, Barnes-Hut=C1v, gpu_q4_cap=%d tok, host_spill=%s)\n",
+                 specs.size(), min_seq, subquad_window_, subquad_ring_, (int) (cfg.top_k_pages * cfg.page_size),
+                 subquad_gpu_max_tokens(gpu_pool), qname);
+#endif
+}
+
+void Engine::subquad_append_d2h(int seq_id, int sq_layer, int64_t pos, int n,
+                                const float* d_k, int k_stride, const float* d_v, int v_stride) {
+#if defined(STRATA_HAVE_SUBQUAD)
+    if (!subquad_ || sq_layer < 0 || n <= 0) return;
+    const SubQuadRuntimeMeta meta = find_subquad_meta(subquad_);
+    if (opt_.max_context > 0 && opt_.max_context <= std::max(subquad_window_, meta.min_seq_len)) return;
+    SubQuadGpuPool* gpu_pool = meta.gpu;
+    int gpu_taken = 0;
+    if (gpu_pool) {
+        const long long* d_at = recording_ ? at_ : nullptr;
+        gpu_taken = subquad_gpu_append_f32(gpu_pool, seq_id, sq_layer, pos, n, d_k, k_stride, d_v, v_stride, st_, d_at);
+        if (gpu_taken >= n) {
+            if (strata_subquad_seq_len(subquad_, (int32_t) seq_id, (int32_t) sq_layer) > 0) {
+                (void) strata_subquad_truncate(subquad_, (int32_t) seq_id, 0);
+            }
+            return;
+        }
+        static bool spill_logged = false;
+        if (!spill_logged) {
+            spill_logged = true;
+            std::fprintf(stderr,
+                         "strata-poly: SubQuad S2 GPU tier reached VRAM limit at pos=%lld (layer=%d, gpu_taken=%d/%d); "
+                         "spilling cold tail to host RAM\n",
+                         (long long) pos, sq_layer, gpu_taken, n);
+        }
+    }
+
+    const int64_t gpu_len = gpu_pool ? (int64_t) subquad_gpu_seq_len(gpu_pool, seq_id, sq_layer) : 0;
+    const int64_t host_pos = std::max<int64_t>(0, (pos + gpu_taken) - gpu_len);
+    const int rem = n - gpu_taken;
+    const float* rem_k = d_k + (size_t) gpu_taken * (size_t) k_stride;
+    const float* rem_v = d_v + (size_t) gpu_taken * (size_t) v_stride;
+
+    const int32_t cur_len = strata_subquad_seq_len(subquad_, (int32_t) seq_id, (int32_t) sq_layer);
+    if (cur_len >= 0 && host_pos > (int64_t) cur_len) {
+        int64_t gap = host_pos - (int64_t) cur_len;
+        const int pad_chunk = (int) std::min<int64_t>(gap, 256);
+        std::vector<float> z_k((size_t) pad_chunk * (size_t) k_stride, 0.0f);
+        std::vector<float> z_v((size_t) pad_chunk * (size_t) v_stride, 0.0f);
+        int64_t cur = cur_len;
+        while (cur < host_pos) {
+            const int step = (int) std::min<int64_t>(host_pos - cur, pad_chunk);
+            const int32_t prc = strata_subquad_append_kv_f32(subquad_, (int32_t) seq_id, (int32_t) sq_layer,
+                                                             (int32_t) cur, (int32_t) step, z_k.data(), z_v.data());
+            if (prc != 0) throw std::runtime_error("SubQuad S2: gap pad append_kv_f32 failed (code " + std::to_string(prc) + ")");
+            cur += step;
+        }
+    }
+    const size_t nk = (size_t) rem * (size_t) k_stride;
+    const size_t nv = (size_t) rem * (size_t) v_stride;
+    if (h_subquad_k_.size() < nk) h_subquad_k_.resize(nk);
+    if (h_subquad_v_.size() < nv) h_subquad_v_.resize(nv);
+    ck(cudaMemcpyAsync(h_subquad_k_.data(), rem_k, nk * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)), "subquad k d2h");
+    ck(cudaMemcpyAsync(h_subquad_v_.data(), rem_v, nv * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)), "subquad v d2h");
+    ck(cudaStreamSynchronize(cs(st_)), "subquad kv sync");
+    const int32_t rc = strata_subquad_append_kv_f32(subquad_, (int32_t) seq_id, (int32_t) sq_layer,
+                                                    (int32_t) host_pos, (int32_t) rem,
+                                                    h_subquad_k_.data(), h_subquad_v_.data());
+    if (rc != 0) throw std::runtime_error("SubQuad S2: append_kv_f32 failed (code " + std::to_string(rc) + ")");
+#else
+    (void) seq_id; (void) sq_layer; (void) pos; (void) n; (void) d_k; (void) k_stride; (void) d_v; (void) v_stride;
+#endif
+}
+
+void Engine::subquad_merge_far(int seq_id, int sq_layer, int64_t pos, int n,
+                               int n_head, int k_dim, int v_dim, float scale,
+                               const float* d_q, float* d_near_out, float* d_near_ml,
+                               bool is_draft_call) {
+#if defined(STRATA_HAVE_SUBQUAD)
+    if (!subquad_ || sq_layer < 0 || n <= 0) return;
+    const SubQuadRuntimeMeta meta = find_subquad_meta(subquad_);
+    const int eff_win = (pos + n <= (int64_t) meta.min_seq_len)
+                            ? std::max(subquad_window_, meta.min_seq_len)
+                            : subquad_window_;
+    if (pos + n <= eff_win) return;
+    const int vd = v_dim > 0 ? v_dim : k_dim;
+    const size_t nh = (size_t) n * (size_t) n_head;
+    float* d_far_ml = d_subquad_ml_ + 2 * nh;
+
+    SubQuadGpuPool* gpu_pool = meta.gpu;
+    if (gpu_pool) {
+        const long long* d_at = recording_ ? at_ : nullptr;
+        const int req_top_k = (meta.user_top_k_pages > 0) ? meta.user_top_k_pages : (is_draft_call ? 16 : 0);
+        if (subquad_gpu_attend_far_f32(gpu_pool, subquad_, seq_id, sq_layer, pos, n, subquad_window_,
+                                       req_top_k, meta.anchor_pages, scale,
+                                       d_q, d_subquad_far_, d_far_ml, st_, d_at)) {
+            merge_attn_piece(d_near_out, d_near_ml, d_subquad_far_, d_far_ml, n, n_head, vd, st_);
+        }
+        if (d_at != nullptr) return;
+    }
+
+    const int32_t host_len = strata_subquad_seq_len(subquad_, (int32_t) seq_id, (int32_t) sq_layer);
+    if (host_len <= 0) return;
+
+    const int64_t gpu_len = gpu_pool ? (int64_t) subquad_gpu_seq_len(gpu_pool, seq_id, sq_layer) : 0;
+    const int64_t host_q_pos = pos - gpu_len;
+    if (host_q_pos + n <= subquad_window_) return;
+
+    const size_t nq = (size_t) n * (size_t) n_head * (size_t) k_dim;
+    const size_t nout = (size_t) n * (size_t) n_head * (size_t) vd;
+    if (h_subquad_q_.size() < nq) h_subquad_q_.resize(nq);
+    if (h_subquad_out_.size() < nout) h_subquad_out_.resize(nout);
+    if (h_subquad_lse_.size() < nh) h_subquad_lse_.resize(nh);
+    if (h_subquad_ml_.size() < 2 * nh) h_subquad_ml_.resize(2 * nh);
+    ck(cudaMemcpyAsync(h_subquad_q_.data(), d_q, nq * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)), "subquad q d2h");
+    ck(cudaStreamSynchronize(cs(st_)), "subquad q sync");
+    const int32_t rc = strata_subquad_attend_far_f32(subquad_, (int32_t) seq_id, (int32_t) sq_layer,
+                                                     (int32_t) host_q_pos, (int32_t) n, (int32_t) subquad_window_,
+                                                     scale, h_subquad_q_.data(),
+                                                     h_subquad_out_.data(), h_subquad_lse_.data());
+    if (rc != 0) throw std::runtime_error("SubQuad S2: attend_far_f32 failed (code " + std::to_string(rc) + ")");
+    bool any_far = false;
+    for (size_t i = 0; i < nh; ++i) {
+        const float lse = h_subquad_lse_[i];
+        if (std::isfinite(lse)) {
+            h_subquad_ml_[2 * i + 0] = lse;
+            h_subquad_ml_[2 * i + 1] = 1.0f;
+            any_far = true;
+        } else {
+            h_subquad_ml_[2 * i + 0] = -INFINITY;
+            h_subquad_ml_[2 * i + 1] = 0.0f;
+        }
+    }
+    if (!any_far) return;
+    ck(cudaMemcpyAsync(d_subquad_far_, h_subquad_out_.data(), nout * sizeof(float), cudaMemcpyHostToDevice, cs(st_)),
+       "subquad far out h2d");
+    ck(cudaMemcpyAsync(d_far_ml, h_subquad_ml_.data(), 2 * nh * sizeof(float), cudaMemcpyHostToDevice, cs(st_)),
+       "subquad far ml h2d");
+    merge_attn_piece(d_near_out, d_near_ml, d_subquad_far_, d_far_ml, n, n_head, vd, st_);
+#else
+    (void) seq_id; (void) sq_layer; (void) pos; (void) n; (void) n_head; (void) k_dim; (void) v_dim;
+    (void) scale; (void) d_q; (void) d_near_out; (void) d_near_ml;
+#endif
+}
+
+void Engine::subquad_finish_inkling(int seq_id, int sq_layer, int64_t pos, int n,
+                                    int n_head, int dim, float scale,
+                                    const float* d_q, const float* d_sink, const float* d_gate,
+                                    float* d_unnorm_near_out, const float* d_near_ml) {
+#if defined(STRATA_HAVE_SUBQUAD)
+    if (!subquad_ || sq_layer < 0 || n <= 0) return;
+    const size_t nh = (size_t) n * (size_t) n_head;
+    const SubQuadRuntimeMeta meta = find_subquad_meta(subquad_);
+    SubQuadGpuPool* gpu_pool = meta.gpu;
+    const int32_t host_len = strata_subquad_seq_len(subquad_, (int32_t) seq_id, (int32_t) sq_layer);
+    if (gpu_pool && host_len <= 0) {
+        float* d_far_ml = d_subquad_ml_ + 2 * nh;
+        const bool has_far = subquad_gpu_attend_far_f32(
+            gpu_pool, subquad_, seq_id, sq_layer, pos, n, subquad_window_,
+            meta.user_top_k_pages, meta.anchor_pages, scale, d_q, d_subquad_far_, d_far_ml, st_);
+        subquad_gpu_merge_inkling_f32(
+            n, n_head, dim, d_sink, d_gate, d_unnorm_near_out, d_near_ml, d_subquad_far_, d_far_ml, has_far, st_);
+        return;
+    }
+
+    const size_t nout = nh * (size_t) dim;
+    if (h_subquad_q_.size() < nout) h_subquad_q_.resize(nout);
+    if (h_subquad_out_.size() < nout) h_subquad_out_.resize(nout);
+    if (h_subquad_lse_.size() < nh) h_subquad_lse_.resize(nh);
+    if (h_subquad_ml_.size() < 2 * nh) h_subquad_ml_.resize(2 * nh);
+    if (h_subquad_sink_.size() < nh) h_subquad_sink_.resize(nh);
+    if (h_subquad_near_.size() < nout) h_subquad_near_.resize(nout);
+    if (d_gate && h_subquad_gate_.size() < nout) h_subquad_gate_.resize(nout);
+
+    ck(cudaMemcpyAsync(h_subquad_q_.data(), d_q, nout * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)),
+       "subquad ink q d2h");
+    ck(cudaMemcpyAsync(h_subquad_sink_.data(), d_sink, nh * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)),
+       "subquad ink sink d2h");
+    ck(cudaMemcpyAsync(h_subquad_near_.data(), d_unnorm_near_out, nout * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)),
+       "subquad ink near d2h");
+    ck(cudaMemcpyAsync(h_subquad_ml_.data(), d_near_ml, 2 * nh * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)),
+       "subquad ink ml d2h");
+    if (d_gate) {
+        ck(cudaMemcpyAsync(h_subquad_gate_.data(), d_gate, nout * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)),
+           "subquad ink gate d2h");
+    }
+    ck(cudaStreamSynchronize(cs(st_)), "subquad ink sync");
+
+    const int32_t rc = strata_subquad_attend_far_f32(subquad_, (int32_t) seq_id, (int32_t) sq_layer,
+                                                     (int32_t) pos, (int32_t) n, (int32_t) subquad_window_,
+                                                     scale, h_subquad_q_.data(),
+                                                     h_subquad_out_.data(), h_subquad_lse_.data());
+    if (rc != 0) throw std::runtime_error("SubQuad S2: Inkling attend_far_f32 failed (code " + std::to_string(rc) + ")");
+
+    for (size_t th = 0; th < nh; ++th) {
+        const float m_near = h_subquad_ml_[2 * th + 0];
+        const float l_near = h_subquad_ml_[2 * th + 1];
+        const float sk = h_subquad_sink_[th];
+        const float lse_raw = h_subquad_lse_[th];
+        const bool has_far = std::isfinite(lse_raw);
+        const float lse_far = has_far ? (lse_raw - sk) : -INFINITY;
+        float m_fin = std::max(0.0f, m_near);
+        if (has_far) m_fin = std::max(m_fin, lse_far);
+        const float f_near = std::isfinite(m_near) ? std::exp(m_near - m_fin) : 0.0f;
+        const float f_far = has_far ? std::exp(lse_far - m_fin) : 0.0f;
+        const float denom = l_near * f_near + f_far + std::exp(-m_fin);
+        const float inv = denom > 0.0f ? (1.0f / denom) : 0.0f;
+        float* near_row = h_subquad_near_.data() + th * (size_t) dim;
+        const float* far_row = h_subquad_out_.data() + th * (size_t) dim;
+        const float* gate_row = d_gate ? (h_subquad_gate_.data() + th * (size_t) dim) : nullptr;
+        for (int d = 0; d < dim; ++d) {
+            float v = (near_row[d] * f_near + (has_far ? far_row[d] * f_far : 0.0f)) * inv;
+            if (gate_row) v *= 1.0f / (1.0f + std::exp(-gate_row[d]));
+            near_row[d] = v;
+        }
+    }
+    ck(cudaMemcpyAsync(d_unnorm_near_out, h_subquad_near_.data(), nout * sizeof(float), cudaMemcpyHostToDevice, cs(st_)),
+       "subquad ink out h2d");
+#else
+    (void) seq_id; (void) sq_layer; (void) pos; (void) n; (void) n_head; (void) dim; (void) scale;
+    (void) d_q; (void) d_sink; (void) d_gate; (void) d_unnorm_near_out; (void) d_near_ml;
+#endif
+}
 
 Engine::~Engine() {
     step_way_forget(this);
@@ -1568,6 +2065,7 @@ Engine::~Engine() {
 #endif
     free_pieces(mirror_blocks_);
     free_pieces(lock_blocks_);
+    destroy_subquad();
     for (const auto& r : pinned_host_ranges_)
         strata::platform::unlock_resident(r.first, r.second);
     pinned_host_ranges_.clear();
@@ -3549,6 +4047,16 @@ void Engine::copy_seq(int from, int to) {
         images_ = images;
         ++images_set_;
         ahead_pos_ = -1;
+#if defined(STRATA_HAVE_SUBQUAD)
+        if (subquad_) {
+            if (SubQuadGpuPool* gp = find_subquad_gpu(subquad_)) {
+                subquad_gpu_copy_seq(gp, from, to, (int) pos, st_);
+            }
+            const int gpu_cap = find_subquad_gpu(subquad_) ? subquad_gpu_max_tokens(find_subquad_gpu(subquad_)) : 0;
+            const int32_t host_max = (int32_t) std::max<int64_t>(0, pos - gpu_cap);
+            (void) strata_subquad_copy_seq(subquad_, from, to, host_max);
+        }
+#endif
         on_copy_seq(from, to);
         if (draft_ && draft_pos_ < pos_) {
             heal_draft_gap();
@@ -4192,6 +4700,8 @@ void Engine::shrink_cache(size_t bytes) {
     // another program takes VRAM), which is exactly the change the freeze is there to keep out.  A frozen
     // answer's cache is the one its first token saw; the request after it may size it again.
     if (freeze_experts_) return;
+    // #1066: never touch st_ syncs, mirror_give(), or cross-stream swap_st_/s->freed events while st_ is capturing.
+    if (recording_) return;
     const bool was_all_cached = all_cached();
     size_t cut = arena_.mapped;
     for (size_t i = arena_.pieces.size(); i > 0 && arena_.mapped - cut < bytes; --i) cut -= arena_.pieces[i - 1].second;
@@ -4277,7 +4787,7 @@ void Engine::shrink_cache(size_t bytes) {
         invalidate_card_moe_graphs();
         if (was_all_cached && !all_cached()) {
             if (moe_tiles_ && !h_stage_[0]) stage_pins();
-            if (!swap_ && cached_ > 0 && opt_.expert_swaps != 0) start_swaps();
+            if (!swap_ && cached_ > 0 && opt_.expert_swaps > 0) start_swaps();
             if (swap_ && cached_ > 0 && !all_cached()) start_async_ranker();
 #if !defined(STRATA_GPU_METAL)
             if (h_bell_ && bell_retain_ && started_all_cached_ && !bell_evict_logged_) {
@@ -4558,6 +5068,36 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
     const MetaValue* arch = file.get("general.architecture");
     const std::string name = arch ? arch->s : std::string();
     Options o = given;
+    {
+        std::string am = o.attention_mode;
+        for (char& c : am) c = (char) std::tolower((unsigned char) c);
+        if (am.empty() || am == "auto" || am == "default") o.attention_mode = "auto";
+        else if (am == "standard" || am == "full" || am == "dense") o.attention_mode = "standard";
+        else if (am == "subquadratic" || am == "subquad" || am == "s2") o.attention_mode = "subquadratic";
+        else throw std::runtime_error("unsupported --attention mode '" + o.attention_mode + "' (expected auto, standard, or subquadratic)");
+    }
+    if (o.attention_mode == "subquadratic" && name != "deepseek_v2" && name != "glm_moe_dsa") {
+        o.graphs = false;
+        o.kv_resident = 0;
+        o.kv_block_cache = 0;
+        o.kv_stage_above = 0;
+        o.basinkv = false;
+        o.basinkv_qsa = false;
+        o.basinkv_pool_mib = 0;
+        o.basinkv_hot_quant = "fp16";
+        if ((o.kv_format == KvFmt::kQ4_0 || o.kv_format == KvFmt::kNvfp4) &&
+            (o.subquad_kv_quant.empty() || o.subquad_kv_quant == "auto")) {
+            o.subquad_kv_quant = "wht_int4";
+        }
+        const bool near_q8_ok = name == "qwen35moe" || name == "clover_moe" || name == "qwen4exp" ||
+                                name == "muse-glimmer" || name == "muse_glimmer" || name == "kolibri1" ||
+                                name == "flint" || name == "lfm2moe" || name == "laguna";
+        if (name == "inkling2" || name == "inkling2_loop") {
+            o.kv_format = KvFmt::kFp16;
+        } else if (o.kv_format != KvFmt::kFp16 && o.kv_format != KvFmt::kQ8_0 && o.kv_format != KvFmt::kAuto) {
+            o.kv_format = near_q8_ok ? KvFmt::kQ8_0 : KvFmt::kFp16;
+        }
+    }
 #if defined(STRATA_GPU_SYCL)
     // Qwen4 on SYCL has no DFlash2 drafter yet (its kernels are not ported): a --draft-model is dropped and the draft
     // block (MTP) guesses instead.
@@ -5765,7 +6305,7 @@ void Engine::stage_pins() {
 
 // The thread and the stream that bring experts into the cache while an answer is written (follow()).
 void Engine::start_swaps() {
-    if (swap_ || cached_ == 0 || all_cached() || opt_.expert_swaps == 0) return;
+    if (swap_ || cached_ == 0 || all_cached() || opt_.expert_swaps <= 0) return;
     OnCard here(device_, split_);
     swap_ = std::make_unique<Swap[]>((size_t) opt_.expert_swaps);
     cudaStream_t up = nullptr;
@@ -9936,6 +10476,12 @@ void Engine::reset() {
     pos_ = draft_pos_ = 0;
     ahead_pos_ = -1;
     if (kv_demoted_) promote_kv();   // a new conversation reads its prompt with the cache whole again
+#if defined(STRATA_HAVE_SUBQUAD)
+    if (subquad_) {
+        if (SubQuadGpuPool* gp = find_subquad_gpu(subquad_)) subquad_gpu_reset(gp, bound_);
+        (void) strata_subquad_reset(subquad_, bound_);
+    }
+#endif
     on_reset();
     if (next_) next_->reset();
 }
@@ -10139,6 +10685,15 @@ void Engine::load_state(const uint8_t* src, int64_t pos) {
         sync_st("load state");
     }
     load_extra(src + card_state_data_bytes(), pos);
+#if defined(STRATA_HAVE_SUBQUAD)
+    if (subquad_) {
+        SubQuadGpuPool* gp = find_subquad_gpu(subquad_);
+        if (gp) subquad_gpu_truncate(gp, bound_, (int) pos);
+        const int gpu_cap = gp ? subquad_gpu_max_tokens(gp) : 0;
+        const int32_t host_pos = (int32_t) std::max<int64_t>(0, pos - gpu_cap);
+        (void) strata_subquad_truncate(subquad_, bound_, host_pos);
+    }
+#endif
     pos_ = draft_pos_ = pos;
     ahead_pos_ = -1;
     if (next_) next_->load_state(src + card_state_bytes(), pos);
@@ -15616,10 +16171,16 @@ void Engine::lock_settle() {
 }
 
 void Engine::mirror_give(int il, int e) {
+    // #1066: never call cudaStreamSynchronize(st_) or recycle a pinned mirror buffer while st_ is capturing.
+    if (recording_) return;
     uint8_t*& m = mirror_of_[(size_t) il * (size_t) n_expert_ + (size_t) e];
     const int c = layers_[(size_t) il].trade;
     if (m && c >= 0) {
+        // #573: drain every stream that may still read `m` (st_ UVA/gather, up_ stage H2D, swap_st_ follow_loop H2D)
+        // before returning the pinned buffer to mirror_spare_.
+        if (st_) ck(cudaStreamSynchronize(cs(st_)), "the expert cache");
         if (up_) ck(cudaStreamSynchronize(cs(up_)), "the expert cache");
+        if (swap_st_) ck(cudaStreamSynchronize(cs(swap_st_)), "the expert cache");
         mirror_spare_[(size_t) c].push_back(m);
     }
     m = nullptr;
@@ -17713,14 +18274,15 @@ void Engine::run(const int32_t* tokens, int n) {
     const bool defer_call = opt_.defer_rank >= 0 && !all_cached() && !block_pass_ && !opt_.dump && !split_ &&
                             (windowed_ || (n == 1 && eval_wants_logits_));
     const bool will_bell = bell_on(n);
-    const bool halves = !defer_call && n > 1 && windowed_ && !card_routes() && !will_bell && halves_;
+    const bool halves = !defer_call && !subquad_on() && n > 1 && windowed_ && !card_routes() && !will_bell && halves_;
     const bool like_alone = n > 1 && windowed_ && !halves && !will_bell && picks_like_alone();
     bool card_picks = false;   // the layer up() took last is routed on the card for moe()
     const auto up = [&](int il, int m, size_t rec) {
         Layer& L = layers_[(size_t) il];
         prefetch_layer(il, m);
         const size_t head = (size_t) head_key(il, m) * recs + rec;
-        if (replay && L.fixed) replayed(L.heads, head, [&] { layer_head(L, il, m); });
+        const bool head_fixed = L.fixed && !(subquad_on() && subquad_slot(il) >= 0);
+        if (replay && head_fixed) replayed(L.heads, head, [&] { layer_head(L, il, m); });
         else layer_head(L, il, m);
         card_picks = false;
         if (!L.moe || batched(L, m)) return;
@@ -17899,7 +18461,22 @@ void Engine::run(const int32_t* tokens, int n) {
             }
         }
     }
-    bool whole = card && replay;
+    int sq_graph_key = 0;
+    bool sq_whole_ok = true;
+#if defined(STRATA_HAVE_SUBQUAD)
+    if (subquad_on()) {
+        if (!card || !replay || block_pass_ || tree_verify_) {
+            sq_whole_ok = false;
+        } else {
+            const SubQuadRuntimeMeta sq_meta = find_subquad_meta(subquad_);
+            sq_whole_ok = sq_meta.gpu != nullptr &&
+                          subquad_gpu_prepare_graph_step(sq_meta.gpu, subquad_, bound_, pos_, n, subquad_window_,
+                                                         sq_meta.user_top_k_pages, sq_meta.anchor_pages, st_,
+                                                         &sq_graph_key);
+        }
+    }
+#endif
+    bool whole = card && replay && sq_whole_ok;
     for (int il = lo_; il < hi_ && whole; ++il) {
         const Layer& L = layers_[(size_t) il];
         whole = L.fixed && (!L.moe || L.card == 1);
@@ -17913,6 +18490,7 @@ void Engine::run(const int32_t* tokens, int n) {
         const int bell_chunk = bell_ ? metal_bell_chunk_size() : 0;
         if (bell_) key.push_back(bell_chunk);
 #endif
+        if (subquad_on()) key.push_back(sq_graph_key);
         for (int il = lo_; il < hi_; ++il) key.push_back(head_key(il, n));
         // Two recordings where the family asks for it: the card starts on the first few layers while this thread
         // still hands it the rest (a launch takes this thread about 0.1 us a kernel).
@@ -18199,6 +18777,11 @@ void Engine::run(const int32_t* tokens, int n) {
             }
             runs_done();
             if (bell_) bell_serve();
+#if defined(STRATA_HAVE_SUBQUAD)
+            if (subquad_on()) {
+                if (SubQuadGpuPool* gp = find_subquad_gpu(subquad_)) subquad_gpu_advance_graph_step(gp, bound_, pos_, n);
+            }
+#endif
             return;
         }
         if (pass_graph_cap_ > 0) {
@@ -18262,6 +18845,11 @@ void Engine::run(const int32_t* tokens, int n) {
         runs_done();
         if (bell_) bell_serve();
 #endif
+#if defined(STRATA_HAVE_SUBQUAD)
+        if (subquad_on()) {
+            if (SubQuadGpuPool* gp = find_subquad_gpu(subquad_)) subquad_gpu_advance_graph_step(gp, bound_, pos_, n);
+        }
+#endif
         return;
     }
 #if defined(STRATA_GPU_METAL)
@@ -18285,7 +18873,8 @@ void Engine::run(const int32_t* tokens, int n) {
             prefetch_layer(il, n);
             const size_t rec = (size_t) n - 1;
             const size_t head = (size_t) head_key(il, n) * recs + rec;
-            if (replay && L.fixed) replayed(L.heads, head, [&] { layer_head(L, il, n); });
+            const bool head_fixed = L.fixed && !(subquad_on() && subquad_slot(il) >= 0);
+            if (replay && head_fixed) replayed(L.heads, head, [&] { layer_head(L, il, n); });
             else layer_head(L, il, n);
             card_picks = false;
             bool ok_card = false;
@@ -18696,7 +19285,7 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
     copy2(h_at_, at_, R * 2 * (int) (sizeof(long long) / 4), nullptr, nullptr, 0, st_);
 
     const size_t wn = (size_t) opt_.window, recs = 3 * wn + (size_t) opt_.batch + 1, rec = (size_t) R - 1;
-    const bool replay = opt_.graphs && can_record(any_guess ? 2 : 1) && !opt_.dump && !prompt_scratch_;
+    const bool replay = opt_.graphs && !subquad_on() && can_record(any_guess ? 2 : 1) && !opt_.dump && !prompt_scratch_;
     const auto replayed = [&](std::vector<void*>& made, size_t key, auto&& work) -> bool {
         if (made.size() <= key) made.resize(key + 1, nullptr);
         if (!made[key]) made[key] = record(work);
@@ -18809,7 +19398,7 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
     // Once every layer has shown it routes on the card, the step's layers and its logits are one recording, as
     // run()'s are: the card waited 2 to 4 microseconds from one recording to the next, four of them a layer, and
     // after the last for the host's launch of the logits.  The same launches as the layer by layer replays.
-    bool whole = replay && card && batch_heads() && !next_;
+    bool whole = replay && card && batch_heads() && !next_ && !subquad_on();
     for (int il = lo_; il < hi_ && whole; ++il) {
         const Layer& L = layers_[(size_t) il];
         whole = L.fixed && (!L.moe || (L.card == 1 && !batched(L, R)));
@@ -19304,6 +19893,7 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
     int step_prev_il = -1, step_prev_pass = 0;
     for (int il = lo_; il < hi_ && !halved && !whole && !direct_bell; il = next_layer(il)) {
         Layer& L = layers_[(size_t) il];
+        const bool head_fixed = L.fixed && !(subquad_on() && subquad_slot(il) >= 0);
         if (batch_heads()) {
             const int64_t keep = pos_;
             key.assign(1, R);
@@ -19319,9 +19909,9 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
             pos_ = keep;
             rows_of_ = rows.data();
             n_rows_of_ = R;
-            if (replay && L.fixed && tail_by_rows()) {
+            if (replay && head_fixed && tail_by_rows()) {
                 step_replay(L.rows_heads, key, [&] { layer_head(L, il, R); });
-            } else if (replay && L.fixed) {
+            } else if (replay && head_fixed) {
                 void*& made = L.rows_heads[key];
                 if (!made) made = record([&] { layer_head(L, il, R); });
                 if (made) {
@@ -19338,7 +19928,7 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
                 shift_rows(i);
                 pos_ = at[(size_t) i];
                 const size_t head = (size_t) head_key(il, 1) * recs + 3 * wn + (size_t) i;
-                if (replay && L.fixed) replayed(L.heads, head, [&] { layer_head(L, il, 1); });
+                if (replay && head_fixed) replayed(L.heads, head, [&] { layer_head(L, il, 1); });
                 else layer_head(L, il, 1);
                 shift_rows(-i);
                 pos_ = at[(size_t) i];
@@ -19564,7 +20154,11 @@ void Engine::keep_step(const int* kept) {
             if (slot < 0) throw std::logic_error("keep_step: missing rollback snapshot slot");
             restore_snap(state_, snap_ptr(step_snap_, (size_t) slot * snap_stride_), rec_n_);
         }
-        if (k < m) on_keep_truncate(pos_ + k, k, m);
+        if (k < m) {
+            subquad_truncate_trunk(bound_, pos_ + k);
+            on_keep_truncate(pos_ + k, k, m);
+        }
+        subquad_truncate_draft(bound_, pos_ + k);
         on_after_keep(pos_ + k);
         // the output the next token pairs with
         if (draft_) copy2(hn_ + (size_t) k * dh, hn_, (int) dh, nullptr, nullptr, 0, st_);
@@ -19866,7 +20460,7 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks) {
     return false;
 #else
     const bool was_synced = std::exchange(full_graph_synced_, false);
-    if (!full_graph_enabled() || next_ || pass_ || draft_ || own_blocks() || block_pass_ || !opt_.graphs ||
+    if (!full_graph_enabled() || subquad_on() || next_ || pass_ || draft_ || own_blocks() || block_pass_ || !opt_.graphs ||
         !can_record(1) || opt_.dump || prompt_scratch_ || !all_cached() || image_at(pos_) || bell_on(1)) {
         return false;
     }
@@ -20086,7 +20680,7 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
     return false;
 #else
     const bool was_synced = std::exchange(full_graph_synced_, false);
-    if (!full_graph_enabled() || next_ || pass_ || block_pass_ || !opt_.graphs || !can_record(t) || opt_.dump ||
+    if (!full_graph_enabled() || subquad_on() || next_ || pass_ || block_pass_ || !opt_.graphs || !can_record(t) || opt_.dump ||
         prompt_scratch_ || !all_cached() || bell_on(t) || !window_full_graph_ready()) {
         return false;
     }
@@ -20379,7 +20973,10 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
         if (want_logits && n == 1) kick_async_rank(1);
     }
     // behind the logits: the caller has them while the card does this
-    if (draft_) draft_rows(tokens, ahead_pos_ == pos_ && tokens[0] == ahead_tok_ ? 1 : 0, n);
+    if (draft_) {
+        draft_rows(tokens, ahead_pos_ == pos_ && tokens[0] == ahead_tok_ ? 1 : 0, n);
+        subquad_truncate_draft(bound_, pos_ + n);
+    }
     on_eval_done(pos_, n);
     pos_ += n;
     if (!draft_) draft_pos_ = pos_;
@@ -20427,7 +21024,10 @@ void Engine::eval_all_logits(const int32_t* tokens, int n,
         sync_st("eval_all_logits");
         if (on_slice) on_slice(off, m, h_wlogits_);
     }
-    if (draft_) draft_rows(tokens, ahead_pos_ == pos_ && tokens[0] == ahead_tok_ ? 1 : 0, n);
+    if (draft_) {
+        draft_rows(tokens, ahead_pos_ == pos_ && tokens[0] == ahead_tok_ ? 1 : 0, n);
+        subquad_truncate_draft(bound_, pos_ + n);
+    }
     on_eval_done(pos_, n);
     pos_ += n;
     if (!draft_) draft_pos_ = pos_;
@@ -21323,11 +21923,17 @@ void Engine::keep(int n, const PolyCommitPath* path) {
         win_tree_verify_ = false;
         win_ro_verify_ = false;
         commit_ro_verify_tree(n, p);
-        if (n < win_) on_keep_truncate(pos_ + n, n, win_);
+        if (n < win_) {
+            subquad_truncate_trunk(bound_, pos_ + n);
+            on_keep_truncate(pos_ + n, n, win_);
+        }
     } else if (win_ro_verify_) {
         win_ro_verify_ = false;
         commit_ro_verify(n);
-        if (n < win_) on_keep_truncate(pos_ + n, n, win_);
+        if (n < win_) {
+            subquad_truncate_trunk(bound_, pos_ + n);
+            on_keep_truncate(pos_ + n, n, win_);
+        }
     } else if (n < win_) {
         // The state after the last right token, when that token left it.  Else the one of the last token before
         // it that did, and the right tokens after that one go through the layers again: they come out as they
@@ -21335,6 +21941,7 @@ void Engine::keep(int n, const PolyCommitPath* path) {
         const unsigned left = snap_tokens(win_) & ((1u << n) - 1u);   // the right tokens that left their state
         const int from = (int) std::bit_width(left);                  // the tokens the state at hand is after
         restore_snap(state_, snap_ptr(snap_, size_t(std::popcount(left) - 1) * snap_stride_), rec_n_);
+        subquad_truncate_trunk(bound_, pos_ + from);
         on_keep_truncate(pos_ + from, n, win_);
         if (from < n) {
             pos_ += from;
@@ -21352,6 +21959,7 @@ void Engine::keep(int n, const PolyCommitPath* path) {
     }
     check_snap_overflow_and_fallback();
     if (draft_) draft_rows(draft_tok_ptr, ahead_pos_ == pos_ && draft_tok_ptr[0] == ahead_tok_ ? 1 : 0, n);
+    subquad_truncate_draft(bound_, pos_ + n);
     on_keep(pos_, n);
     on_after_keep(pos_ + n);
     if (next_) next_->keep(n);
@@ -21451,13 +22059,17 @@ void Engine::burst_keep(int n) {
     if (burst_ro_verify_) {
         burst_ro_verify_ = false;
         commit_ro_verify(n);
-        if (n < burst_n_) on_keep_truncate(pos_ + n, n, burst_n_);
+        if (n < burst_n_) {
+            subquad_truncate_trunk(bound_, pos_ + n);
+            on_keep_truncate(pos_ + n, n, burst_n_);
+        }
     } else if (n < burst_n_) {
         if (rec_n_ > 0) {
             ck(cudaMemcpyAsync(state_, snap_, rec_n_ * sizeof(float), cudaMemcpyDeviceToDevice, cs(st_)),
                "burst restore");
         }
         if (!burst_extra_.empty()) restore_extra_only(burst_extra_.data(), pos_);
+        subquad_truncate_trunk(bound_, pos_);
         on_burst_rollback();
         run(burst_tok_.data(), n);
         if (draft_) {
@@ -21471,7 +22083,10 @@ void Engine::burst_keep(int n) {
             }
         }
     }
-    if (draft_) draft_rows(burst_tok_.data(), ahead_pos_ == pos_ && burst_tok_[0] == ahead_tok_ ? 1 : 0, n);
+    if (draft_) {
+        draft_rows(burst_tok_.data(), ahead_pos_ == pos_ && burst_tok_[0] == ahead_tok_ ? 1 : 0, n);
+        subquad_truncate_draft(bound_, pos_ + n);
+    }
     on_eval_done(pos_, n);
     if (prompt_scratch_) end_read();
     pos_ += n;

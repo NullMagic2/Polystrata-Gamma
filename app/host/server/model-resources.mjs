@@ -5,6 +5,7 @@ import {spawn} from 'node:child_process';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {readGGUF} from './gguf.mjs';
+import {isFlashNextShape, isQwen4_35BShape} from './model-capabilities.mjs';
 
 const packageRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
@@ -37,13 +38,13 @@ export async function prepareModelResources(config, values, {signal, progress = 
     else if (draft === 'auto' && process.env.STRATA_OFFLINE !== '1') autoNemoMtp.push('nemoMtp');
   }
   if ((config.arch === 'muse-glimmer' || config.arch === 'muse_glimmer') && (draft === 'dflash2' || (draft === 'auto' && museDflashReady()))) kinds.push('museDflash2');
-  if (/^qwen4-35b-a3b-/i.test(name) && /(?:UD-|ud-|sc117)/i.test(name)) {
+  if (isQwen4_35BShape(config) && (config.custom || /(?:UD-|ud-|sc117)/i.test(name))) {
     const loop = values?.q4_loop ?? (config.qwen4_loop ? 'on' : 'off');
     if (loop !== 'off') kinds.push('q4loop');
     if (draft === 'dflash2' || (loop !== 'off' && draft !== 'off')) kinds.push('q4draft');
     if (loop === 'off' && (draft === 'mtp' || (draft !== 'off' && config.mtp !== false && config.qwen4_mtp_mode !== 'off' && config.qwen4_mtp))) kinds.push('mtp');
   }
-  if (/^qwen3\.8-flash-next-/i.test(name) && (values?.flash_loop ?? config.flash_loop ?? 'off') !== 'off') {
+  if (isFlashNextShape(config) && (values?.flash_loop ?? config.flash_loop ?? 'off') !== 'off') {
     kinds.push('flashloop');
     if (draft !== 'off') kinds.push('flashdraft');
   }
@@ -78,8 +79,8 @@ export function polyReaderKind(config) {
   if (nemoK(config)) return 'nemoVision';
   if (config.arch === 'muse-glimmer' || config.arch === 'muse_glimmer') return 'museVision';
   if (config.backend !== 'hip' || config.arch !== 'qwen4exp') return;
-  if (/^thinkingcap-qwen4-35b-a3b-/i.test(config.model_name)) return 'thinkingcapVision';
-  if (/^qwen4-35b-a3b-gsq-rco-/i.test(config.model_name)) return 'gsqVision';
+  if (config.base_family === 'thinkingcap-qwen4' || /^thinkingcap-qwen4-35b-a3b-/i.test(config.model_name)) return 'thinkingcapVision';
+  if (config.base_family === 'qwen4-gsq' || /^qwen4-35b-a3b-gsq-rco-/i.test(config.model_name)) return 'gsqVision';
 }
 
 const checkedReaders = new Map();

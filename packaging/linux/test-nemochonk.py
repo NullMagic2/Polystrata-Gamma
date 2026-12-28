@@ -207,6 +207,22 @@ class NemoChonkTest(unittest.TestCase):
         self.assertEqual(local_cfg["drafting"], "auto")
         self.assertEqual(local_cfg["display_name"], "My Local NemoChonk IQ4")
 
+        # 4D trailing-1 padded tensor shapes (e.g. Abiray quantizer) classify 1D norms as scalars and 2D/3D weights accurately.
+        padded_gguf = self.root / "NemoChonk-Padded4D-IQ4_XS.gguf"
+        padded_buf = bytearray(struct.pack("<4sIQQ", b"GGUF", 3, 5, 1))
+        padded_buf += pack_str("general.architecture") + struct.pack("<I", 8) + pack_str("nemochonk")
+        for tname, dims, ttype in (
+            ("token_embd.weight", (256, 512, 1, 1), 8),
+            ("output_norm.weight", (256, 1, 1, 1), 0),
+            ("blk.0.attn_q.weight", (256, 256, 1, 1), 23),
+            ("blk.40.nextn.eh_proj.weight", (512, 256, 1, 1), 8),
+            ("blk.2.ffn_up_exps.weight", (256, 256, 64, 1), 23),
+        ):
+            padded_buf += pack_str(tname) + struct.pack("<I4QIQ", 4, *dims, ttype, 0)
+        padded_buf += bytes((-len(padded_buf)) % 32) + bytes(512)
+        padded_gguf.write_bytes(padded_buf)
+        self.assertEqual(nemochonk.inspect_maya_l_gguf([padded_gguf]), (True, True))
+
     def test_tekken(self):
         self.assertEqual(regex.findall(TEKKEN_NUM3_PATTERN, "1234567"), ["1", "234", "567"])
         path = self.root / "chat_template.jinja"

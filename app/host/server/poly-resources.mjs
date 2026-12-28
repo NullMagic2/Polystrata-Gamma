@@ -9,6 +9,7 @@ import {basename, resolve} from 'node:path';
 import {statSync,readFileSync,realpathSync} from 'node:fs';
 import {readGGUF} from './gguf.mjs';
 import {isHy4, isHy4Gguf} from './hy4.mjs';
+import {isFlashNextShape} from './model-capabilities.mjs';
 
 // Some multi-shard Flash-Next installs discover the table from --native
 // instead of naming its shard. Hy4 uses a separate reader for each format.
@@ -39,7 +40,7 @@ export function engramChoices(cfg,hardware) {
   const supported = isPolyConfig(cfg) ? cfg.arch === 'qwen4exp'
     : /^(component:strata-engine|component:strata-q4-lite|strata|strata-flash-next|strata-q4-lite)(\.exe)?$/i.test(basename(cfg.exe ?? '')) &&
       (cfg.args?.some(arg=>arg==='--ple-gguf'||arg==='--ple-io') || /^qwen4exp/.test(cfg.arch??'') ||
-        /^qwen3\.8-flash-next-/i.test(cfg.model_name??''));
+        isFlashNextShape(cfg));
   if (!supported) return;
   const choices = ['auto','direct','mmap'];
   if (splitEngine(cfg,hardware)) {
@@ -203,14 +204,14 @@ export function contextWindow(cfg) {
   if (cfg.gpu_none || !['hip','cuda'].includes(cfg.backend)) return;
   const flags = [...(cfg.args ?? []), ...(cfg.user_args ?? [])];
   if (flags.some(a => ['--kv-block-cache','--kv-block-stage-above','--basinkv','--kv-sparse'].includes(a))
-      || cfg.basinkv || Number(flagValue(flags,'--batch')) > 0) return;
+      || cfg.basinkv || cfg.attention_mode === 'subquadratic' || Number(flagValue(flags,'--batch')) > 0) return;
   if (isPolyConfig(cfg)) {
     if (['qwen4exp','qwen35moe','clover_moe'].includes(cfg.arch)) return 8192;
     return;
   }
   const exe = basename(cfg.exe ?? '').replace(/\.exe$/i, '');
   if (!(exe === 'component:strata-q4-lite' && ggufQ4(cfg)) && !['component:strata-engine','strata','strata-flash-next'].includes(exe)) return;
-  if (flags.includes('--kv-resident') || flags.includes('--ple-gguf') || /^qwen3\.8-flash-next-/i.test(cfg.model_name ?? '') ||
+  if (flags.includes('--kv-resident') || flags.includes('--ple-gguf') || isFlashNextShape(cfg) ||
       /^qwen4exp/.test(cfg.arch ?? '')) return 32768;
 }
 

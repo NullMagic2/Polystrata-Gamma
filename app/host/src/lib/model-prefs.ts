@@ -32,6 +32,8 @@ export interface PerModelChoices {
   lowRam?: string;
   vision?: string;
   drafting?: string;
+  attention?: string;
+  subquadClsaGroup?: string;
   resourceProfile?: 'work' | 'performance';
   loraAdapter?: string;
   loraScale?: number;

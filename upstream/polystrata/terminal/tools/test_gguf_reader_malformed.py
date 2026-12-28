@@ -171,6 +171,14 @@ class ReaderCompatibility(unittest.TestCase):
         self.refused(header(0, gstr(b'k') + struct.pack('<IIQ', 9, 9, 0), 1))
         self.refused(header(1) + gstr(b'w') + struct.pack('<I', 2**32 - 1) + bytes(12))
 
+    def test_trailing_singleton_dimensions_are_normalized(self):
+        t1 = gstr(b'output_norm.weight') + struct.pack('<I4QIQ', 4, 32, 1, 1, 1, 0, 0)
+        t2 = gstr(b'token_embd.weight') + struct.pack('<I4QIQ', 4, 32, 64, 1, 1, 8, 128)
+        self.path.write_bytes(pad(header(2) + t1 + t2, 128 + 64 * 34))
+        g = GGUFFile(self.path)
+        self.assertEqual((g.tensors[0].shape, g.tensors[0].expected_bytes()), ([32], 128))
+        self.assertEqual((g.tensors[1].shape, g.tensors[1].expected_bytes()), ([32, 64], 64 * 34))
+
 
 if __name__ == "__main__":
     unittest.main()

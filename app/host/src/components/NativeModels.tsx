@@ -35,6 +35,7 @@ import { tuneEffective } from '../lib/native-tune';
 import { tunedFields } from '../lib/tune-values';
 import { shownVision, steadyNoReader } from '../lib/pictures-choice';
 import { draftingChoices as draftingOptions, resolveDrafter, draftingWords, visibleDrafting } from '../lib/drafting';
+import { attentionChoices as attentionOptions, attentionWords, clsaGroupChoices, clsaGroupWords, visibleAttention, visibleClsaGroup } from '../lib/attention-mode';
 import { NativeSettings } from './NativeSettings';
 import { NativeSettingsFile } from './NativeSettingsFile';
 import { RunImageModel } from './RunImageModel';
@@ -65,7 +66,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     useEffect(() => {
         rememberModelsUiPrefs({ expert, multiple, split, profile: resourceProfile });
     }, [expert, multiple, split, resourceProfile]);
-    const [drafting, setDrafting] = useState('auto'), [lingMtp, setLingMtp] = useState('auto'), [lingSkip, setLingSkip] = useState('off'), [q4Loop, setQ4Loop] = useState('off'), [flashLoop, setFlashLoop] = useState('off'), [loraAdapter, setLoraAdapter] = useState('off'), [loraScale, setLoraScale] = useState(DEFAULT_LORA_SCALE);        // Ling-3.2-Air's draft layer: auto (the family default), on, off; its expert skip: off (the default) or medium (--skip-tau 0.05)
+    const [drafting, setDrafting] = useState('auto'), [attention, setAttention] = useState('auto'), [clsaGroup, setClsaGroup] = useState('2'), [lingMtp, setLingMtp] = useState('auto'), [lingSkip, setLingSkip] = useState('off'), [q4Loop, setQ4Loop] = useState('off'), [flashLoop, setFlashLoop] = useState('off'), [loraAdapter, setLoraAdapter] = useState('off'), [loraScale, setLoraScale] = useState(DEFAULT_LORA_SCALE);        // Ling-3.2-Air's draft layer: auto (the family default), on, off; its expert skip: off (the default) or medium (--skip-tau 0.05)
     const [pending, setPending] = useState(false), [error, setError] = useState(''), [plan, setPlan] = useState<Record<string, any> | null>(null), [drafterGb, setDrafterGb] = useState<number | null>(null), [loadedError, setLoadedError] = useState(''), [tuneOpen, setTuneOpen] = useState(false), [jobId, setJobId] = useKept('models.job', '');
     const manage = useLocation().param === 'manage';
     const [toastedJob, setToastedJob] = useKept('models.toasted', ''), [appliedSig, setAppliedSig] = useState('');
@@ -215,8 +216,11 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     // DFlash2 with the converted pack (the selector as Q4_0 rows) takes 175 MiB less graphics memory: the fit says the true number (Control's `selq4`, strata_control/drafting.py vram_gb).
     const fitDrafter = !q4Dflash && nowDrafter === 'dflash2' && native?.capabilities?.dflash2Selq4 === true ? 'dflash2_selq4' : nowDrafter;
     const selectedDraft = draftingChoices ? visibleDrafting(drafting, draftingChoices) : undefined;
+    const attentionChoices = selectedSize ? attentionOptions(selectedSize.sourceFamily ?? selectedFamily?.family, selectedSize.polyEngine) : null;
+    const selectedAttention = attentionChoices ? visibleAttention(attention, attentionChoices) : undefined;
+    const selectedClsaGroup = selectedAttention === 'subquadratic' ? visibleClsaGroup(clsaGroup) : undefined;
     const values = useMemo(() => ({ family: selectedSize?.sourceFamily, model: selectedSize?.model, context, vision: selectedSize?.images ? vision : 'no', kv, low_ram: lowRam, resourceProfile, ...(cardsGpus.length > 1 ? { gpus: cardsGpus.join(',') } : cardsGpus.length === 1 ? { gpu: cardsGpus[0] } : {}), ...(roleCards.length > 1 && roles && (customRoles || savedDiffers) ? { gpuRoles: effectiveRoles } : {}), loadAfter: true, multiple: expert && multiple, ...(q4Own ? { kv: q4Kv } : {}) }), [selectedSize?.sourceFamily, selectedSize?.model, context, vision, kv, q4Own, q4Kv, lowRam, resourceProfile, cardsGpus.join(','), roles, customRoles, savedDiffers, expert, multiple]);
-    const downloadValues = { ...values, ...offloadValues, ...(installed?.hubManaged ? {hubModel:installed.model} : {}), ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(q4LoopReady ? {q4_loop:q4Loop} : {}), ...loraValues, ...(selectedDraft ? { drafting: selectedDraft } : {}), ...((isLingSelected || (isQ4Selected && !q4Dflash && qwen4MtpReady(selectedSize?.model, undefined, selectedSize?.qwen4?.backend))) && lingMtp !== 'auto' ? { mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== 'off' ? { loop: 'on' } : {}), ...(isLingSelected && lingSkip === 'medium' ? { ling_skip: lingSkip } : {}), vision: selectedSize?.images && vision !== 'no' ? 'yes' : 'no', loadVision: selectedSize?.images ? vision : 'no', ...(noReader ? { visionUnavailable: true } : {}), ...(contextPicked ? { contextChosen: true } : {}) };
+    const downloadValues = { ...values, ...offloadValues, ...(installed?.hubManaged ? {hubModel:installed.model} : {}), ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(q4LoopReady ? {q4_loop:q4Loop} : {}), ...loraValues, ...(selectedDraft ? { drafting: selectedDraft } : {}), ...(selectedAttention ? { attention_mode: selectedAttention } : {}), ...(selectedClsaGroup ? { subquad_clsa_group: selectedClsaGroup } : {}), ...((isLingSelected || (isQ4Selected && !q4Dflash && qwen4MtpReady(selectedSize?.model, undefined, selectedSize?.qwen4?.backend))) && lingMtp !== 'auto' ? { mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== 'off' ? { loop: 'on' } : {}), ...(isLingSelected && lingSkip === 'medium' ? { ling_skip: lingSkip } : {}), vision: selectedSize?.images && vision !== 'no' ? 'yes' : 'no', loadVision: selectedSize?.images ? vision : 'no', ...(noReader ? { visionUnavailable: true } : {}), ...(contextPicked ? { contextChosen: true } : {}) };
     useEffect(() => {
         if (!native?.catalog || listPending || !families.length) return;
         const current = native.instances.find(i => i.id === native.defaultId);
@@ -247,7 +251,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
         }
         if (!selectedSize)
             return;
-        const sig = installed ? ['have', installed.model, installed.ready, installed.context, installed.contextChosen, installed.kv, installed.lowRamMode, installed.drafting, installed.lingMtp, installed.lingSkip, installed.resourceProfile, installed.q4Loop, installed.flashLoop, initialAdapter, installed.loraScale ?? DEFAULT_LORA_SCALE].join('|') : `new|${selectedSize.id}|${initialAdapter}`;
+        const sig = installed ? ['have', installed.model, installed.ready, installed.context, installed.contextChosen, installed.kv, installed.lowRamMode, installed.drafting, installed.attentionMode, installed.subquadClsaGroup, installed.lingMtp, installed.lingSkip, installed.resourceProfile, installed.q4Loop, installed.flashLoop, initialAdapter, installed.loraScale ?? DEFAULT_LORA_SCALE].join('|') : `new|${selectedSize.id}|${initialAdapter}`;
         if (sig === appliedSig)
             return;
         setAppliedSig(sig);
@@ -271,6 +275,8 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
             setDrafting(installed.drafting ?? 'auto');
             if (!installed.drafting && saved?.drafting)
                 setDrafting(saved.drafting);
+            setAttention(installed.attentionMode ?? saved?.attention ?? 'auto');
+            setClsaGroup(installed.subquadClsaGroup ?? saved?.subquadClsaGroup ?? '2');
             setLingMtp(installed.lingMtp ?? saved?.lingMtp ?? 'auto');
             setLingSkip(installed.lingSkip ?? saved?.lingSkip ?? 'off');
             setQ4Loop(installed.q4Loop ?? saved?.q4Loop ?? 'off'); setFlashLoop(installed.flashLoop ?? saved?.flashLoop ?? 'off');    // the saved Loop shows as saved (a saved On was shown as Off after a restart, and a re-prepare then left it out of setup, which turns it Off)
@@ -287,6 +293,8 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
             setQ4Loop(saved?.q4Loop ?? 'off'); setFlashLoop(saved?.flashLoop ?? 'off');    // a model that is not installed has no saved Loop: Off, never the last model's
             setLoraScale(saved?.loraScale ?? DEFAULT_LORA_SCALE);
             setDrafting(saved?.drafting ?? 'auto');    // a model that is not installed has no saved choice: Auto (the page never carries the last model's Drafting over to another one)
+            setAttention(saved?.attention ?? 'auto');
+            setClsaGroup(saved?.subquadClsaGroup ?? '2');
             setKv(saved?.kv ?? 'int8');
             setLowRam(saved?.lowRam ?? 'auto');
             setVision(saved?.vision ?? shownVision(visionPicks.current.get(selectedSize.id), undefined));
@@ -295,13 +303,13 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
                 setContext(defaultContext(contextList));
         }
         queueMicrotask(() => { hydratingModelRef.current = false; });
-    }, [selectedSize?.id, installed?.model, installed?.ready, installed?.context, installed?.contextChosen, installed?.kv, installed?.lowRamMode, installed?.drafting, installed?.lingMtp, installed?.lingSkip, installed?.q4Loop, installed?.flashLoop, initialAdapter, installed?.loraScale, installed?.resourceProfile]);    // drafting too: the saved choice that arrives after the page opened (an app restart) is the one shown, not Auto (0.2.15 release test)
+    }, [selectedSize?.id, installed?.model, installed?.ready, installed?.context, installed?.contextChosen, installed?.kv, installed?.lowRamMode, installed?.drafting, installed?.attentionMode, installed?.subquadClsaGroup, installed?.lingMtp, installed?.lingSkip, installed?.q4Loop, installed?.flashLoop, initialAdapter, installed?.loraScale, installed?.resourceProfile]);    // drafting too: the saved choice that arrives after the page opened (an app restart) is the one shown, not Auto (0.2.15 release test)
     useEffect(() => {
         if (!selectedSize?.id || hydratingModelRef.current) return;
         rememberPerModelChoices(selectedSize.id, {
-            context, kv, lowRam, vision, drafting, resourceProfile, loraAdapter, loraScale, q4Loop, flashLoop, lingMtp, lingSkip,
+            context, kv, lowRam, vision, drafting, attention, subquadClsaGroup: clsaGroup, resourceProfile, loraAdapter, loraScale, q4Loop, flashLoop, lingMtp, lingSkip,
         });
-    }, [selectedSize?.id, context, kv, lowRam, vision, drafting, resourceProfile, loraAdapter, loraScale, q4Loop, flashLoop, lingMtp, lingSkip]);
+    }, [selectedSize?.id, context, kv, lowRam, vision, drafting, attention, clsaGroup, resourceProfile, loraAdapter, loraScale, q4Loop, flashLoop, lingMtp, lingSkip]);
     const visionDevices = useRef(new Map<string, string>());
     const pickVision = (next: string) => {
         if (selectedSize) {
@@ -331,6 +339,23 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
         if (installed?.model && !active) {
             void api.patch(`/api/native/models/${encodeURIComponent(installed.model)}/settings`, {
                 values: { drafting: next },
+            }).then(() => refreshNative(true)).catch(() => {});
+        }
+    };
+    const changeAttention = (next: string) => {
+        setAttention(next);
+        if (installed?.model && !active) {
+            void api.patch(`/api/native/models/${encodeURIComponent(installed.model)}/settings`, {
+                values: { attention_mode: next, ...(next === 'subquadratic' ? { subquad_clsa_group: visibleClsaGroup(clsaGroup) } : {}) },
+            }).then(() => refreshNative(true)).catch(() => {});
+        }
+    };
+    const changeClsaGroup = (next: string) => {
+        const clean = visibleClsaGroup(next);
+        setClsaGroup(clean);
+        if (installed?.model && !active) {
+            void api.patch(`/api/native/models/${encodeURIComponent(installed.model)}/settings`, {
+                values: { subquad_clsa_group: clean },
             }).then(() => refreshNative(true)).catch(() => {});
         }
     };
@@ -364,11 +389,11 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const picturesByLoad = fetchesPictures(selectedSize, native?.packaged);
     async function load() { if (!selectedSize || !installed?.ready)
         return; rememberSelectedModel(selectedSize.id, selectedFamily?.family); userPickedRef.current = true; setPlan(null); setDrafterGb(null); await perform(async () => {
-        const studioMatch = context !== installed.context ? /^(?:nemochonk|muse-glimmer)-studio-([0-9a-f]{16})$/.exec(installed.model) : null;
+        const studioMatch = context !== installed.context ? /-studio-([0-9a-f]{16})$/.exec(installed.model) : null;
         const studioId = installed.studioId ?? studioMatch?.[1];
         if (studioId) {
             const result = await nativeAction<NativeJob>('operations', { kind: 'studio-import',
-                args: { id: studioId, model: installed.model, context, resourceProfile, drafting: selectedDraft, vision: selectedSize.images ? vision : 'no' } });
+                args: { id: studioId, model: installed.model, context, resourceProfile, drafting: selectedDraft, attention_mode: selectedAttention, ...(selectedClsaGroup ? { subquad_clsa_group: selectedClsaGroup } : {}), vision: selectedSize.images ? vision : 'no' } });
             setJobId(result.id);
             return;
         }
@@ -376,6 +401,8 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
         const loadValues: Record<string, any> = {
             ...offloadValues,
             ...(selectedDraft ? { drafting: selectedDraft, ...(flashLoopReady ? {flash_loop:flashLoop} : {}), ...(isQ4Selected && q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? {q4_loop:q4Loop} : {}) } : isLingSelected && (lingMtp !== (installed?.lingMtp ?? 'auto') || lingSkip !== (installed?.lingSkip ?? 'off')) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { ling_mtp: lingMtp } : {}), ...(lingSkip !== (installed?.lingSkip ?? 'off') ? { ling_skip: lingSkip } : {}) } : isQ4Selected && (lingMtp !== (installed?.lingMtp ?? 'auto') || (q4Own && q4Loop !== (installed?.q4Loop ?? 'off'))) ? { ...(lingMtp !== (installed?.lingMtp ?? 'auto') ? { q4_mtp: lingMtp } : {}), ...(q4LoopReady && q4Loop !== (installed?.q4Loop ?? 'off') ? { q4_loop: q4Loop } : {}) } : {}),
+            ...(selectedAttention ? { attention_mode: selectedAttention } : {}),
+            ...(selectedClsaGroup ? { subquad_clsa_group: selectedClsaGroup } : {}),
             ...loraValues,
             ...(lowRam !== (installed.lowRamMode ?? 'auto') || installed.lowRamMode !== undefined ? { low_ram_mode: lowRam } : {}),
         };
@@ -427,7 +454,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
        <span className="native-manage-title"><strong>{rowTitle}</strong><span className={loaded ? 'version-tag version-tag--have' : m.custom ? 'version-tag version-tag--custom' : 'version-tag'}>{tr(loaded ? 'Loaded' : !m.ready ? 'On disk' : m.custom && !m.hubManaged ? 'Local' : 'Downloaded')}</span></span>
        {rowSub ? <small>{rowSub}</small> : null}
      </span>
-     <span className="native-manage-actions"><Btn size="sm" variant="secondary" disabled={!!active || !v || !m.ready} onClick={() => { if (v) { userPickedRef.current = true; rememberSelectedModel(v.id, fam?.family); if (fam) setFamily(fam.family); setSize(v.id); } go('models'); }}>{tr(isCurrent ? 'Selected' : 'Use version')}</Btn>{!m.studioId && !/^(?:nemochonk|muse-glimmer)-studio-/.test(m.model) && <Btn size="sm" variant="danger" disabled={!!active} onClick={() => setDeleting(m.model)}>{tr('Delete')}</Btn>}</span>
+     <span className="native-manage-actions"><Btn size="sm" variant="secondary" disabled={!!active || !v || !m.ready} onClick={() => { if (v) { userPickedRef.current = true; rememberSelectedModel(v.id, fam?.family); if (fam) setFamily(fam.family); setSize(v.id); } go('models'); }}>{tr(isCurrent ? 'Selected' : 'Use version')}</Btn>{!m.studioId && !/-studio-[0-9a-f]{16}$/.test(m.model) && <Btn size="sm" variant="danger" disabled={!!active} onClick={() => setDeleting(m.model)}>{tr('Delete')}</Btn>}</span>
     </div>; }))}</div> : <p className="small muted native-manage-empty">{tr("No downloaded models")}</p>)}
     <div className="studio-files">
         <section className="st-card"><h2 className="h4">{tr("Model files")}</h2><code className="native-path">{native?.downloadDirectory ?? installed?.dataFolder ?? native?.installed?.data_folder ?? tr('Choose an installation')}</code><div className="model-files__actions"><Btn size="sm" variant="secondary" onClick={() => { setSettingsSection('Storage'); go('settings'); }}>{tr("Storage settings")}</Btn><Btn size="sm" variant="secondary" onClick={() => { onOtherModels(); }} className="other-models">{tr("Other local models\u2026")}</Btn></div></section><div className="native-api-link"><Btn size="sm" variant="ghost" icon="link" onClick={() => { setSettingsSection('Models'); go('settings'); }}>{tr("Connect an API model")}</Btn></div>
@@ -477,6 +504,8 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
        <div className="native-choice__col"><span className="native-choice__label">{tr("Context")}</span><Select ariaLabel={tr("Conversation context")} value={String(context)} options={contextChoices(contextList, Math.min(context,maxContext ?? context)).map(n => ({ value: String(n), label: n >= 1048576 && n % 1048576 === 0 ? `${n / 1048576}M` : n % 1024 === 0 ? `${n / 1024}K` : `${n.toLocaleString()} tokens` }))} onChange={n => { setContextPicked(true); setContext(Number(n)); }}/></div>
        {tr(!draftingChoices && draftLayerShown ? <div className="native-choice__col"><span className="native-choice__label">{tr("Drafting")}</span><Select ariaLabel={tr("Drafting")} value={draftLayerValue} disabled={!!active || draftLayerLocked} options={['auto', 'on', 'off'].map(v => ({ value: v, label: tr(draftLayerWords[v]) }))} onChange={v => setLingMtp(String(v))}/></div> : null)}
        {tr(draftingChoices ? <div className="native-choice__col"><span className="native-choice__label">{tr("Drafting")}</span><Select ariaLabel={tr("Drafting")} value={selectedDraft ?? 'auto'} disabled={!!active} options={draftingChoices.map(v => ({ value: v, label: v === 'mtp' && installed?.nemoK && !installed.polyDraftReady ? tr("{0} (download {1} GB)", ['MTP', (1.88).toLocaleString()]) : v === 'dflash2' && installed?.museDflash && !installed.polyDraftReady ? tr("{0} (download {1} GB)", ['DFlash2', (5.54).toLocaleString()]) : loadedSelected?.drafterMissing?.kind === v && (v === 'mtp' || v === 'dflash2') ? tr("{0} (download {1} GB)", [tr(draftingWords[v]), String(loadedSelected.drafterMissing.gb ?? '')]) : tr(draftingWords[v]) }))} onChange={v => changeDrafting(String(v))}/></div> : null)}
+       {tr(attentionChoices ? <div className="native-choice__col"><span className="native-choice__label">{tr("Attention mechanism")}</span><Select ariaLabel={tr("Attention mechanism")} value={selectedAttention ?? 'auto'} disabled={!!active} options={attentionChoices.map(v => ({ value: v, label: tr(attentionWords[v]) }))} onChange={v => changeAttention(String(v))}/></div> : null)}
+       {tr(attentionChoices && selectedAttention === 'subquadratic' ? <div className="native-choice__col"><span className="native-choice__label">{tr("Layer sharing (CLSA)")}</span><Select ariaLabel={tr("Layer sharing (CLSA)")} value={selectedClsaGroup ?? '2'} disabled={!!active} options={clsaGroupChoices.map(v => ({ value: v, label: tr(clsaGroupWords[v]) }))} onChange={v => changeClsaGroup(String(v))}/></div> : null)}
       {flashLoopReady ? <LoopPicker value={flashLoop} onChange={setFlashLoop} disabled={!!active}/> : null}
       {tr(q4 ? <Qwen4Plan selectedModel={selectedSize?.model} q4={q4} loop={q4Loop} onLoop={setQ4Loop} loopOffered={q4Own} bundledLoop={q4BundledLoop} disabled={!!active}/> : null)}
             </div>

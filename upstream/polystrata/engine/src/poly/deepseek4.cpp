@@ -381,7 +381,7 @@ void DeepSeek4::attention(Block& B, int64_t pos, int n) {
     // The compressed rows the tokens finish are there before they attend: a token reads its own block's.
     if (B.ratio) squeeze(B, B.comp, pos, n);
     const float scale = 1.f / std::sqrt((float) dim);
-    if (B.ratio == 4) {
+    if (B.ratio == 4 && !standard_attention_requested()) {
         squeeze(B, B.idx, pos, n);
         lin(B.idx_q_b, qr_, iq_, n);
         dsv4_rope(iq_, iq_, idx_dim_, idx_heads_, idx_dim_ - n_rot_, n_rot_, rope_comp_, pos, 1, n, false, 0.f, false,
@@ -402,6 +402,7 @@ void DeepSeek4::attention(Block& B, int64_t pos, int n) {
         dsv4_attend(q_, B.raw, raw_ring_, window_, B.rows, 4, sel_, idx_top_k_, idx_top_k_, fp(B.sinks), att_, dim,
                     n_head_, scale, pos, n, st_, at, sized);
     } else {
+        if (B.ratio == 4) squeeze(B, B.idx, pos, n);
         dsv4_attend(q_, B.raw, raw_ring_, window_, B.ratio ? B.rows : nullptr, std::max(B.ratio, 1), nullptr, 0, 0,
                     fp(B.sinks), att_, dim, n_head_, scale, pos, n, st_, at, sized);
     }

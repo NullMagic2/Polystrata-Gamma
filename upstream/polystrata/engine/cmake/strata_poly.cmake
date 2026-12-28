@@ -23,6 +23,9 @@ if(STRATA_BUILD_TESTS)
   add_executable(poly_guesses_test src/poly/guesses_test.cpp src/spec/draft_policy.cpp)
   target_include_directories(poly_guesses_test PRIVATE include)
   add_test(NAME poly_guesses_test COMMAND poly_guesses_test)
+  add_executable(poly_suffix_tree_test src/poly/suffix_tree_test.cpp)
+  target_include_directories(poly_suffix_tree_test PRIVATE src/poly)
+  add_test(NAME poly_suffix_tree_test COMMAND poly_suffix_tree_test)
   add_executable(poly_wide_cap_test src/poly/wide_cap_test.cpp)
   add_test(NAME poly_wide_cap_test COMMAND poly_wide_cap_test)
   add_executable(poly_cold_lut_cache_test src/poly/cold_lut_cache_test.cpp)
@@ -203,6 +206,10 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     target_compile_definitions(strata_poly_mmq PRIVATE STRATA_POLY_OWN=1)
     target_link_libraries(strata_poly_mmq PUBLIC strata_kernels ${_strata_gpu_runtime_target})
     if(STRATA_ENABLE_HIP)
+      target_sources(strata_poly_mmq PRIVATE src/poly/mmq_hip_wmma.cu src/poly/mmq_hip_f16_wmma.cu)
+      set_source_files_properties(src/poly/mmq_hip_f16_wmma.cu PROPERTIES
+        COMPILE_OPTIONS "-ffast-math;-fno-finite-math-only")
+      target_compile_definitions(strata_poly_mmq PUBLIC STRATA_POLY_HIP_K128=1 STRATA_POLY_HIP_F16_WMMA=1)
       target_compile_definitions(strata_poly_mmq PRIVATE GGML_USE_HIP=1)   # fattn.cu: no kernel of either kind on HIP
     else()
       # fattn.cu with the arithmetic the llama.cpp build compiles it with (expf as __expf, approximate division,
@@ -291,7 +298,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   add_library(strata_poly_kernels STATIC src/poly/basinkv.cu src/poly/qwen4.cu src/poly/qwen4_hostkv.cu src/poly/qwen4_gr_fused.cu
                                          src/poly/qwen4_lm_head_sm120.cu src/poly/dense_tc.cu src/poly/inkling2.cu
                                          src/poly/dflash2_poly.cu src/poly/kernels.cu src/poly/kernels_dsv4.cu
-                                         src/poly/wide_mmvq.cu)
+                                         src/poly/wide_mmvq.cu src/poly/subquad_gpu.cu)
   if(STRATA_ENABLE_CUDA)
     target_sources(strata_poly_kernels PRIVATE $<TARGET_OBJECTS:strata_poly_fp8_mxfp8_obj>)
   else()
@@ -674,10 +681,10 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   set_tests_properties(poly_qwen4_gr_fused_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # Native strata-poly DFlash2 drafter (dflash2_poly.cu): synthetic causal/non-causal CPU reference parity across
   # BF16/Q8_0/Q4_0, tap-layer bounds validation, graph vs non-graph parity, plus optional real-weight parity & bench.
-  add_executable(poly_dflash2_test src/poly/dflash2_poly_test.cu src/poly/dflash2_poly.cu src/poly/kernels.cu src/poly/wide_mmvq.cu)
+  add_executable(poly_dflash2_test src/poly/dflash2_poly_test.cu src/poly/dflash2_poly.cu src/poly/kernels.cu src/poly/wide_mmvq.cu src/poly/subquad_gpu.cu)
   target_include_directories(poly_dflash2_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
                                                       ${_strata_gpu_include_directories})
-  target_link_libraries(poly_dflash2_test PRIVATE strata_kernels strata_quant ${_strata_gpu_blas_target}
+  target_link_libraries(poly_dflash2_test PRIVATE strata_poly_mmq strata_kernels strata_quant ${_strata_gpu_blas_target}
                                                   ${_strata_gpu_runtime_target} Threads::Threads)
   add_test(NAME poly_dflash2_test COMMAND poly_dflash2_test)
   set_tests_properties(poly_dflash2_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
@@ -814,7 +821,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   target_link_libraries(strata_poly_kernels PUBLIC strata_poly_mmq)
   if(STRATA_BUILD_TESTS)
     add_executable(poly_dmtp_test src/poly/dmtp_poly_test.cu src/poly/dmtp_poly.cu src/poly/draft_head_screen.cu
-                                  src/poly/kernels.cu src/poly/wide_mmvq.cu)
+                                  src/poly/kernels.cu src/poly/wide_mmvq.cu src/poly/subquad_gpu.cu)
     target_include_directories(poly_dmtp_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
                                                       ${CMAKE_CURRENT_SOURCE_DIR}/src/poly
                                                       ${_strata_gpu_include_directories})
@@ -842,6 +849,24 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
                                                          Threads::Threads)
     add_test(NAME draft_head_screen_test COMMAND draft_head_screen_test)
     set_tests_properties(draft_head_screen_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
+    add_executable(poly_subquad_wmma_test src/poly/subquad_wmma_test.cu)
+    target_include_directories(poly_subquad_wmma_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                                              ${CMAKE_CURRENT_SOURCE_DIR}/src/poly
+                                                              ${_strata_gpu_include_directories})
+    target_link_libraries(poly_subquad_wmma_test PRIVATE strata_kernels ${_strata_gpu_runtime_target}
+                                                         Threads::Threads)
+    add_test(NAME poly_subquad_wmma_test COMMAND poly_subquad_wmma_test)
+    set_tests_properties(poly_subquad_wmma_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
+    add_executable(poly_subquad_clsa_test src/poly/subquad_clsa_test.cu)
+    target_include_directories(poly_subquad_clsa_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                                              ${CMAKE_CURRENT_SOURCE_DIR}/src/poly
+                                                              ${_strata_gpu_include_directories})
+    target_link_libraries(poly_subquad_clsa_test PRIVATE strata_kernels ${_strata_gpu_runtime_target}
+                                                         Threads::Threads)
+    add_test(NAME poly_subquad_clsa_test COMMAND poly_subquad_clsa_test)
+    set_tests_properties(poly_subquad_clsa_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   endif()
 
   # W1-C PREFILL_Q8
@@ -913,6 +938,52 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     set_tests_properties(split_elastic_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   endif()
 endif()
+# Rust SubQuad S2 subquadratic attention engine (crates/strata-subquad)
+find_program(STRATA_CARGO_EXECUTABLE cargo HINTS "$ENV{HOME}/.cargo/bin")
+if(STRATA_CARGO_EXECUTABLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/crates/strata-subquad/Cargo.toml")
+  set(_subquad_target_dir "${CMAKE_CURRENT_BINARY_DIR}/strata-subquad-target")
+  if(MSVC)
+    set(_subquad_lib "${_subquad_target_dir}/release/strata_subquad.lib")
+  else()
+    set(_subquad_lib "${_subquad_target_dir}/release/libstrata_subquad.a")
+  endif()
+  file(GLOB_RECURSE _subquad_rust_sources CONFIGURE_DEPENDS
+       "${CMAKE_CURRENT_SOURCE_DIR}/crates/strata-subquad/Cargo.toml"
+       "${CMAKE_CURRENT_SOURCE_DIR}/crates/strata-subquad/Cargo.lock"
+       "${CMAKE_CURRENT_SOURCE_DIR}/crates/strata-subquad/src/*.rs")
+  add_custom_command(
+    OUTPUT "${_subquad_lib}"
+    COMMAND "${STRATA_CARGO_EXECUTABLE}" build --release --locked --offline
+            --target-dir "${_subquad_target_dir}"
+            --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/crates/strata-subquad/Cargo.toml"
+    DEPENDS ${_subquad_rust_sources}
+    COMMENT "Building Rust strata-subquad crate (SubQuad S2 attention)")
+  add_custom_target(strata_subquad_build DEPENDS "${_subquad_lib}")
+  add_library(strata_subquad STATIC IMPORTED GLOBAL)
+  add_dependencies(strata_subquad strata_subquad_build)
+  set_target_properties(strata_subquad PROPERTIES
+    IMPORTED_LOCATION "${_subquad_lib}"
+    INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/crates/strata-subquad/include")
+  if(WIN32)
+    target_link_libraries(strata_subquad INTERFACE ws2_32 userenv bcrypt ntdll)
+  else()
+    target_link_libraries(strata_subquad INTERFACE Threads::Threads ${CMAKE_DL_LIBS} m)
+  endif()
+  if(TARGET strata_poly_kernels)
+    target_link_libraries(strata_poly_kernels PUBLIC strata_subquad)
+    target_compile_definitions(strata_poly_kernels PUBLIC STRATA_HAVE_SUBQUAD=1)
+  elseif(TARGET strata-poly)
+    target_link_libraries(strata-poly PRIVATE strata_subquad)
+    target_compile_definitions(strata-poly PRIVATE STRATA_HAVE_SUBQUAD=1)
+  endif()
+  foreach(_sq_test IN ITEMS poly_dflash2_test poly_dmtp_test)
+    if(TARGET ${_sq_test})
+      target_link_libraries(${_sq_test} PRIVATE strata_subquad)
+      target_compile_definitions(${_sq_test} PRIVATE STRATA_HAVE_SUBQUAD=1)
+    endif()
+  endforeach()
+endif()
+
 # W1-D WIN_DIRECT
 add_library(strata_poly_win_direct STATIC src/poly/win_direct_io.cpp)
 target_include_directories(strata_poly_win_direct PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/poly)

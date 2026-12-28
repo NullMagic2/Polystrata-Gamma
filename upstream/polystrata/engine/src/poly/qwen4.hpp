@@ -189,7 +189,7 @@ protected:
 #endif
     int next_layer(int il) override;
     int current_pass() const override { return pass_; }
-    bool reads_by_layer() const override { return !loop_on(); }
+    bool reads_by_layer() const override { return !loop_on() && !(df2_ && df2_->subquad_enabled()); }
     bool tail_by_rows() const override { return loop_on(); }
     int carry_rows() const override;
     void carry_at(float* at) override;
@@ -410,7 +410,10 @@ private:
     }
     bool codes_read() const { return opt_.kv_format == KvFmt::kQ8_0 || opt_.kv_format == KvFmt::kQ4_0; }
     int qsa_top_blocks(int idx_block) const { return idx_block > 0 ? idx_top_k_ / idx_block : 0; }
-    int qsa_dense_limit(int idx_block) const { return idx_block > 0 ? (qsa_top_blocks(idx_block) + 1) * idx_block - 1 : 0; }
+    int qsa_dense_limit(int idx_block) const {
+        if (standard_attention_requested() || subquad_on()) return INT_MAX;
+        return idx_block > 0 ? (qsa_top_blocks(idx_block) + 1) * idx_block - 1 : 0;
+    }
 
     bool loop_on() const { return loop_n_pass_ > 1; }
     bool loop_needs_s_ref() const { return loop_on() && loop_cd_omega_ != 0.f && loop_cd_ref_first_; }
@@ -597,6 +600,9 @@ private:
     float* h_ple_emb_ = nullptr;   ///< pinned [rows_, ple_dim_]
     void* ple_stream_ = nullptr;
     void* ev_ple_ = nullptr;
+    void* ev_ple_used_ = nullptr;   ///< #573: recorded on st_ after ple_emb_/d_ple_ctx_ read; waited on by ple_stream_ before overwrite
+    bool ple_used_recorded_ = false;
+    bool ple_graph_used_ = false;
     int ple_prepared_rows_ = 0;
     bool ple_inflight_ = false;
     bool ple_wait_needed_ = false;

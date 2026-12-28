@@ -27,6 +27,7 @@
 #include <iostream>
 #include <memory>
 #include <numeric>
+#include <random>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -743,6 +744,7 @@ bool run_synthetic_suite() {
                 DFlash2Drafter::LoadOptions opt;
                 opt.quant = DFlash2Drafter::WeightQuant::kBF16;
                 opt.head_q4 = head_q4;
+                opt.head_screen = false;
                 opt.target_n_layer = 4;
                 opt.target_n_embd = N;
                 opt.target_n_vocab = ref.V;
@@ -788,12 +790,15 @@ bool run_synthetic_suite() {
             };
 
             uint64_t vram_native = 0;
-            if (!check_curated_arm(false, "curated_vocab_native", vram_native)) {
-                cudaFree(d_phead);
-                cudaFree(d_emb);
-                cudaFree(d_head);
-                cudaFree(d_taps);
-                return false;
+            {
+                ScopedEnv env_scr_off("STRATA_POLY_DRAFT_SCREEN", "0");
+                if (!check_curated_arm(false, "curated_vocab_native", vram_native)) {
+                    cudaFree(d_phead);
+                    cudaFree(d_emb);
+                    cudaFree(d_head);
+                    cudaFree(d_taps);
+                    return false;
+                }
             }
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
             uint64_t vram_q4 = 0;
@@ -1118,6 +1123,103 @@ bool run_synthetic_suite() {
                 }
                 std::fprintf(stderr, "[PASS] warm_commit + commit_after (n=%d, kept=%d, 2 rejected): bit-exact parity\n",
                              n_new + 2, n_new);
+            }
+#endif
+
+#if defined(STRATA_HAVE_SUBQUAD) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+            // Test SubQuad S2 far-context tier (>256 pages = 6400 tokens, crossing 2048 near ring + 2-level k-means
+            // bootstrap + C1v + captured HIP/CUDA graph vs non-graph bit-exact parity + reset()).
+            {
+                constexpr int kSqCtx = 6400;
+                std::mt19937 sq_rng(20261228u);
+                std::normal_distribution<float> sq_nd(0.0f, 0.25f);
+                std::vector<float> sq_taps((size_t) (kSqCtx + n_new) * TAP_N);
+                for (float& x : sq_taps) x = sq_nd(sq_rng);
+                float* d_sq_taps = nullptr;
+                cudaMalloc(&d_sq_taps, (size_t) kSqCtx * TAP_N * sizeof(float));
+                cudaMemcpy(d_sq_taps, sq_taps.data(), (size_t) kSqCtx * TAP_N * sizeof(float), cudaMemcpyHostToDevice);
+
+                DFlash2Drafter df_sq;
+                std::string err;
+                DFlash2Drafter::LoadOptions opt;
+                opt.quant = DFlash2Drafter::WeightQuant::kQ8_0;
+                opt.subquad = true;
+                opt.subquad_max_context = 8192;
+                opt.target_n_layer = 4;
+                opt.target_n_embd = N;
+                opt.target_n_vocab = ref.V;
+                if (!df_sq.load(tmpdir.string(), 0, err, opt) ||
+                    !df_sq.subquad_enabled() ||
+                    df_sq.subquad_max_tokens() < kSqCtx + 16 ||
+                    !df_sq.bind_device_embed(d_emb, 0u, ref.V, err) ||
+                    !df_sq.bind_head(d_head, 0u, ref.V, {}, err) ||
+                    !df_sq.prepare(df_sq.landing(), err) ||
+                    !df_sq.context(d_sq_taps, kSqCtx, 0, err)) {
+                    std::fprintf(stderr, "FAIL dflash2 subquad setup/context: %s (enabled=%d max=%d)\n",
+                                 err.c_str(), (int) df_sq.subquad_enabled(), df_sq.subquad_max_tokens());
+                    cudaFree(d_sq_taps);
+                    cudaFree(d_emb);
+                    cudaFree(d_head);
+                    cudaFree(d_taps);
+                    return false;
+                }
+                cudaMemcpy(df_sq.landing(), sq_taps.data() + (size_t) kSqCtx * TAP_N, (size_t) n_new * TAP_N * 4,
+                           cudaMemcpyHostToDevice);
+                int32_t sq_gt[7] = {}, sq_ngt[7] = {};
+                float sq_gp[7] = {}, sq_ngp[7] = {};
+                if (!df_sq.draft(df_sq.landing(), n_new, kSqCtx, anchor, sq_gt, sq_gp, err)) {
+                    std::fprintf(stderr, "FAIL dflash2 subquad draft(graph): %s\n", err.c_str());
+                    cudaFree(d_sq_taps);
+                    cudaFree(d_emb);
+                    cudaFree(d_head);
+                    cudaFree(d_taps);
+                    return false;
+                }
+                std::vector<float> sq_gh, sq_ngh;
+                df_sq.debug_final_hidden(sq_gh, err);
+
+                df_sq.reset();
+                df_sq.set_graphs_enabled(false);
+                if (!df_sq.context(d_sq_taps, kSqCtx, 0, err) ||
+                    !df_sq.draft(df_sq.landing(), n_new, kSqCtx, anchor, sq_ngt, sq_ngp, err)) {
+                    std::fprintf(stderr, "FAIL dflash2 subquad draft(non-graph): %s\n", err.c_str());
+                    cudaFree(d_sq_taps);
+                    cudaFree(d_emb);
+                    cudaFree(d_head);
+                    cudaFree(d_taps);
+                    return false;
+                }
+                df_sq.debug_final_hidden(sq_ngh, err);
+                cudaFree(d_sq_taps);
+
+                bool sq_exact = (sq_gh.size() == sq_ngh.size()) && !sq_gh.empty() &&
+                                (std::memcmp(sq_gh.data(), sq_ngh.data(), sq_gh.size() * 4) == 0);
+                double max_diff = 0.0, dot = 0.0, na = 0.0, nb = 0.0;
+                for (size_t i = 0; i < sq_gh.size() && i < sq_ngh.size(); ++i) {
+                    sq_exact = sq_exact && std::isfinite(sq_gh[i]);
+                    const double d = std::fabs((double) sq_gh[i] - (double) sq_ngh[i]);
+                    if (d > max_diff) max_diff = d;
+                    dot += (double) sq_gh[i] * (double) sq_ngh[i];
+                    na += (double) sq_gh[i] * (double) sq_gh[i];
+                    nb += (double) sq_ngh[i] * (double) sq_ngh[i];
+                }
+                int tok_match = 0;
+                for (int i = 0; i < 7; ++i) {
+                    if (sq_gt[i] == sq_ngt[i]) ++tok_match;
+                    sq_exact = sq_exact && (sq_gt[i] == sq_ngt[i]);
+                }
+                if (!sq_exact) {
+                    const double cos_s = dot / (std::sqrt(na * nb) + 1e-30);
+                    std::fprintf(stderr,
+                                 "FAIL: dflash2 subquad graph vs non-graph mismatch at ctx=%d (max_diff=%.8f cos=%.8f tok=%d/7)!\n",
+                                 kSqCtx, max_diff, cos_s, tok_match);
+                    cudaFree(d_emb);
+                    cudaFree(d_head);
+                    cudaFree(d_taps);
+                    return false;
+                }
+                std::fprintf(stderr, "[PASS] dflash2 SubQuad S2 (ctx=%d, 2-level tree + C1v + graph==non-graph): bit-exact\n",
+                             kSqCtx);
             }
 #endif
 

@@ -117,3 +117,71 @@ def apply(root):
             1,
         )
         server.write_text(s)
+    if "def strip_kv_resident_args(" not in s:
+        cls_marker = "\nclass StrataEngine:"
+        assert cls_marker in s, server
+        helpers = '''
+
+def strip_kv_resident_args(args: list[str]) -> list[str]:
+    """Remove --kv-resident N / --kv-resident=N when the OS or GPU driver refuses host KV pinning."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = str(args[i])
+        if a == "--kv-resident":
+            i += 2 if (i + 1 < len(args) and not str(args[i + 1]).startswith("--")) else 1
+            continue
+        if a.startswith("--kv-resident="):
+            i += 1
+            continue
+        out.append(args[i])
+        i += 1
+    return out
+
+
+def kv_pin_refused(log_text: str) -> bool:
+    """Detect engine startup failure caused by host KV page-locking refusal alongside active VMs or memlock limits."""
+    return bool(log_text) and ("KV streaming: cannot pin" in log_text or "or run without --kv-resident" in log_text)
+'''
+        s = s.replace(cls_marker, helpers + cls_marker, 1)
+        short_marker = "            short_reason = None if timed_out else vram_fit.engine_stop_reason(start_log_text(log, log_start).splitlines())"
+        assert short_marker in s, server
+        s = s.replace(
+            short_marker,
+            '''            start_text = "" if timed_out else start_log_text(log, log_start)
+            if not timed_out and kv_pin_refused(start_text):
+                no_kvr = strip_kv_resident_args(list(args))
+                if no_kvr != list(args):
+                    print("[strata] KV streaming could not pin host RAM alongside active workloads; starting again with the KV cache on the GPU",
+                          flush=True)
+                    try:
+                        if log:
+                            with open(log, "a", encoding="utf-8") as handle:
+                                handle.write(f"[strata] {time.strftime('%Y-%m-%d %H:%M:%S')} KV streaming could not pin host RAM "
+                                             f"(exit code {proc.returncode}); starting again without --kv-resident\\n")
+                    except (OSError, TypeError):
+                        pass
+                    StrataEngine.__init__(
+                        self, exe, no_kvr, cwd, log, env, lazy, cpus, 0,
+                        strip_kv_resident_args(retry_args) if retry_args else None,
+                        strip_kv_resident_args(retry_vram_args) if retry_vram_args else None,
+                    )
+                    return
+            short_reason = None if timed_out else vram_fit.engine_stop_reason(start_text.splitlines())''',
+            1,
+        )
+        server.write_text(s)
+    if '"attention_mode"' not in s:
+        ret_marker = "    return draft_costs_args(cfg, learned_profile_args(cfg, args), exe or cfg.get(\"exe\"))"
+        if ret_marker in s:
+            s = s.replace(
+                ret_marker,
+                '''    attn_mode = str(cfg.get("attention_mode") or "").strip().lower()
+    if attn_mode in ("standard", "subquadratic") and "--attention" not in args and not any(str(a).startswith("--attention=") for a in args):
+        target_exe = exe or cfg.get("exe")
+        if Path(str(target_exe or "")).stem.lower() == "strata-poly" or (target_exe and engine_has_text(target_exe, b"--attention") is True):
+            args += ["--attention", attn_mode]
+''' + ret_marker,
+                1,
+            )
+            server.write_text(s)

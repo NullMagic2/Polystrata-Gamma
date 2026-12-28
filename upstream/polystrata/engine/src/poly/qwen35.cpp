@@ -181,6 +181,16 @@ int Qwen35::widest() const { return std::max(d_inner_, n_head_ * head_dim_); }
 
 // The attention layers' caches, and each recurrent layer's convolution and delta-rule state in state_.
 void Qwen35::alloc_caches() {
+    if (subquad_requested() && !subquad_on()) {
+        std::vector<SubQuadLayerDesc> sq;
+        for (int il = 0; il < (int) blocks_.size(); ++il)
+            if (runs(il) && !blocks_[(size_t) il].gdn)
+                sq.push_back({il, n_head_, n_kv_, head_dim_, head_dim_, 0.0f, il == n_layer_});
+        init_subquad(sq);
+    }
+    const bool sq = subquad_on();
+    const int sq_ring = sq ? subquad_ring() : 0;
+    const int score_ctx = sq ? std::min(opt_.max_context, std::max(sq_ring, 1)) : opt_.max_context;
     const int ring = kv_ring();
     if (ring > 0 && !axes_)
         std::fprintf(stderr,
@@ -208,7 +218,7 @@ void Qwen35::alloc_caches() {
     // scales a sequence.  The cache grows kKvGrow rows at a time in whole 2 MB pieces of each array, and 44 arrays
     // of Qwen3.6's took 132 MB a sequence for its first rows where these two take 48 MB.  A streamed cache (ring)
     // keeps each layer's rows apart: its ring rows are not the sequence's rows, so there is no shared array for it.
-    if (opt_.kv_format == KvFmt::kQ8_0 && ring == 0) {
+    if (opt_.kv_format == KvFmt::kQ8_0 && ring == 0 && !sq) {
         int attn = 0;
         for (int il = 0; il < (int) blocks_.size(); ++il) attn += runs(il) && !blocks_[(size_t) il].gdn;
         kv_rs_ = size_t(attn) * 2 * width;
@@ -229,6 +239,16 @@ void Qwen35::alloc_caches() {
             st += past_n;
             B.s = st;
             st += s_n;
+        } else if (sq) {
+            if (opt_.kv_format == KvFmt::kQ8_0) {
+                B.k_codes = (int8_t*) seq_alloc((size_t) sq_ring * codes_row, "SubQuad near-field k_codes");
+                B.k_scales = (uint16_t*) seq_alloc((size_t) sq_ring * scales_row, "SubQuad near-field k_scales");
+                B.v_codes = (int8_t*) seq_alloc((size_t) sq_ring * codes_row, "SubQuad near-field v_codes");
+                B.v_scales = (uint16_t*) seq_alloc((size_t) sq_ring * scales_row, "SubQuad near-field v_scales");
+            } else {
+                B.keys = (uint16_t*) seq_alloc((size_t) sq_ring * row, "SubQuad near-field keys");
+                B.vals = (uint16_t*) seq_alloc((size_t) sq_ring * row, "SubQuad near-field vals");
+            }
         } else if (basinkv_on()) {
             B.basin_layer = basin_idx++;
         } else if (codes) {
@@ -277,7 +297,7 @@ void Qwen35::alloc_caches() {
     }
     // a block of guesses attends in one launch (attn_block_pass())
     const size_t fewest = mask_ >= 0 ? std::min(opt_.window, rows_) : 1;
-    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * opt_.max_context), fewest, (size_t) rows_);
+    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * score_ctx), fewest, (size_t) rows_);
     if (axes_) return;   // bind(): a call's scratch is every sequence's
     if (basinkv_on() && basin_idx > 0 && basinkvs_.empty()) {
         BasinKvConfig cfg;
@@ -366,7 +386,7 @@ void Qwen35::alloc_caches() {
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     // The attention's scores, sized for the context and not for a call's tokens: apart from the scratch, so that its
     // two layouts (scratch_layouts()) share them.  In each they were 64 MB of Qwen3.6's at 131,072 tokens.
-    score_ = (float*) dmalloc((size_t) chunk_ * n_head_ * opt_.max_context * sizeof(float), "the attention's scores");
+    score_ = (float*) dmalloc((size_t) chunk_ * n_head_ * score_ctx * sizeof(float), "the attention's scores");
 #endif
     if (ring > 0) {
         // --kv-resident: the staging buffers for the cold rows (two of each, ping-pong), the q4_0 write stage, a
@@ -481,7 +501,10 @@ void Qwen35::assign_scratch() {
 #endif
     {
 #if defined(STRATA_GPU_METAL) || defined(STRATA_USE_HIP)
-        score_ = fbuf((size_t) chunk_ * n_head_ * opt_.max_context);   // else alloc_caches()'s
+        const int score_ctx = subquad_on()
+                                  ? std::min(opt_.max_context, std::max(subquad_ring(), 1))
+                                  : opt_.max_context;
+        score_ = fbuf((size_t) chunk_ * n_head_ * score_ctx);   // else alloc_caches()'s
 #endif
         if (!scratch_alias && buf_rows_ >= kStageRows) awork_ = fbuf(heads + heads / 2 + 1 + 3 * n * n_head_);   // a prompt batch's attention
 #if !defined(STRATA_GPU_METAL)
@@ -576,6 +599,7 @@ std::string Qwen35::row_format_tag() const {
 }
 
 size_t Qwen35::card_row_bytes() const {
+    if (subquad_on()) return 0;
     if (basinkv_on()) {
         const BasinKvPool* pool = basinkv_of(0);
         const BasinHostQuant hq = pool ? pool->config().host_quant : basinkv_parse_host_quant(opt_.basinkv_kv_quant);
@@ -589,6 +613,7 @@ size_t Qwen35::card_row_bytes() const {
 }
 
 void Qwen35::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
+    if (subquad_on()) { ck(cudaStreamSynchronize(cs(st_)), "save rows"); return; }
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
     ck(cudaStreamSynchronize(cs(st_)), "save rows");
@@ -754,6 +779,7 @@ void Qwen35::load_extra(const uint8_t*, int64_t pos) {
 }
 
 void Qwen35::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
+    if (subquad_on()) return;
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     cover(first + n);
@@ -966,6 +992,37 @@ void Qwen35::attn_store(Block& B, int64_t pos, int n) {
     lin_pair(B.wk, B.wv, xn_, kraw_, v_, n, xq_);
     head_norm_rope(kraw_, head_dim_, fp(B.k_norm), k_, head_dim_, n_kv_, n_rot_, theta_scale_, first, n, rms_eps_, st_,
                    nullptr, axes, sections_, at ? at + 1 : nullptr);
+    if (subquad_on()) {
+        const int il = (int) (&B - blocks_.data());
+        const int sq_slot = subquad_slot(il);
+        const int sq_ring = subquad_ring();
+        const int kv_stride = n_kv_ * head_dim_;
+        if (opt_.kv_format == KvFmt::kQ8_0) {
+            if (at) {
+                store_q8_at(k_, B.k_codes, B.k_scales, kv_stride, at, n, sq_ring, st_, kv_rs_);
+                store_q8_at(v_, B.v_codes, B.v_scales, kv_stride, at, n, sq_ring, st_, kv_rs_);
+            } else {
+                for (int off = 0; off < n;) {
+                    const int p0 = (int) ((pos + off) % sq_ring), head = std::min(n - off, sq_ring - p0);
+                    store_q8(k_ + (size_t) off * kv_stride, B.k_codes, B.k_scales, kv_stride, p0, head, st_, kv_rs_);
+                    store_q8(v_ + (size_t) off * kv_stride, B.v_codes, B.v_scales, kv_stride, p0, head, st_, kv_rs_);
+                    off += head;
+                }
+            }
+        } else if (at) {
+            store_f16_at(k_, B.keys, kv_stride, at, n, sq_ring, st_);
+            store_f16_at(v_, B.vals, kv_stride, at, n, sq_ring, st_);
+        } else {
+            for (int off = 0; off < n;) {
+                const int p0 = (int) ((pos + off) % sq_ring), head = std::min(n - off, sq_ring - p0);
+                store_f16(k_ + (size_t) off * kv_stride, B.keys, kv_stride, p0, head, st_);
+                store_f16(v_ + (size_t) off * kv_stride, B.vals, kv_stride, p0, head, st_);
+                off += head;
+            }
+        }
+        if (sq_slot >= 0) subquad_append_d2h(bound_, sq_slot, pos, n, k_, kv_stride, v_, kv_stride);
+        return;
+    }
     if (basinkv_on()) {
         BasinKvPool* pool = basinkv_cur();
         if (!pool) throw std::logic_error("Qwen35 BasinKV: missing current sequence pool");
@@ -1370,6 +1427,7 @@ void Qwen35::prefetch_layer(int il, int n) {
 // Under BasinKV, once pos >= resident_tokens() the hot slab has fixed size W*B, so one bucket suffices.
 int Qwen35::head_key(int il, int n) const {
     if (blocks_[(size_t) il].gdn) return 0;
+    if (subquad_on()) return (pos_ + n > subquad_window_at(pos_ + n)) ? 31 : room_key(n);
     if (basinkv_on()) {
         const BasinKvPool* pool = basinkv_cur();
         if (pool) return pos_ < pool->resident_tokens() ? room_key(n) : 30;
@@ -1616,38 +1674,42 @@ void Qwen35::attn(Block& B, int il, int64_t pos, int n) {
     attn_store(B, pos, n);
     const float scale = 1.f / std::sqrt((float) head_dim_);
     const bool q8 = codes_read();
-    // a prompt batch through cuBLAS; a few tokens with the kernels that give a token the same bits in any company
+    const bool sq = subquad_on();
+    const int sq_slot = sq ? subquad_slot(il) : -1;
+    const int window = sq_slot >= 0 ? subquad_window_at(pos + n) : 0;
+    const int rlen = sq_slot >= 0 ? subquad_ring() : 0;
+    const int score_ctx = sq ? std::min(opt_.max_context, std::max(rlen, 1)) : opt_.max_context;
+    float* near_ml = (sq_slot >= 0 && pos + n > window) ? subquad_near_ml() : nullptr;
     if (n >= kStageRows) {
-        // a prompt batch: the fp16 path passes the caches where they lie (null caches and no workspace under q8);
-        // under q8 each block of K and V the products read is dequantized into q8w_ (kwork then vwork)
         const uint16_t* kc = q8 ? nullptr : B.keys;
         const uint16_t* vc = q8 ? nullptr : B.vals;
         uint16_t* kw = q8 ? (uint16_t*) q8w_ : nullptr;
         uint16_t* vw = q8 ? kw + work_halves_ : nullptr;
-        const size_t score_floats = (size_t) chunk_ * n_head_ * opt_.max_context;
-        if (!(fattn_ && (q8 ? fattn_q8(q_, Kvq8{B.k_codes, B.k_scales, kv_rs_}, Kvq8{B.v_codes, B.v_scales, kv_rs_}, pos, n, att_,
-                                       head_dim_, n_head_, n_kv_, scale, score_, score_floats, st_)
-                            : fattn_f16(q_, B.keys, B.vals, pos, n, att_, head_dim_, n_head_, n_kv_, scale, score_,
-                                        score_floats, st_))))
+        const size_t score_floats = (size_t) chunk_ * n_head_ * score_ctx;
+        if (!(!sq && fattn_ && (q8 ? fattn_q8(q_, Kvq8{B.k_codes, B.k_scales, kv_rs_}, Kvq8{B.v_codes, B.v_scales, kv_rs_}, pos, n, att_,
+                                              head_dim_, n_head_, n_kv_, scale, score_, score_floats, st_)
+                                   : fattn_f16(q_, B.keys, B.vals, pos, n, att_, head_dim_, n_head_, n_kv_, scale, score_,
+                                               score_floats, st_))))
             attend_batch(blas_, q_, kc, vc, pos, n, score_, score_floats, awork_, att_, head_dim_, n_head_, n_kv_, scale,
-                         st_, 0, 0, false, q8 ? Kvq8{B.k_codes, B.k_scales, kv_rs_} : Kvq8{},
-                         q8 ? Kvq8{B.v_codes, B.v_scales, kv_rs_} : Kvq8{}, kw, vw, q8 ? work_halves_ : 0);
-    } else if (!(fdec_ && pos >= fdec_from_ &&
+                         st_, window, rlen, false, q8 ? Kvq8{B.k_codes, B.k_scales, kv_rs_} : Kvq8{},
+                         q8 ? Kvq8{B.v_codes, B.v_scales, kv_rs_} : Kvq8{}, kw, vw, q8 ? work_halves_ : 0,
+                         nullptr, near_ml);
+    } else if (!(!sq && fdec_ && pos >= fdec_from_ &&
                  (q8 ? fdec_q8(q_, Kvq8{B.k_codes, B.k_scales, kv_rs_}, Kvq8{B.v_codes, B.v_scales, kv_rs_}, pos, n, at,
                                         at ? room(n) : 0, att_, head_dim_, n_head_, n_kv_, scale, score_,
                                         (size_t) chunk_ * n_head_ * opt_.max_context, st_)
                               : fdec_f16(q_, B.keys, B.vals, pos, n, at, at ? room(n) : 0, att_, head_dim_, n_head_,
                                          n_kv_, scale, score_, (size_t) chunk_ * n_head_ * opt_.max_context, st_))))
         attend(q_, q8 ? nullptr : B.keys, q8 ? nullptr : B.vals, pos, n, score_, chunk_, att_, head_dim_, n_head_,
-               n_kv_, scale, st_, 0, 0, false, at, at ? room(n) : 0, /*score_floats*/ 0,
+               n_kv_, scale, st_, window, rlen, false, at,
+               !at ? 0 : window > 0 ? std::min(window + n - 1, opt_.max_context) : room(n), /*score_floats*/ 0,
                q8 ? Kvq8{B.k_codes, B.k_scales, kv_rs_} : Kvq8{}, q8 ? Kvq8{B.v_codes, B.v_scales, kv_rs_} : Kvq8{}, nullptr,
-               (size_t) chunk_ * n_head_ * opt_.max_context /*part_floats: STRATA_HIP_SPLIT_ATTEND's partial sums*/);
+               (size_t) chunk_ * n_head_ * score_ctx /*part_floats: STRATA_HIP_SPLIT_ATTEND's partial sums*/, near_ml);
+    if (near_ml) subquad_merge_far(bound_, sq_slot, pos, n, n_head_, head_dim_, head_dim_, scale, q_, att_, near_ml);
     mul_sigmoid(att_, qg_ + head_dim_, head_dim_, n * n_head_, 2 * head_dim_, false, st_);
     lin(B.wo, att_, ao_, n);
 }
 
-// attn() for a block of guesses: the block's tokens see each other, each attending to the rows up to the block's last.
-// One launch (chunk_ holds a window), so a recording reads the position on the card as attn()'s do.
 void Qwen35::attn_block_pass(Block& B, int il, int64_t pos, int n) {
     if (basinkv_on()) return attn_basinkv(B, il, pos, n, true);
     if (kv_ring() > 0) return attn_run(B, il, pos, n, true);
@@ -1659,9 +1721,17 @@ void Qwen35::attn_block_pass(Block& B, int il, int64_t pos, int n) {
                    st_, nullptr, axes, sections_, at ? at + 1 : nullptr);
     attn_store(B, pos, n);
     const bool q8 = codes_read();
+    const int sq_slot = subquad_on() ? subquad_slot(il) : -1;
+    const int window = sq_slot >= 0 ? subquad_window_at(pos + n) : 0;
+    const int rlen = sq_slot >= 0 ? subquad_ring() : 0;
+    const float scale = 1.f / std::sqrt((float) head_dim_);
+    float* near_ml = (sq_slot >= 0 && pos + n > window) ? subquad_near_ml() : nullptr;
     attend(q_, q8 ? nullptr : B.keys, q8 ? nullptr : B.vals, pos, n, score_, chunk_, att_, head_dim_, n_head_, n_kv_,
-           1.f / std::sqrt((float) head_dim_), st_, 0, 0, true, at, at ? room(n) : 0, 0,
-           q8 ? Kvq8{B.k_codes, B.k_scales, kv_rs_} : Kvq8{}, q8 ? Kvq8{B.v_codes, B.v_scales, kv_rs_} : Kvq8{});
+           scale, st_, window, rlen, true, at,
+           !at ? 0 : window > 0 ? std::min(window + n - 1, opt_.max_context) : room(n), 0,
+           q8 ? Kvq8{B.k_codes, B.k_scales, kv_rs_} : Kvq8{}, q8 ? Kvq8{B.v_codes, B.v_scales, kv_rs_} : Kvq8{},
+           nullptr, 0, near_ml);
+    if (near_ml) subquad_merge_far(bound_, sq_slot, pos, n, n_head_, head_dim_, head_dim_, scale, q_, att_, near_ml);
     mul_sigmoid(att_, qg_ + head_dim_, head_dim_, n * n_head_, 2 * head_dim_, false, st_);
     lin(B.wo, att_, ao_, n);
 }
@@ -1682,7 +1752,7 @@ void Qwen35::attn_rows(Block& B, int il, int n) {
     // Under a q8_0 cache the turns and the stores are a row's alone: every row of every sequence in one launch
     // each, a row's own turn and cache from at_ and seq_buf().  Then the attention, a sequence at a time.  Not for a
     // streamed cache: its rows are the ring's, not the sequence's.
-    if (q8 && ring == 0 && n <= RowCaches::kMax) {
+    if (!subquad_on() && q8 && ring == 0 && n <= RowCaches::kMax) {
         head_norm_rope_rows(qg_, 2 * head_dim_, fp(B.q_norm), q_, head_dim_, n_head_, n_rot_, theta_scale_, n,
                             rms_eps_, st_, sections_, at + 1);
         head_norm_rope_rows(kraw_, head_dim_, fp(B.k_norm), k_, head_dim_, n_kv_, n_rot_, theta_scale_, n, rms_eps_,
@@ -1750,7 +1820,7 @@ void Qwen35::attn_rows(Block& B, int il, int n) {
     }
     // The same for an fp16 cache, when attend_seqs() has the launches attend() would run for every sequence.
     // Otherwise the loop below, a sequence at a time.
-    if (!basinkv_on() && !codes && ring == 0 && n <= RowHalves::kMax) {
+    if (!basinkv_on() && !subquad_on() && !codes && ring == 0 && n <= RowHalves::kMax) {
         RowHalves keys, vals;
         for (int r = 0; r < n; ++r) {
             keys.rows[r] = (uint16_t*) seq_buf(rows_of_[r].seq, B.keys);
@@ -1882,28 +1952,38 @@ void Qwen35::attn_rows(Block& B, int il, int n) {
             dequant_q4_to_q8(kb, (int8_t*) kq.codes, (uint16_t*) kq.scales, (int) kv, m, st_, ai);
             dequant_q4_to_q8(vb, (int8_t*) vq.codes, (uint16_t*) vq.scales, (int) kv, m, st_, ai);
         } else if (q8) {
+            const int rlen = subquad_on() ? subquad_ring() : 0;
             kq = {(int8_t*) seq_buf(r.seq, B.k_codes), (uint16_t*) seq_buf(r.seq, B.k_scales), kv_rs_};
             vq = {(int8_t*) seq_buf(r.seq, B.v_codes), (uint16_t*) seq_buf(r.seq, B.v_scales), kv_rs_};
-            store_q8_at(k_ + i * kv, (int8_t*) kq.codes, (uint16_t*) kq.scales, (int) kv, ai, m, 0, st_, kv_rs_);
-            store_q8_at(v_ + i * kv, (int8_t*) vq.codes, (uint16_t*) vq.scales, (int) kv, ai, m, 0, st_, kv_rs_);
+            store_q8_at(k_ + i * kv, (int8_t*) kq.codes, (uint16_t*) kq.scales, (int) kv, ai, m, rlen, st_, kv_rs_);
+            store_q8_at(v_ + i * kv, (int8_t*) vq.codes, (uint16_t*) vq.scales, (int) kv, ai, m, rlen, st_, kv_rs_);
         } else {
+            const int rlen = subquad_on() ? subquad_ring() : 0;
             kc = (uint16_t*) seq_buf(r.seq, B.keys);
             vc = (uint16_t*) seq_buf(r.seq, B.vals);
-            store_f16_at(k_ + i * kv, kc, (int) kv, ai, m, 0, st_);
-            store_f16_at(v_ + i * kv, vc, (int) kv, ai, m, 0, st_);
+            store_f16_at(k_ + i * kv, kc, (int) kv, ai, m, rlen, st_);
+            store_f16_at(v_ + i * kv, vc, (int) kv, ai, m, rlen, st_);
         }
+        const int sq_slot = subquad_on() ? subquad_slot(il) : -1;
+        const int window = sq_slot >= 0 ? subquad_window_at(r.pos + m) : 0;
+        const int rlen = sq_slot >= 0 ? subquad_ring() : 0;
+        if (sq_slot >= 0) subquad_append_d2h(r.seq, sq_slot, r.pos, m, k_ + i * kv, (int) kv, v_ + i * kv, (int) kv);
         const int64_t keep = pos_;
         pos_ = r.pos;
-        const int sized = room(m);
+        const int sized = window > 0 ? std::min(window + m - 1, opt_.max_context) : room(m);
         pos_ = keep;
-        const size_t sf = (size_t) chunk_ * n_head_ * opt_.max_context;
-        if (!(fdec_ && r.pos >= fdec_from_ &&
+        const int score_ctx = subquad_on() ? std::min(opt_.max_context, std::max(rlen, 1)) : opt_.max_context;
+        const size_t sf = (size_t) chunk_ * n_head_ * score_ctx;
+        float* near_ml = (sq_slot >= 0 && r.pos + m > window) ? subquad_near_ml() : nullptr;
+        if (!(!subquad_on() && fdec_ && r.pos >= fdec_from_ &&
               (codes ? fdec_q8(q_ + i * hq, kq, vq, r.pos, m, ai, sized, att_ + i * hq, head_dim_, n_head_, n_kv_,
                                      scale, score_, sf, st_)
                            : fdec_f16(q_ + i * hq, kc, vc, r.pos, m, ai, sized, att_ + i * hq, head_dim_, n_head_,
                                       n_kv_, scale, score_, sf, st_))))
             attend(q_ + i * hq, kc, vc, r.pos, m, score_, chunk_, att_ + i * hq, head_dim_, n_head_, n_kv_, scale, st_,
-                   0, 0, false, ai, sized, 0, kq, vq);
+                   window, rlen, false, ai, sized, 0, kq, vq, nullptr, 0, near_ml);
+        if (near_ml) subquad_merge_far(r.seq, sq_slot, r.pos, m, n_head_, head_dim_, head_dim_, scale,
+                                       q_ + i * hq, att_ + i * hq, near_ml);
     }
     mul_sigmoid(att_, qg_ + head_dim_, head_dim_, n * n_head_, 2 * head_dim_, false, st_);
     lin(B.wo, att_, ao_, n);

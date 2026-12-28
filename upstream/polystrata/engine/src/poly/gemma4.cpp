@@ -257,20 +257,33 @@ int Gemma4::widest() const {
 // int8 a row is codes with a delta a block of kQ8_0Values (store_int8), in two arrays so that a reader's four codes
 // are one aligned load - which is also why the rings, one block for the whole model as the fp16 ones are, take two.
 void Gemma4::alloc_caches() {
+    if (subquad_requested() && !subquad_on()) {
+        std::vector<SubQuadLayerDesc> sq;
+        for (int il = 0; il < (int) blocks_.size(); ++il) {
+            const Block& B = blocks_[(size_t) il];
+            if (runs(il) && !B.swa)
+                sq.push_back({il, n_head_, B.n_kv, B.dim, B.dim, 0.0f});
+        }
+        init_subquad(sq);
+    }
     ring_ = std::min(opt_.max_context, window_ + rows_);
     keep_ = std::min(window_, ring_);
     max_dim_ = std::max(dim_full_, dim_swa_);
+    const bool sq = subquad_on();
+    const int sq_ring = sq ? subquad_ring() : 0;
+    const int score_ctx = sq ? std::min(opt_.max_context, std::max({ring_, sq_ring, 1})) : opt_.max_context;
     if (int8()) {
         const bool vq8 = !int8k();   // --kv int8k: the keys' side is codes, the values' stays fp16
         size_t codes = 0, deltas = 0, rings = 0;
         for (const Block& B : blocks_)
-            if (B.swa) {
-                const size_t rows = (size_t) ring_ * B.n_kv * B.dim;
+            if (B.swa || sq) {
+                const size_t rlen = (size_t) (B.swa ? ring_ : sq_ring);
+                const size_t rows = rlen * B.n_kv * B.dim;
                 codes += rows;
-                deltas += (size_t) ring_ * B.n_kv * (B.dim / kQ8_0Values) * sizeof(uint16_t);
+                deltas += rlen * B.n_kv * (B.dim / kQ8_0Values) * sizeof(uint16_t);
                 if (vq8) {
                     codes += rows;
-                    deltas += (size_t) ring_ * B.n_kv * (B.dim / kQ8_0Values) * sizeof(uint16_t);
+                    deltas += rlen * B.n_kv * (B.dim / kQ8_0Values) * sizeof(uint16_t);
                 } else {
                     rings += rows;
                 }
@@ -286,19 +299,20 @@ void Gemma4::alloc_caches() {
             if (!runs(il)) continue;
             const size_t code_row = (size_t) B.n_kv * B.dim;
             const size_t delta_row = (size_t) B.n_kv * (B.dim / kQ8_0Values) * sizeof(uint16_t);
-            if (B.swa) {
+            if (B.swa || sq) {
+                const size_t rlen = (size_t) (B.swa ? ring_ : sq_ring);
                 B.k_code = (int8_t*) rc;
-                rc += (size_t) ring_ * code_row;
+                rc += rlen * code_row;
                 B.k_delta = (uint16_t*) rd;
-                rd += (size_t) ring_ * delta_row;
+                rd += rlen * delta_row;
                 if (vq8) {
                     B.v_code = (int8_t*) rc;
-                    rc += (size_t) ring_ * code_row;
+                    rc += rlen * code_row;
                     B.v_delta = (uint16_t*) rd;
-                    rd += (size_t) ring_ * delta_row;
+                    rd += rlen * delta_row;
                 } else {
                     B.vals = rv;
-                    rv += (size_t) ring_ * code_row;
+                    rv += rlen * code_row;
                 }
             } else {
                 B.k_code = (int8_t*) kv_alloc(code_row, 1);
@@ -315,7 +329,7 @@ void Gemma4::alloc_caches() {
         // fp16 cache the quantization replaced), as wide as the widest layer's rows and as long as that layer's
         // rows.  --kv int8k needs only the keys' side: the values are the fp16 cache itself.
         for (const Block& B : blocks_) {
-            const size_t rows = B.swa ? (size_t) ring_ : (size_t) opt_.max_context;
+            const size_t rows = B.swa ? (size_t) ring_ : (size_t) (sq ? sq_ring : opt_.max_context);
             twin_halves_ = std::max(twin_halves_, rows * (size_t) B.n_kv * B.dim);
         }
         if (vmm_) {
@@ -358,28 +372,33 @@ void Gemma4::alloc_caches() {
             B.k_f16 = sh_k_f16_;
             B.v_f16 = sh_v_f16_;
         }
-        chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * opt_.max_context), 1, (size_t) rows_);
+        chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * score_ctx), 1, (size_t) rows_);
         return;
     }
     size_t rings = 0;   // a window layer's rows are a ring, whatever the sequence's length
-    for (const Block& B : blocks_)
+    for (int il = 0; il < (int) blocks_.size(); ++il) {
+        const Block& B = blocks_[(size_t) il];
+        if (!runs(il)) continue;
         if (B.swa) rings += 2 * (size_t) ring_ * B.n_kv * B.dim;
+        else if (sq) rings += 2 * (size_t) sq_ring * B.n_kv * B.dim;
+    }
     uint16_t* kv = rings ? (uint16_t*) seq_alloc(rings * sizeof(uint16_t), "the attention cache") : nullptr;
     for (int il = 0; il < (int) blocks_.size(); ++il) {
         Block& B = blocks_[(size_t) il];
         if (!runs(il)) continue;
         const size_t row = (size_t) B.n_kv * B.dim;
-        if (B.swa) {
+        if (B.swa || sq) {
+            const size_t rlen = (size_t) (B.swa ? ring_ : sq_ring);
             B.keys = kv;
-            kv += ring_ * row;
+            kv += rlen * row;
             B.vals = kv;
-            kv += ring_ * row;
+            kv += rlen * row;
         } else {
             B.keys = (uint16_t*) kv_alloc(row * sizeof(uint16_t), 1);
             B.vals = (uint16_t*) kv_alloc(row * sizeof(uint16_t), 1);
         }
     }
-    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * opt_.max_context), 1, (size_t) rows_);
+    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * score_ctx), 1, (size_t) rows_);
 }
 
 Gemma4::~Gemma4() {
@@ -432,7 +451,10 @@ void Gemma4::assign_scratch() {
     vraw_ = fbuf(kv);
     v_ = fbuf(kv);
     att_ = fbuf(heads);
-    score_ = fbuf((size_t) chunk_ * n_head_ * opt_.max_context);
+    const int score_ctx = subquad_on()
+                              ? std::min(opt_.max_context, std::max({window_ + rows_, subquad_ring(), 1}))
+                              : opt_.max_context;
+    score_ = fbuf((size_t) chunk_ * n_head_ * score_ctx);
     mlp_ = fbuf(n * n_embd_);
     rin_ = fbuf(n * n_embd_);
     if (!guess_.empty()) {   // one token at a time
@@ -456,6 +478,7 @@ void Gemma4::assign_scratch() {
 // a row is its codes and, in a second array, a delta every kQ8_0Values of them; the two are saved one after the
 // other, as the layer's other side is.
 size_t Gemma4::card_row_bytes() const {
+    if (subquad_on()) return 0;
     size_t b = 0;
     for (const Block& B : blocks_) {
         if (B.swa) continue;
@@ -473,6 +496,7 @@ size_t Gemma4::card_row_bytes() const {
 }
 
 void Gemma4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
+    if (subquad_on()) { ck(cudaStreamSynchronize(cs(st_)), "save rows"); return; }
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
     ck(cudaStreamSynchronize(cs(st_)), "save rows");
@@ -506,6 +530,7 @@ void Gemma4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
 }
 
 void Gemma4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
+    if (subquad_on()) return;
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     cover(first + n);
@@ -638,7 +663,11 @@ void Gemma4::load_extra(const uint8_t* src, int64_t pos) {
 
 // The recordings of a full layer's head are numbered by the rows they are sized for; a window layer's never
 // reads more than its window.
-int Gemma4::head_key(int il, int n) const { return swa_[(size_t) il] ? 0 : room_key(n); }
+int Gemma4::head_key(int il, int n) const {
+    if (swa_[(size_t) il]) return 0;
+    if (subquad_on()) return (pos_ + n > subquad_window_at(pos_ + n)) ? 31 : room_key(n);
+    return room_key(n);
+}
 
 // One side of a layer's cache as the pair attend_int8 reads.  The fp16 pointers are null under --kv int8, so the
 // attention asks for the side it wants rather than naming keys or vals itself.
@@ -651,23 +680,28 @@ KvInt8 Gemma4::cache_int8(const Block& B, bool value) const {
 // same shape, and under --kv int8 the codes and the deltas are two arrays either way.
 void Gemma4::store(const float* x, const Block& B, int64_t pos, int n, bool value) {
     const int width = B.n_kv * B.dim;
+    const int rlen = B.swa ? ring_ : (subquad_on() ? subquad_ring() : 0);
     const bool q = int8() && (value ? !int8k() : true);   // this side's own format
     if (q) {
         int8_t* code = value ? B.v_code : B.k_code;
         uint16_t* delta = value ? B.v_delta : B.k_delta;
-        if (recording_) return store_int8_at(x, code, delta, B.n_kv, B.dim, n, at_, B.swa ? ring_ : 0, st_);
-        if (!B.swa) return store_int8(x, code, delta, B.n_kv, B.dim, pos, n, st_);
-        const int at = (int) (pos % ring_), head = std::min(n, ring_ - at);
-        store_int8(x, code, delta, B.n_kv, B.dim, at, head, st_);
-        if (head < n) store_int8(x + (size_t) head * width, code, delta, B.n_kv, B.dim, 0, n - head, st_);
+        if (recording_) return store_int8_at(x, code, delta, B.n_kv, B.dim, n, at_, rlen, st_);
+        if (rlen <= 0) return store_int8(x, code, delta, B.n_kv, B.dim, pos, n, st_);
+        for (int off = 0; off < n;) {
+            const int at = (int) ((pos + off) % rlen), head = std::min(n - off, rlen - at);
+            store_int8(x + (size_t) off * width, code, delta, B.n_kv, B.dim, at, head, st_);
+            off += head;
+        }
         return;
     }
     uint16_t* cache = value ? B.vals : B.keys;
-    if (recording_) return store_f16_at(x, cache, width, at_, n, B.swa ? ring_ : 0, st_);
-    if (!B.swa) return store_f16(x, cache, width, pos, n, st_);
-    const int at = (int) (pos % ring_), head = std::min(n, ring_ - at);
-    store_f16(x, cache, width, at, head, st_);
-    if (head < n) store_f16(x + (size_t) head * width, cache, width, 0, n - head, st_);
+    if (recording_) return store_f16_at(x, cache, width, at_, n, rlen, st_);
+    if (rlen <= 0) return store_f16(x, cache, width, pos, n, st_);
+    for (int off = 0; off < n;) {
+        const int at = (int) ((pos + off) % rlen), head = std::min(n - off, rlen - at);
+        store_f16(x + (size_t) off * width, cache, width, at, head, st_);
+        off += head;
+    }
 }
 
 // A picture's rows see each other in the window layers (llama.cpp reads a picture without the causal mask there,
@@ -711,39 +745,45 @@ void Gemma4::attn(Block& B, int64_t pos, int n) {
     head_norm_rope(values, B.dim, nullptr, v_, B.dim, B.n_kv, 0, 1.f, pos, n, rms_eps_, st_);
     store(k_, B, pos, n, false);
     store(v_, B, pos, n, true);
-    const int window = B.swa ? window_ : 0, ring = B.swa ? ring_ : 0;
-    // a prompt batch through cuBLAS; a few tokens with the kernels that give a token the same bits in any company.
-    // Under --kv int8 a batch goes the other way round: the codes are converted to halves once per token - O(rows)
-    // against an attention that is O(rows^2) - and cuBLAS takes it from there, because a Q8_0 cache has no
-    // tensor-core route (a block's own delta is not a cuBLAS scale) and the q8 readers are a single-query
-    // attention: given more rows than one they do not reproduce attend_batch.  Decode stays on the q8 kernels:
-    // one query is memory-bound and the quantized cache is half the bytes.
+    const int il = (int) (&B - blocks_.data());
+    const int sq_slot = (!B.swa && subquad_on()) ? subquad_slot(il) : -1;
+    if (sq_slot >= 0) subquad_append_d2h(bound_, sq_slot, pos, n, k_, B.n_kv * B.dim, v_, B.n_kv * B.dim);
+    const int window = B.swa ? window_ : (sq_slot >= 0 ? subquad_window_at(pos + n) : 0);
+    const int ring = B.swa ? ring_ : (sq_slot >= 0 ? subquad_ring() : 0);
+    const int score_ctx = subquad_on()
+                              ? std::min(opt_.max_context, std::max({window_ + rows_, subquad_ring(), 1}))
+                              : opt_.max_context;
+    float* near_ml = (sq_slot >= 0 && pos + n > window) ? subquad_near_ml() : nullptr;
     if (int8()) {
         if (n >= kStageRows && !at) {
-            const int rows = B.swa ? ring_ : (int) (pos + n);
+            const int rows = (ring > 0) ? std::min<int>((int) (pos + n), ring) : (int) (pos + n);
             twin_cover(std::min<size_t>((size_t) rows * B.n_kv * B.dim, twin_halves_));   // halves a side
             const int64_t blocks = (int64_t) rows * B.n_kv * (B.dim / kQ8_0Values);
             dequant_int8_to_f16(B.k_code, B.k_delta, B.k_f16, blocks, st_);
             uint16_t* v = B.v_f16;
             if (int8k()) v = B.vals;   // --kv int8k: the values are the fp16 cache itself
             else dequant_int8_to_f16(B.v_code, B.v_delta, B.v_f16, blocks, st_);
-            attend_batch(blas_, q_, B.k_f16, v, pos, n, score_, (size_t) chunk_ * n_head_ * opt_.max_context,
-                         awork_, att_, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, sees_all);
+            attend_batch(blas_, q_, B.k_f16, v, pos, n, score_, (size_t) chunk_ * n_head_ * score_ctx,
+                         awork_, att_, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, sees_all,
+                         {}, {}, nullptr, nullptr, 0, nullptr, near_ml);
         } else if (int8k()) {
             attend_int8_mixed(q_, KvInt8{q8c_, q8d_}, cache_int8(B, false), B.vals, pos, n, score_, chunk_, att_,
                             B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, sees_all, at,
-                            !at ? 0 : B.swa ? std::min(window_ + n - 1, opt_.max_context) : room(n));
+                            !at ? 0 : window > 0 ? std::min(window + n - 1, opt_.max_context) : room(n), near_ml);
         } else {
             attend_int8(q_, KvInt8{q8c_, q8d_}, cache_int8(B, false), cache_int8(B, true), pos, n, score_, chunk_, att_,
                       B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, sees_all, at,
-                      !at ? 0 : B.swa ? std::min(window_ + n - 1, opt_.max_context) : room(n));
+                      !at ? 0 : window > 0 ? std::min(window + n - 1, opt_.max_context) : room(n), near_ml);
         }
     } else if (n >= kStageRows)
-        attend_batch(blas_, q_, B.keys, B.vals, pos, n, score_, (size_t) chunk_ * n_head_ * opt_.max_context, awork_,
-                     att_, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, sees_all);
+        attend_batch(blas_, q_, B.keys, B.vals, pos, n, score_, (size_t) chunk_ * n_head_ * score_ctx, awork_,
+                     att_, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, sees_all, {}, {}, nullptr, nullptr, 0,
+                     nullptr, near_ml);
     else
         attend(q_, B.keys, B.vals, pos, n, score_, chunk_, att_, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring,
-               sees_all, at, !at ? 0 : B.swa ? std::min(window_ + n - 1, opt_.max_context) : room(n));
+               sees_all, at, !at ? 0 : window > 0 ? std::min(window + n - 1, opt_.max_context) : room(n),
+               0, {}, {}, nullptr, 0, near_ml);
+    if (near_ml) subquad_merge_far(bound_, sq_slot, pos, n, n_head_, B.dim, B.dim, 1.f, q_, att_, near_ml);
     lin(B.wo, att_, ao_, n);
 }
 
@@ -760,10 +800,13 @@ void Gemma4::attn_rows(Block& B, int n) {
         values = vraw_;
     }
     head_norm_rope(values, B.dim, nullptr, v_, B.dim, B.n_kv, 0, 1.f, 0, n, rms_eps_, st_);   // a norm, no turn
+    const int il = (int) (&B - blocks_.data());
+    const int sq_slot = (!B.swa && subquad_on()) ? subquad_slot(il) : -1;
     const size_t hq = (size_t) n_head_ * B.dim, kv = (size_t) B.n_kv * B.dim;
-    const int window = B.swa ? window_ : 0, ring = B.swa ? ring_ : 0;
+    const int ring = B.swa ? ring_ : (sq_slot >= 0 ? subquad_ring() : 0);
     for (int i = 0; i < n; ++i) {
         const Row& r = rows_of_[i];
+        const int window = B.swa ? window_ : (sq_slot >= 0 ? subquad_window_at(r.pos + 1) : 0);
         const long long* ai = at_ + 2 * i;
         head_norm_rope(qraw_ + i * hq, B.dim, fp(B.q_norm), q_ + i * hq, B.dim, n_head_, B.n_rot, B.theta_scale, 0, 1,
                        rms_eps_, st_, freq, nullptr, 1, ai);
@@ -771,7 +814,7 @@ void Gemma4::attn_rows(Block& B, int n) {
                        rms_eps_, st_, freq, nullptr, 1, ai);
         const int64_t keep = pos_;
         pos_ = r.pos;
-        const int sized = B.swa ? std::min(window_, opt_.max_context) : room(1);
+        const int sized = window > 0 ? std::min(window, opt_.max_context) : room(1);
         pos_ = keep;
         if (int8()) {
             // A row reads and writes the codes of the sequence it belongs to, not the bound one's (seq_buf is how
@@ -782,28 +825,39 @@ void Gemma4::attn_rows(Block& B, int n) {
             // The row's own key goes to the cache at its own position (the ring's row included), as the fp16
             // path's store_f16_at does: the position is the one the card holds for this row.
             store_int8_at(k_ + i * kv, kc8, kd8, B.n_kv, B.dim, 1, ai, ring, st_);
+            if (sq_slot >= 0) subquad_append_d2h(r.seq, sq_slot, r.pos, 1, k_ + i * kv, (int) kv, v_ + i * kv, (int) kv);
+            float* near_ml = (sq_slot >= 0 && r.pos + 1 > window) ? subquad_near_ml() : nullptr;
             if (int8k()) {
                 // The values are the fp16 cache: the row's own, at its own position.
                 uint16_t* vc8 = (uint16_t*) seq_buf(r.seq, B.vals);
                 store_f16_at(v_ + i * kv, vc8, (int) kv, ai, 1, ring, st_);
                 // The queries' codes are the row's own (a row at a time, so the scratch's first row's worth).
                 attend_int8_mixed(q_ + i * hq, KvInt8{q8c_, q8d_}, KvInt8{kc8, kd8}, vc8, r.pos, 1, score_, chunk_,
-                                  att_ + i * hq, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, false, ai, sized);
+                                  att_ + i * hq, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, false, ai, sized,
+                                  near_ml);
+                if (near_ml) subquad_merge_far(r.seq, sq_slot, r.pos, 1, n_head_, B.dim, B.dim, 1.f,
+                                               q_ + i * hq, att_ + i * hq, near_ml);
                 continue;
             }
             int8_t* vc8 = (int8_t*) seq_buf(r.seq, B.v_code);
             uint16_t* vd8 = (uint16_t*) seq_buf(r.seq, B.v_delta);
             store_int8_at(v_ + i * kv, vc8, vd8, B.n_kv, B.dim, 1, ai, ring, st_);
             attend_int8(q_ + i * hq, KvInt8{q8c_, q8d_}, KvInt8{kc8, kd8}, KvInt8{vc8, vd8}, r.pos, 1, score_, chunk_,
-                        att_ + i * hq, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, false, ai, sized);
+                        att_ + i * hq, B.dim, n_head_, B.n_kv, 1.f, st_, window, ring, false, ai, sized, near_ml);
+            if (near_ml) subquad_merge_far(r.seq, sq_slot, r.pos, 1, n_head_, B.dim, B.dim, 1.f,
+                                           q_ + i * hq, att_ + i * hq, near_ml);
             continue;
         }
         uint16_t* kc = (uint16_t*) seq_buf(r.seq, B.keys);
         uint16_t* vc = (uint16_t*) seq_buf(r.seq, B.vals);
         store_f16_at(k_ + i * kv, kc, (int) kv, ai, 1, ring, st_);
         store_f16_at(v_ + i * kv, vc, (int) kv, ai, 1, ring, st_);
+        if (sq_slot >= 0) subquad_append_d2h(r.seq, sq_slot, r.pos, 1, k_ + i * kv, (int) kv, v_ + i * kv, (int) kv);
+        float* near_ml = (sq_slot >= 0 && r.pos + 1 > window) ? subquad_near_ml() : nullptr;
         attend(q_ + i * hq, kc, vc, r.pos, 1, score_, chunk_, att_ + i * hq, B.dim, n_head_, B.n_kv, 1.f, st_, window,
-               ring, false, ai, sized);
+               ring, false, ai, sized, 0, {}, {}, nullptr, 0, near_ml);
+        if (near_ml) subquad_merge_far(r.seq, sq_slot, r.pos, 1, n_head_, B.dim, B.dim, 1.f,
+                                       q_ + i * hq, att_ + i * hq, near_ml);
     }
     lin(B.wo, att_, ao_, n);
 }
@@ -909,15 +963,21 @@ void Gemma4::draft_step(int32_t token, int i) {
         head_norm_rope(qraw_, G.dim, fp(G.q_norm), q_, G.dim, n_head_, G.n_rot, G.theta_scale, pos_, 1, d_eps_, st_,
                        G.swa ? nullptr : fp(d_freq_));
         // a window layer's token attends itself and the window_ - 1 before it; the asking token has no row
-        if (int8k())
+        const int d_win = G.swa ? (window_ - 1) : (subquad_on() ? std::max(1, subquad_window_at(pos_)) : 0);
+        const int d_ring = G.swa ? ring_ : (subquad_on() ? subquad_ring() : 0);
+        const int sq_slot = (!G.swa && subquad_on()) ? subquad_slot(G.of) : -1;
+        float* near_ml = (sq_slot >= 0 && pos_ > d_win) ? subquad_near_ml() : nullptr;
+        if (int8k()) {
             attend_int8_mixed(q_, KvInt8{q8c_, q8d_}, cache_int8(B, false), B.vals, pos_ - 1, 1, score_, chunk_,
-                            att_, G.dim, n_head_, B.n_kv, 1.f, st_, G.swa ? window_ - 1 : 0, G.swa ? ring_ : 0);
-        else if (int8())
+                              att_, G.dim, n_head_, B.n_kv, 1.f, st_, d_win, d_ring, false, nullptr, 0, near_ml);
+        } else if (int8()) {
             attend_int8(q_, KvInt8{q8c_, q8d_}, cache_int8(B, false), cache_int8(B, true), pos_ - 1, 1, score_, chunk_,
-                      att_, G.dim, n_head_, B.n_kv, 1.f, st_, G.swa ? window_ - 1 : 0, G.swa ? ring_ : 0);
-        else
+                        att_, G.dim, n_head_, B.n_kv, 1.f, st_, d_win, d_ring, false, nullptr, 0, near_ml);
+        } else {
             attend(q_, B.keys, B.vals, pos_ - 1, 1, score_, chunk_, att_, G.dim, n_head_, B.n_kv, 1.f, st_,
-                   G.swa ? window_ - 1 : 0, G.swa ? ring_ : 0);
+                   d_win, d_ring, false, nullptr, 0, 0, {}, {}, nullptr, 0, near_ml);
+        }
+        if (near_ml) subquad_merge_far(bound_, sq_slot, pos_ - 1, 1, n_head_, G.dim, G.dim, 1.f, q_, att_, near_ml, true);
         lin(G.wo, att_, ao_, 1);
         rms_norm(ao_, fp(G.post_attn), cur_, a, 1, d_eps_, st_);
         axpy(cur_, 1.f, x, a, true, st_);

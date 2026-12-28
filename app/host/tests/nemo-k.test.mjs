@@ -126,6 +126,8 @@ test('Maya-L vision reuses verified Studio links, rejects stale files and keeps 
   writeFileSync(join(root,'integrations/model-resources.json'),JSON.stringify({nemoVision:{prefix:'shared',files:[pin]}}));
   const module=join(root,'host/server/model-resources.mjs');
   copyFileSync(new URL('../server/gguf.mjs',import.meta.url),join(root,'host/server/gguf.mjs'));
+  copyFileSync(new URL('../server/native-user-args.mjs',import.meta.url),join(root,'host/server/native-user-args.mjs'));
+  copyFileSync(new URL('../server/model-capabilities.mjs',import.meta.url),join(root,'host/server/model-capabilities.mjs'));
   copyFileSync(new URL('../server/model-resources.mjs',import.meta.url),module);
   const {preparePolyReader}=await import(pathToFileURL(module));
   const exe=join(root,'bin/maya-l/maya-nemochonk');

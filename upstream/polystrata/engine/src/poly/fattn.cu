@@ -1674,7 +1674,7 @@ fdec_xor_ring_kernel(const float* q, const void* kc, const uint16_t* ks_ptr, con
 __global__ void __launch_bounds__(kD)
 fdec_xor_ring_merge_kernel(const float* part, int n_head, int gx, const int32_t* pos_dev, long long pos0_host,
                            long long window, long long min_pos, int n_tokens, int causal, float* out,
-                           const float* gate_q) {
+                           const float* gate_q, const float* far_out, const float* far_ml) {
     strata::kernels::pdl_trigger();
     strata::kernels::pdl_wait();
     const int h = blockIdx.x, tok = blockIdx.y, d = threadIdx.x;
@@ -1702,6 +1702,19 @@ fdec_xor_ring_merge_kernel(const float* part, int n_head, int gx, const int32_t*
     }
     float o = l > 0.0f ? (a / l) : 0.0f;
     const size_t out_i = ((size_t) tok * n_head + h) * kD + d;
+    if (far_out && far_ml) {
+        const size_t rh = (size_t) tok * n_head + h;
+        const float mf = far_ml[2 * rh + 0];
+        const float lf = far_ml[2 * rh + 1];
+        if (isfinite(mf) && lf > 0.0f) {
+            const float mn = (m != NEG && l > 0.0f) ? (m * 0.6931471805599453f) : -INFINITY;
+            const float m_tot = isfinite(mn) ? fmaxf(mn, mf) : mf;
+            const float wn = isfinite(mn) ? (l * expf(mn - m_tot)) : 0.0f;
+            const float wf = lf * expf(mf - m_tot);
+            const float denom = wn + wf;
+            o = (denom > 0.0f) ? ((wn * o + wf * far_out[out_i]) / denom) : 0.0f;
+        }
+    }
     if (gate_q) {
         const float gv = gate_q[(((size_t) tok * n_head + h) * 2 + 1) * kD + d];
         o = o / (1.0f + expf(-gv));
@@ -1741,7 +1754,8 @@ bool ensure_fdec_xor_ring_attr(int dev) {
 template <int KV_MODE, int Group>
 bool run_dec_xor_ring(const float* q, const void* kc, const uint16_t* ks_ptr, const void* vc, const uint16_t* vs_ptr,
                       const FdecRingParams& p, int n, int dim, int n_head, int kv_heads, float scale, float* scratch,
-                      size_t scratch_floats, float* out, const float* gate_q, void* stream, size_t rs = 0) {
+                      size_t scratch_floats, float* out, const float* gate_q, void* stream, size_t rs = 0,
+                      const float* far_out = nullptr, const float* far_ml = nullptr) {
     if (dim != kD || n <= 0 || kv_heads <= 0 || n_head != kv_heads * Group || !q || !kc || !vc || !out || p.cap <= 0)
         return false;
     int dev = 0;
@@ -1782,7 +1796,7 @@ bool run_dec_xor_ring(const float* q, const void* kc, const uint16_t* ks_ptr, co
     }
     strata::kernels::launch_pdl(fdec_xor_ring_merge_kernel, dim3((unsigned) n_head, (unsigned) n), dim3(kD), 0, s,
                                 scratch, n_head, gx, p.pos_dev, (long long) p.pos0, (long long) p.window,
-                                (long long) p.min_pos, n, p.causal ? 1 : 0, out, gate_q);
+                                (long long) p.min_pos, n, p.causal ? 1 : 0, out, gate_q, far_out, far_ml);
     ck("decode ring attention xor");
     return true;
 }
@@ -1936,32 +1950,34 @@ size_t fdec_xor_ring_scratch_floats(int n_head, int n, int max_splits) {
 
 bool fdec_xor_ring_f16(const float* q, const uint16_t* k_ring, const uint16_t* v_ring, const FdecRingParams& p, int n,
                        int dim, int n_head, int kv_heads, float scale, float* scratch, size_t scratch_floats,
-                       float* out, const float* gate_q, void* stream) {
+                       float* out, const float* gate_q, void* stream, const float* far_out, const float* far_ml) {
     if (!fdec_xor_is_on() || dim != kD || kv_heads <= 0) return false;
     if (n_head == 16 * kv_heads) {
         return run_dec_xor_ring<0, 16>(q, k_ring, nullptr, v_ring, nullptr, p, n, dim, n_head, kv_heads, scale,
-                                       scratch, scratch_floats, out, gate_q, stream);
+                                       scratch, scratch_floats, out, gate_q, stream, 0, far_out, far_ml);
     }
     if (n_head == 8 * kv_heads) {
         return run_dec_xor_ring<0, 8>(q, k_ring, nullptr, v_ring, nullptr, p, n, dim, n_head, kv_heads, scale,
-                                      scratch, scratch_floats, out, gate_q, stream);
+                                      scratch, scratch_floats, out, gate_q, stream, 0, far_out, far_ml);
     }
     return false;
 }
 
 bool fdec_xor_ring_q8(const float* q, Kvq8 k_ring, Kvq8 v_ring, const FdecRingParams& p, int n, int dim, int n_head,
                       int kv_heads, float scale, float* scratch, size_t scratch_floats, float* out,
-                      const float* gate_q, void* stream) {
+                      const float* gate_q, void* stream, const float* far_out, const float* far_ml) {
     if (!fdec_xor_is_on() || dim != kD || kv_heads <= 0 || !k_ring.codes || !k_ring.scales || !v_ring.codes ||
         !v_ring.scales || k_ring.rs != v_ring.rs)
         return false;
     if (n_head == 16 * kv_heads) {
         return run_dec_xor_ring<1, 16>(q, k_ring.codes, k_ring.scales, v_ring.codes, v_ring.scales, p, n, dim, n_head,
-                                       kv_heads, scale, scratch, scratch_floats, out, gate_q, stream, k_ring.rs);
+                                       kv_heads, scale, scratch, scratch_floats, out, gate_q, stream, k_ring.rs,
+                                       far_out, far_ml);
     }
     if (n_head == 8 * kv_heads) {
         return run_dec_xor_ring<1, 8>(q, k_ring.codes, k_ring.scales, v_ring.codes, v_ring.scales, p, n, dim, n_head,
-                                      kv_heads, scale, scratch, scratch_floats, out, gate_q, stream, k_ring.rs);
+                                      kv_heads, scale, scratch, scratch_floats, out, gate_q, stream, k_ring.rs,
+                                      far_out, far_ml);
     }
     return false;
 }
@@ -1993,12 +2009,12 @@ void fdec_xor_warmup(int) {}
 size_t fdec_xor_ring_scratch_floats(int, int, int) { return 0; }
 
 bool fdec_xor_ring_f16(const float*, const uint16_t*, const uint16_t*, const FdecRingParams&, int, int, int, int, float,
-                       float*, size_t, float*, const float*, void*) {
+                       float*, size_t, float*, const float*, void*, const float*, const float*) {
     return false;
 }
 
 bool fdec_xor_ring_q8(const float*, Kvq8, Kvq8, const FdecRingParams&, int, int, int, int, float, float*, size_t, float*,
-                      const float*, void*) {
+                      const float*, void*, const float*, const float*) {
     return false;
 }
 

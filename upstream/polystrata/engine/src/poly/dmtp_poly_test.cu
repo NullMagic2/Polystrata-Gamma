@@ -1208,6 +1208,101 @@ void test_synthetic_dmtp(int dev) {
 
     cudaFree(d_taps); cudaFree(d_emb); cudaFree(d_hmtp); cudaFree(d_head);
     cudaFree(d_hidden); cudaFree(d_delta); cudaFree(d_t1_tok); cudaFree(d_t1_prob);
+
+#if defined(STRATA_HAVE_SUBQUAD) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    // 3e. SubQuad S2 layer-4 far-context tier (ctx = 4400 > 256 pages, ring shrunk to swa + 64 = 128,
+    // 2-level k-means bootstrap + C1v + captured HIP/CUDA graph vs non-graph bit-exact parity + dense cosine check)
+    {
+        constexpr int kSqCtx = 4400;
+        std::mt19937 sq_rng(20261228u);
+        std::normal_distribution<float> sq_nd(0.0f, 0.25f);
+        std::vector<float> sq_taps((size_t) kSqCtx * M.NT * M.N);
+        for (float& x : sq_taps) x = sq_nd(sq_rng);
+        float *d_sq_taps = nullptr, *d_sq_emb = nullptr, *d_sq_hmtp = nullptr, *d_sq_head = nullptr;
+        float *d_sq_hid_dense = nullptr, *d_sq_hid_sq = nullptr, *d_sq_del = nullptr;
+        int32_t* d_sq_t1_tok = nullptr;
+        float* d_sq_t1_prob = nullptr;
+        CHECK_CUDA(cudaMalloc(&d_sq_taps, sq_taps.size() * sizeof(float)));
+        CHECK_CUDA(cudaMalloc(&d_sq_emb, h_emb.size() * sizeof(float)));
+        CHECK_CUDA(cudaMalloc(&d_sq_hmtp, h_mtp.size() * sizeof(float)));
+        CHECK_CUDA(cudaMalloc(&d_sq_head, h_head.size() * sizeof(float)));
+        CHECK_CUDA(cudaMalloc(&d_sq_hid_dense, (size_t) 6 * M.N * sizeof(float)));
+        CHECK_CUDA(cudaMalloc(&d_sq_hid_sq, (size_t) 6 * M.N * sizeof(float)));
+        CHECK_CUDA(cudaMalloc(&d_sq_del, (size_t) M.N * sizeof(float)));
+        CHECK_CUDA(cudaMalloc(&d_sq_t1_tok, sizeof(int32_t)));
+        CHECK_CUDA(cudaMalloc(&d_sq_t1_prob, sizeof(float)));
+        CHECK_CUDA(cudaMemcpy(d_sq_taps, sq_taps.data(), sq_taps.size() * sizeof(float), cudaMemcpyHostToDevice));
+        CHECK_CUDA(cudaMemcpy(d_sq_emb, h_emb.data(), h_emb.size() * sizeof(float), cudaMemcpyHostToDevice));
+        CHECK_CUDA(cudaMemcpy(d_sq_hmtp, h_mtp.data(), h_mtp.size() * sizeof(float), cudaMemcpyHostToDevice));
+        CHECK_CUDA(cudaMemcpy(d_sq_head, h_head.data(), h_head.size() * sizeof(float), cudaMemcpyHostToDevice));
+        CHECK_CUDA(cudaMemcpy(d_sq_t1_tok, &t1_tok, sizeof(int32_t), cudaMemcpyHostToDevice));
+        CHECK_CUDA(cudaMemcpy(d_sq_t1_prob, &t1_prob, sizeof(float), cudaMemcpyHostToDevice));
+
+        std::string err;
+        DmtpDrafter d_dense, d_sq;
+        DmtpDrafter::LoadOptions o_dense;
+        o_dense.weights = DmtpWeightFormat::kBF16;
+        o_dense.max_context = 8192;
+        o_dense.full_window = 0;
+        o_dense.target_n_layer = 40;
+        o_dense.target_n_embd = M.N;
+        o_dense.target_n_vocab = M.V;
+        o_dense.target_hc = M.hc;
+        REQUIRE(d_dense.load(dir, dev, err, o_dense), ("dmtp dense load failed: " + err).c_str());
+
+        DmtpDrafter::LoadOptions o_sq = o_dense;
+        o_sq.subquad = true;
+        REQUIRE(d_sq.load(dir, dev, err, o_sq), ("dmtp subquad load failed: " + err).c_str());
+        REQUIRE(d_sq.subquad_enabled(), "dmtp subquad_enabled() must be true");
+        REQUIRE(d_sq.subquad_max_tokens() >= kSqCtx + 16, "dmtp subquad_max_tokens() must cover kSqCtx");
+        REQUIRE(d_sq.full_ring_cap() == M.swa + 64, "dmtp SubQuad must shrink layer-4 ring cap to swa + 64");
+
+        REQUIRE(d_dense.context(d_sq_taps, kSqCtx, 0, err), ("dmtp dense ctx failed: " + err).c_str());
+        REQUIRE(d_sq.context(d_sq_taps, kSqCtx, 0, err), ("dmtp subquad ctx failed: " + err).c_str());
+        REQUIRE(d_dense.draft_core(d_sq_emb, d_sq_hmtp, kSqCtx, d_sq_hid_dense, d_sq_del, err), err.c_str());
+        REQUIRE(d_sq.draft_core(d_sq_emb, d_sq_hmtp, kSqCtx, d_sq_hid_sq, d_sq_del, err), err.c_str());
+
+        std::vector<float> h_hd((size_t) 6 * M.N), h_hs((size_t) 6 * M.N);
+        CHECK_CUDA(cudaMemcpy(h_hd.data(), d_sq_hid_dense, h_hd.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        CHECK_CUDA(cudaMemcpy(h_hs.data(), d_sq_hid_sq, h_hs.size() * sizeof(float), cudaMemcpyDeviceToHost));
+        for (float v : h_hs) REQUIRE(std::isfinite(v), "dmtp subquad hidden has NaN/Inf");
+        const double cos_vs_dense = cosine_sim(h_hd.data(), h_hs.data(), h_hs.size());
+        REQUIRE(cos_vs_dense > 0.99, "dmtp SubQuad S2 cosine vs full dense ring < 0.99");
+
+        // Verify captured graph == non-graph bit-identically with SubQuad S2 active
+        REQUIRE(d_sq.bind_host_embed(
+                    [&](int32_t tok, float* out) {
+                        std::memcpy(out, &h_embed_table[(size_t) tok * M.N], (size_t) M.N * sizeof(float));
+                    },
+                    err),
+                err.c_str());
+        REQUIRE(d_sq.bind_head(d_sq_head, 0u, M.V, {}, err), err.c_str());
+        d_sq.set_draft_sources(d_sq_t1_tok, d_sq_t1_prob, d_sq_hmtp);
+        d_sq.reset();
+        d_sq.set_graphs_enabled(true);
+        REQUIRE(d_sq.prepare(err), ("dmtp subquad prepare(graph) at pos=0 failed: " + err).c_str());
+        REQUIRE(d_sq.context(d_sq_taps, kSqCtx, 0, err), err.c_str());
+        int32_t g_ids[7] = {}, ng_ids[7] = {};
+        float g_pr[7] = {}, ng_pr[7] = {};
+        int gn = 0, ngn = 0;
+        REQUIRE(d_sq.draft(kSqCtx, anchor, t1_tok, g_ids, g_pr, gn, err), ("dmtp subquad draft(graph): " + err).c_str());
+        d_sq.reset();
+        d_sq.set_graphs_enabled(false);
+        REQUIRE(d_sq.context(d_sq_taps, kSqCtx, 0, err), err.c_str());
+        REQUIRE(d_sq.draft(kSqCtx, anchor, t1_tok, ng_ids, ng_pr, ngn, err), ("dmtp subquad draft(nongraph): " + err).c_str());
+        REQUIRE(gn == 7 && ngn == 7, "dmtp subquad draft must return 7 tokens");
+        for (int i = 0; i < 7; ++i) {
+            REQUIRE(g_ids[i] == ng_ids[i], "dmtp subquad graph vs non-graph token mismatch");
+        }
+        std::printf("  [DMTP-SUBQUAD] ctx=%d full_cap=%d->%d cos_vs_dense=%.6f graph==non-graph PASS\n",
+                    kSqCtx, d_dense.full_ring_cap(), d_sq.full_ring_cap(), cos_vs_dense);
+
+        cudaFree(d_sq_taps); cudaFree(d_sq_emb); cudaFree(d_sq_hmtp); cudaFree(d_sq_head);
+        cudaFree(d_sq_hid_dense); cudaFree(d_sq_hid_sq); cudaFree(d_sq_del);
+        cudaFree(d_sq_t1_tok); cudaFree(d_sq_t1_prob);
+    }
+#endif
+
     std::filesystem::remove_all(dir);
     std::printf("  PASS: synthetic DMTP parity (BF16/Q8/NVFP4, L4 F16/Q8, sliding+full wraparound, graph=non-graph)\n");
 }

@@ -1,0 +1,18 @@
+[package]
+name = "strata-subquad"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+license = "Apache-2.0 OR MIT"
+description = "Causal 2-level online semantic subquadratic attention with Barnes-Hut C1v tail compensation and VM-safe demand-paged KV slabs for Polystrata."
+
+[lib]
+name = "strata_subquad"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

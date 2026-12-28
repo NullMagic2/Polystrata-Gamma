@@ -3434,9 +3434,10 @@ __global__ void ink_chunk_attend_kernel(InkAttn a) {
     float l = a.chunk_first ? 0.0f : a.chunk_ml[2 * th + 1];
     __syncthreads();   // all lanes have read chunk_ml before lane 0 updates it on 0-iteration chunks
     const long long k_end = a.chunk_end < own + 1 ? a.chunk_end : own + 1;
+    const long long k_lo = (a.window > 0 && own - a.window + 1 > a.chunk_start) ? (own - a.window + 1) : a.chunk_start;
     const __half* kc = reinterpret_cast<const __half*>(a.keys);
     const __half* vc = reinterpret_cast<const __half*>(a.vals);
-    for (long long key = a.chunk_start; key < k_end; ++key) {
+    for (long long key = k_lo; key < k_end; ++key) {
         const size_t cell = (size_t) (key - a.chunk_start);
         const __half* kp = kc + (cell * (size_t) a.n_kv + (size_t) g) * (size_t) a.dim;
         const __half* vp = vc + (cell * (size_t) a.n_kv + (size_t) g) * (size_t) a.dim;

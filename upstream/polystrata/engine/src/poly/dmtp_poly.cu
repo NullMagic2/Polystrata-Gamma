@@ -10,7 +10,11 @@
 #include "draft_head_screen.hpp"
 #include "fattn.hpp"
 #include "poly_pdl.hpp"
+#include "subquad_gpu.hpp"
 #include "wide_mmvq.hpp"
+#if defined(STRATA_HAVE_SUBQUAD)
+#include "strata_subquad.h"
+#endif
 
 #include "strata/kernels/dp4a.hpp"
 #include "strata/kernels/gfx_arch.hpp"
@@ -1909,6 +1913,17 @@ struct RingBuf {
     uint16_t* vs_q8 = nullptr;
 };
 
+__global__ void dmtp_pos_to_sq_at_kernel(const int32_t* __restrict__ pos_dev, int64_t pos0_host, int n,
+                                         long long* __restrict__ sq_at) {
+    const int t = (int) (blockIdx.x * blockDim.x + threadIdx.x);
+    if (t < n) {
+        const long long p0 = pos_dev ? (long long) (*pos_dev) : (long long) pos0_host;
+        const long long p = p0 + (long long) t;
+        sq_at[2 * t + 0] = p;
+        sq_at[2 * t + 1] = p;
+    }
+}
+
 }  // namespace
 
 // ============================================================================
@@ -2102,6 +2117,19 @@ struct DmtpDrafter::Impl {
     cudaGraphExec_t draft_graph = nullptr;
     cudaGraphExec_t early_graphs[kMaxWindowRows + 1] = {};
 
+    // Optional GPU SubQuad S2 far-context tier for full-attention layer(s) (O(sqrt(L)) beyond sliding_window)
+    SubQuadEngine* sq_rust = nullptr;
+    SubQuadGpuPool* sq_gpu = nullptr;
+    int sq_user_top_k_pages = 0;
+    int sq_anchor_pages = 16;
+    std::vector<int> sq_layer_of;     // maps DMTP layer [0..num_layers-1] -> SubQuad layer index (-1 if sliding)
+    float* sq_kn = nullptr;           // [kContextChunk][KV]
+    float* sq_kn_early = nullptr;     // [kMaxWindowRows][KV]
+    float* sq_far_out = nullptr;      // [B][AQ]
+    float* sq_far_ml = nullptr;       // [2 * B * num_heads]
+    long long* sq_at_early = nullptr; // [2 * kMaxWindowRows]
+    long long* sq_at_blk = nullptr;   // [2 * B]
+
     ~Impl() {
         if (device >= 0) {
             OnDevice guard(device);
@@ -2113,6 +2141,18 @@ struct DmtpDrafter::Impl {
                 if (g) cudaGraphExecDestroy(g);
                 g = nullptr;
             }
+            if (sq_gpu) {
+                subquad_gpu_destroy(sq_gpu);
+                sq_gpu = nullptr;
+            }
+#if defined(STRATA_HAVE_SUBQUAD)
+            if (sq_rust) {
+                strata_subquad_destroy(sq_rust);
+                sq_rust = nullptr;
+            }
+#else
+            sq_rust = nullptr;
+#endif
             if (ev_early_done) cudaEventDestroy(ev_early_done);
             for (int i = 0; i < 2; ++i)
                 if (ev_hs[i]) cudaEventDestroy(ev_hs[i]);
@@ -2268,9 +2308,19 @@ struct DmtpDrafter::Impl {
                         q_big ? c_xq : nullptr, q_big ? c_xd : nullptr);
         check_kernel("ctx_rms_quant");
 
+        const int kv_stride = cfg.num_kv_heads * dmtp_ops::kHeadDim;
+        float* c_kn = (sq_gpu != nullptr) ? (use_early ? sq_kn_early : sq_kn) : nullptr;
+        long long* c_at = (sq_gpu != nullptr && pos_dev != nullptr) ? sq_at_early : nullptr;
+        if (c_at != nullptr) {
+            dmtp_pos_to_sq_at_kernel<<<1, 32, 0, st>>>(pos_dev, pos0_host, n, c_at);
+            check_kernel("dmtp_pos_to_sq_at_early");
+        }
+
         for (int l = 0; l < cfg.num_layers; ++l) {
             const LayerWeights& L = layers[(size_t) l];
             if (l4_only && !L.full) continue;
+            const int sq_l = (sq_gpu != nullptr && (size_t) l < sq_layer_of.size()) ? sq_layer_of[(size_t) l] : -1;
+            float* kn_dst = (sq_l >= 0) ? c_kn : nullptr;
             const RingBuf& rg = rings[(size_t) l];
             const MatSlot* ms[2] = {&L.k_proj, &L.v_proj};
             float* ys[2] = {c_kb, c_vb};
@@ -2280,15 +2330,19 @@ struct DmtpDrafter::Impl {
                                 dim3((unsigned) n, (unsigned) cfg.num_kv_heads), dim3(dmtp_ops::kHeadDim), 0, st,
                                 c_kb, c_vb, L.k_norm, cfg.rms_norm_eps, cfg.rotary_dim, cfg.rope_theta,
                                 pos_dev, pos0_host, cfg.num_kv_heads, rg.cap,
-                                rg.k_f16, rg.v_f16, nullptr, nullptr, nullptr, nullptr);
+                                rg.k_f16, rg.v_f16, nullptr, nullptr, nullptr, nullptr, kn_dst);
             } else {
                 poly_launch_pdl(dmtp_ops::ctx_kv_ring_store_kernel<true>,
                                 dim3((unsigned) n, (unsigned) cfg.num_kv_heads), dim3(dmtp_ops::kHeadDim), 0, st,
                                 c_kb, c_vb, L.k_norm, cfg.rms_norm_eps, cfg.rotary_dim, cfg.rope_theta,
                                 pos_dev, pos0_host, cfg.num_kv_heads, rg.cap,
-                                nullptr, nullptr, rg.k_q8, rg.ks_q8, rg.v_q8, rg.vs_q8);
+                                nullptr, nullptr, rg.k_q8, rg.ks_q8, rg.v_q8, rg.vs_q8, kn_dst);
             }
             check_kernel("ctx_kv_ring_store");
+            if (sq_l >= 0) {
+                (void) subquad_gpu_append_f32(sq_gpu, 0, sq_l, pos0_host, n, kn_dst, kv_stride, c_vb, kv_stride, st, c_at);
+                check_kernel("dmtp_subquad_append");
+            }
         }
     }
 
@@ -2386,15 +2440,32 @@ struct DmtpDrafter::Impl {
             rp.block = true;
             rp.max_chunks = 0;
 
+            const float* far_out_ptr = nullptr;
+            const float* far_ml_ptr = nullptr;
+            const int sq_l = (sq_gpu != nullptr && L.full && (size_t) l < sq_layer_of.size()) ? sq_layer_of[(size_t) l] : -1;
+            if (sq_l >= 0 && rp.window > 0) {
+                dmtp_pos_to_sq_at_kernel<<<1, 1, 0, st>>>(pos_dev, pos0_host, 1, sq_at_blk);
+                check_kernel("dmtp_pos_to_sq_at_blk");
+                if (subquad_gpu_attend_far_f32(sq_gpu, sq_rust, 0, sq_l, pos0_host, B, (int) rp.window,
+                                               sq_user_top_k_pages, sq_anchor_pages, attn_scale,
+                                               qo, sq_far_out, sq_far_ml, st, sq_at_blk,
+                                               /*uniform_horizon=*/true, /*block_context_only=*/true)) {
+                    far_out_ptr = sq_far_out;
+                    far_ml_ptr = sq_far_ml;
+                }
+            }
+
             bool attn_ok = false;
             if (!rg.q8) {
                 attn_ok = fdec_xor_ring_f16(qo, rg.k_f16, rg.v_f16, rp, B, cfg.head_dim, cfg.num_heads,
-                                            cfg.num_kv_heads, attn_scale, att_scr, att_scr_floats, ga, qfull, st);
+                                            cfg.num_kv_heads, attn_scale, att_scr, att_scr_floats, ga, qfull, st,
+                                            far_out_ptr, far_ml_ptr);
             } else {
                 Kvq8 kq{rg.k_q8, rg.ks_q8, (size_t) cfg.num_kv_heads * (size_t) cfg.head_dim};
                 Kvq8 vq{rg.v_q8, rg.vs_q8, (size_t) cfg.num_kv_heads * (size_t) cfg.head_dim};
                 attn_ok = fdec_xor_ring_q8(qo, kq, vq, rp, B, cfg.head_dim, cfg.num_heads, cfg.num_kv_heads,
-                                           attn_scale, att_scr, att_scr_floats, ga, qfull, st);
+                                           attn_scale, att_scr, att_scr_floats, ga, qfull, st,
+                                           far_out_ptr, far_ml_ptr);
             }
             if (!attn_ok) {
                 if (!rg.q8) {
@@ -2402,12 +2473,13 @@ struct DmtpDrafter::Impl {
                                     dim3((unsigned) cfg.num_heads, (unsigned) B), dim3(dmtp_ops::kHeadDim), 0, st,
                                     qo, rg.k_f16, (const uint16_t*) nullptr, rg.v_f16, (const uint16_t*) nullptr,
                                     pos_dev, pos0_host, rp.window, rp.min_pos, rg.cap, B, cfg.num_heads,
-                                    cfg.num_kv_heads, attn_scale, qfull, ga);
+                                    cfg.num_kv_heads, attn_scale, qfull, ga, far_out_ptr, far_ml_ptr);
                 } else {
                     poly_launch_pdl(dmtp_ops::portable_ring_attn_kernel<true>,
                                     dim3((unsigned) cfg.num_heads, (unsigned) B), dim3(dmtp_ops::kHeadDim), 0, st,
                                     qo, rg.k_q8, rg.ks_q8, rg.v_q8, rg.vs_q8, pos_dev, pos0_host, rp.window, rp.min_pos,
-                                    rg.cap, B, cfg.num_heads, cfg.num_kv_heads, attn_scale, qfull, ga);
+                                    rg.cap, B, cfg.num_heads, cfg.num_kv_heads, attn_scale, qfull, ga,
+                                    far_out_ptr, far_ml_ptr);
                 }
                 check_kernel("portable_ring_attn");
             }
@@ -3196,6 +3268,71 @@ bool DmtpDrafter::load(const std::string& path, int device, std::string& err, co
     cudaFree(d_stage);
     d_stage = nullptr;
 
+#if defined(STRATA_HAVE_SUBQUAD)
+    if (opts.subquad && max_ctx > C.sliding_window) {
+        impl->sq_layer_of.assign((size_t) C.num_layers, -1);
+        std::vector<SubQuadLayerSpecEx> sq_specs;
+        for (int l = 0; l < C.num_layers; ++l) {
+            if (impl->layers[(size_t) l].full) {
+                impl->sq_layer_of[(size_t) l] = (int) sq_specs.size();
+                sq_specs.push_back(SubQuadLayerSpecEx{C.num_heads, C.num_kv_heads, C.head_dim, C.head_dim, 0.0f});
+            }
+        }
+        if (!sq_specs.empty()) {
+            const int n_sq_layers = (int) sq_specs.size();
+            SubQuadConfig sq_cfg{};
+            strata_subquad_default_config(&sq_cfg);
+            sq_cfg.num_layers = n_sq_layers;
+            sq_cfg.max_seqs = 1;
+            if (opts.subquad_top_k > 0) {
+                sq_cfg.top_k_pages = std::max<int32_t>(16, (opts.subquad_top_k + sq_cfg.page_size - 1) / sq_cfg.page_size);
+            }
+            impl->sq_rust = strata_subquad_create_ex(&sq_cfg, sq_specs.data());
+            if (impl->sq_rust) {
+                impl->sq_gpu = subquad_gpu_create(impl->sq_rust, sq_specs.data(), n_sq_layers, 1,
+                                                  kContextChunk, max_ctx, C.sliding_window + 1);
+                size_t cur_free = 0, cur_tot = 0;
+                (void) cudaMemGetInfo(&cur_free, &cur_tot);
+                const size_t max_budget = cur_free > 0 ? (cur_free / 4) : 0;
+                std::string sq_err;
+                if (impl->sq_gpu != nullptr &&
+                    (impl->sq_kn = (float*) impl->dmalloc((size_t) kContextChunk * KV * sizeof(float), sq_err, "sq_kn")) != nullptr &&
+                    (impl->sq_kn_early = (float*) impl->dmalloc((size_t) kMaxWindowRows * KV * sizeof(float), sq_err, "sq_kn_early")) != nullptr &&
+                    (impl->sq_far_out = (float*) impl->dmalloc((size_t) C.block_size * AQ * sizeof(float), sq_err, "sq_far_out")) != nullptr &&
+                    (impl->sq_far_ml = (float*) impl->dmalloc((size_t) 2 * C.block_size * C.num_heads * sizeof(float), sq_err, "sq_far_ml")) != nullptr &&
+                    (impl->sq_at_early = (long long*) impl->dmalloc((size_t) 2 * kMaxWindowRows * sizeof(long long), sq_err, "sq_at_early")) != nullptr &&
+                    (impl->sq_at_blk = (long long*) impl->dmalloc((size_t) 2 * C.block_size * sizeof(long long), sq_err, "sq_at_blk")) != nullptr &&
+                    subquad_gpu_preallocate(impl->sq_gpu, 0, max_ctx, max_budget, impl->cs) &&
+                    cudaStreamSynchronize(impl->cs) == cudaSuccess) {
+                    // Phase 1 (#5 TriForce O(1) drafter budget): constant 16 anchors + 16 top-k = 32 pages (512 tok).
+                    constexpr int kDrafterAutoTopKPages = 16;
+                    impl->sq_user_top_k_pages =
+                        (opts.subquad_top_k > 0) ? (int) sq_cfg.top_k_pages : kDrafterAutoTopKPages;
+                    impl->sq_anchor_pages = (int) sq_cfg.anchor_pages;
+                    impl->full_window = C.sliding_window;
+                    impl->full_cap = C.sliding_window + 64;
+                    impl->l4_q8 = (l4_q8_req > 0);
+                    for (auto& Lw : impl->layers) {
+                        if (Lw.full) Lw.kv_q8 = impl->l4_q8;
+                    }
+                    const size_t per_tok_b = (size_t) n_sq_layers * (size_t) C.num_kv_heads *
+                                             (size_t) (2 * (C.head_dim / 32) * 20 + 52);
+                    impl->vram_bytes += (uint64_t) subquad_gpu_max_tokens(impl->sq_gpu) * per_tok_b;
+                } else {
+                    (void) cudaGetLastError();
+                    if (impl->sq_gpu) {
+                        subquad_gpu_destroy(impl->sq_gpu);
+                        impl->sq_gpu = nullptr;
+                    }
+                    strata_subquad_destroy(impl->sq_rust);
+                    impl->sq_rust = nullptr;
+                    impl->sq_layer_of.clear();
+                }
+            }
+        }
+    }
+#endif
+
     // 5. Allocate per-layer KV rings (layers 0..3: sliding window + 64; layer 4: full_cap, FP16 or Q8_0)
     impl->rings.resize((size_t) C.num_layers);
     for (int l = 0; l < C.num_layers; ++l) {
@@ -3585,6 +3722,7 @@ void DmtpDrafter::reset() {
         impl_->early_inflight = false;
     }
     cudaStreamSynchronize(impl_->cs);
+    if (impl_->sq_gpu) subquad_gpu_truncate(impl_->sq_gpu, 0, 0);
 }
 
 bool DmtpDrafter::context(const float* taps_dev, int64_t n, int64_t pos0, std::string& err, bool l4_only) {
@@ -3612,6 +3750,7 @@ bool DmtpDrafter::context(const float* taps_dev, int64_t n, int64_t pos0, std::s
         err = std::string("dmtp_poly: context sync failed: ") + cudaGetErrorString(cudaGetLastError());
         return false;
     }
+    if (impl_->sq_gpu) subquad_gpu_note_written(impl_->sq_gpu, 0, pos0, (int) n);
     ms_ctx += ms_since(t0);
     return true;
 }
@@ -3645,6 +3784,7 @@ bool DmtpDrafter::context_bf16(const uint16_t* taps_bf16_dev, int64_t n, int64_t
         err = std::string("dmtp_poly: context_bf16 sync failed: ") + cudaGetErrorString(cudaGetLastError());
         return false;
     }
+    if (impl_->sq_gpu) subquad_gpu_note_written(impl_->sq_gpu, 0, pos0, (int) n);
     ms_ctx += ms_since(t0);
     return true;
 }
@@ -3682,6 +3822,7 @@ bool DmtpDrafter::commit_after(void* ev_after, const float* taps_dev, int n, int
         return false;
     }
     impl_->early_inflight = true;
+    if (impl_->sq_gpu) subquad_gpu_note_written(impl_->sq_gpu, 0, pos0, n);
     return true;
 }
 
@@ -3744,6 +3885,11 @@ bool DmtpDrafter::draft_launch(int64_t pos, int32_t anchor, int32_t t1_host_tok,
     if (impl_->embed_kind == Impl::EmbedKind::kHostFn) {
         impl_->host_embed_fn(anchor, impl_->h_emb_pair);
         impl_->host_embed_fn(t1_host_tok, impl_->h_emb_pair + N);
+    }
+
+    if (impl_->sq_gpu) {
+        subquad_gpu_sync_drafter(impl_->sq_gpu, impl_->sq_rust, 0, pos, impl_->full_window + 1,
+                                 impl_->sq_user_top_k_pages, impl_->sq_anchor_pages, impl_->cs);
     }
 
     if (impl_->graphs_on) {
@@ -3833,6 +3979,10 @@ bool DmtpDrafter::draft_core(const float* emb_dev, const float* h_mtp_dev, int64
         cudaStreamWaitEvent(impl_->cs, impl_->ev_early_done, 0);
         impl_->early_inflight = false;
     }
+    if (impl_->sq_gpu) {
+        subquad_gpu_sync_drafter(impl_->sq_gpu, impl_->sq_rust, 0, pos, impl_->full_window + 1,
+                                 impl_->sq_user_top_k_pages, impl_->sq_anchor_pages, impl_->cs);
+    }
     impl_->h_meta[0] = (int32_t) pos;
     try {
         PolyPdlScope pdl(impl_->pdl_on);
@@ -3913,6 +4063,10 @@ int DmtpDrafter::full_ring_window() const { return impl_ ? impl_->full_window : 
 int DmtpDrafter::full_ring_cap() const { return impl_ ? impl_->full_cap : 0; }
 bool DmtpDrafter::l4_is_q8() const { return impl_ && impl_->l4_q8; }
 bool DmtpDrafter::head_screen() const { return impl_ && impl_->screen_table != nullptr; }
+bool DmtpDrafter::subquad_enabled() const { return impl_ && impl_->sq_gpu != nullptr; }
+int DmtpDrafter::subquad_max_tokens() const {
+    return (impl_ && impl_->sq_gpu) ? subquad_gpu_max_tokens(impl_->sq_gpu) : 0;
+}
 int DmtpDrafter::device() const { return impl_ ? impl_->device : 0; }
 uint64_t DmtpDrafter::vram_bytes() const { return impl_ ? impl_->vram_bytes : 0; }
 float* DmtpDrafter::landing() const { return impl_ ? impl_->tap_landing : nullptr; }

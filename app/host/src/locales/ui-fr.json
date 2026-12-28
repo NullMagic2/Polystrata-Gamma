@@ -83,5 +83,11 @@
  "ui82": "URL de votre instance SearXNG locale ou auto-hébergée avec le format JSON activé.",
  "ui83": "Enregistrer l’adresse",
  "ui84": "Adresse enregistrée",
- "ui85": "Ce site bloque la connexion dans les navigateurs intégrés. Ouvrez une vraie fenêtre de navigateur pour vous connecter et conserver votre session."
+ "ui85": "Ce site bloque la connexion dans les navigateurs intégrés. Ouvrez une vraie fenêtre de navigateur pour vous connecter et conserver votre session.",
+ "ui86": "Mécanisme d’attention",
+ "ui87": "Standard (Complète)",
+ "ui88": "Sous-quadratique",
+ "ui89": "Partage de couches (CLSA)",
+ "ui90": "Paires de 2 couches (Recommandé)",
+ "ui91": "Groupes de 4 couches (Expérimental)"
 }

@@ -97,7 +97,7 @@ def compact(lib, repo):
             shutil.copy2(source, lib / "docs" / name)
     shutil.copy2(repo / "docs/GAMMA_RENDERING.md", lib / "docs/GAMMA_RENDERING.md")
     integrations = lib / "integrations"
-    for name in ("muse_glimmer.py", "nemochonk.py", "nemochonk.json", "nemo_mtp.py", "gamma_model_resources.py", "model-resources.json", "polystrata_bridge.py", "polystrata-memory-guard.c"):
+    for name in ("muse_glimmer.py", "poly_gguf.py", "nemochonk.py", "nemochonk.json", "nemo_mtp.py", "gamma_model_resources.py", "model-resources.json", "polystrata_bridge.py", "polystrata-memory-guard.c"):
         shutil.copy2(HERE / name, integrations / name)
     shutil.copy2(repo / "terminal/tools/qwen4_mtp_rt.py", lib / "control/tools/qwen4_mtp_rt.py")
     shutil.copy2(HERE / "polystrata-launcher.py", lib.parent.parent / "bin/polystrata")
@@ -215,12 +215,12 @@ def build(seed, output, ui_dist, *, unpacked=False):
         poly.chmod(0o755)
         # Apply the placement changes to the verified base engines.
         for target, expected in [
-            (poly, "c1a03f976c12cd67a8ee1ad5220bb7b47b56227dff2302e1adff8bba2c0b06d1"),
+            (poly, "969e0b9df863a010b3f40f50ea3876e4d3855c249d957dca6935be6a668533d8"),
             (info_path.parent / "strata-flash-next", "a142bb13723c5eec1539820cb1f464831fd6c0d428e375a0103a5cfd91a97dd3"),
             (info_path.parent / "strata", "94ee7df876b0b2ec0b8bd133a439362ecea254c1e5fc09f6ad64ed07b8d9a00f"),
         ]:
             new = target.with_suffix(".new")
-            subprocess.run(["zstd", "-qd", f"--patch-from={target}", HERE / (target.name + "-offload.zst"),
+            subprocess.run(["zstd", "-qd", "--memory=256MB", f"--patch-from={target}", HERE / (target.name + "-offload.zst"),
                             "-o", new], check=True)
             if digest(new) != expected:
                 raise ValueError(f"Offload engine checksum failed: {target.name}")
@@ -263,8 +263,8 @@ def build(seed, output, ui_dist, *, unpacked=False):
             raise ValueError("Maya-L engine checksum mismatch")
         binary.chmod(0o755)
         shutil.copy2(release / "LICENSE", app / DOC / "maya-l-LICENSE")
-        provenance["maya_l"] = dict(commit="48e7fc22b7821641eaef1f323f15aa414a63a418",
-                                    version="1.2.35", patch_sha256=digest(release / "gamma.patch"), sha256=digest(binary), arch="gfx1100")
+        provenance["maya_l"] = dict(commit="db0d0a23bd89298e04249e95fef00c9a44aa09bc",
+                                    version="1.2.45", patch_sha256=digest(release / "gamma.patch"), sha256=digest(binary), arch="gfx1100")
         provenance["media_tools"] = install_media_tools(lib)
         provenance.update(package="polystrata-gamma", draft_model_bundled=False, model_resources_bundled=False, gpu_runtime_bundled=False, version=VERSION, desktop_sha256=DESKTOP_SHA, tag=POLY_TAG, commit=POLY_COMMIT, engine_sha256=digest(poly), vision_muse_sha256=digest(vision_muse), dflash2=info, seed_package_sha256=SEED)
         for path in (app / LIB / "PROVENANCE.json", app / DOC / "provenance.json"):

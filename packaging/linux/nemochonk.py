@@ -18,7 +18,7 @@ _GGUF_SCALAR_WIDTHS = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11
 
 
 def inspect_maya_l_gguf(files):
-    """Inspect GGUF tensor directories (never weights) to detect Maya-L 1.2.35-gamma layouts and embedded MTP blocks."""
+    """Inspect GGUF tensor directories (never weights) to detect Maya-L 1.2.45-gamma layouts and embedded MTP blocks."""
     saw_experts = False
     has_mtp = False
     try:
@@ -75,9 +75,11 @@ def inspect_maya_l_gguf(files):
                     (ndims,) = struct.unpack("<I", read_exact(4))
                     if not 1 <= ndims <= 4:
                         return False, False
-                    f.seek(8 * ndims, os.SEEK_CUR)
+                    dims = struct.unpack(f"<{ndims}Q", read_exact(8 * ndims))
+                    rank = max((i + 1 for i, d in enumerate(dims) if d > 1), default=1)
                     ttype, _ = struct.unpack("<IQ", read_exact(12))
-                    if tname == "mtp_norm.weight" or tname.startswith(("blk.40.", "mtp_layers.", "mtp.", "nextn.")):
+                    if (tname == "mtp_norm.weight" or ".nextn." in tname
+                            or tname.startswith(("blk.40.", "mtp_layers.", "mtp.", "nextn."))):
                         has_mtp = True
                     if tname == "token_embd.weight":
                         if ttype not in MAYA_L_TOKEN_EMBD_TYPES:
@@ -87,7 +89,7 @@ def inspect_maya_l_gguf(files):
                         if ttype not in MAYA_L_EXPERT_TYPES:
                             return False, False
                         saw_experts = True
-                    elif ndims >= 2:
+                    elif rank >= 2:
                         if ttype not in MAYA_L_MATRIX_TYPES:
                             return False, False
                     else:

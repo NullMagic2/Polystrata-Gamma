@@ -100,6 +100,8 @@ public:
         bool codebook_q4 = false;  ///< opt-in Q4_0 selector codebooks (~183 MiB VRAM saved)
         bool head_q4 = false;      ///< opt-in Q4_0 draft LM head copy
         bool head_screen = false;  ///< opt-in universal 2-bit shortlist + exact rescoring head (STRATA_POLY_DRAFT_SCREEN=1)
+        bool subquad = false;      ///< opt-in GPU SubQuad S2 far-context attention for full-attention layer 4
+        int subquad_top_k = 0;     ///< optional user --subquad-top-k override (0 = auto O(sqrt(L)))
         int max_context = 8192;    ///< target model max_context (used to size layer-4 full ring)
         // Strict geometry validation (NO hardcoded model-name checks)
         int target_n_layer = 0;
@@ -240,6 +242,13 @@ public:
     int full_ring_cap() const;      ///< allocated layer-4 KV ring capacity in cells
     bool l4_is_q8() const;
     bool head_screen() const;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    bool subquad_enabled() const;
+    int subquad_max_tokens() const;
+#else
+    bool subquad_enabled() const { return false; }
+    int subquad_max_tokens() const { return 0; }
+#endif
     int device() const;
     uint64_t vram_bytes() const;
     float* landing() const;         ///< fixed device buffer [kMaxWindowRows][n_taps * N] FP32

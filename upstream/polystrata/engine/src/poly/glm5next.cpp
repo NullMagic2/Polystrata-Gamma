@@ -272,7 +272,8 @@ void Glm5Next::assign_scratch() {
     iq_ = fbuf(n * idx_heads_ * idx_dim_);
     iw_ = fbuf(n * idx_heads_);
     score_ = fbuf((size_t) score_rows_ * score_stride_);
-    const size_t keys = (size_t) std::min(opt_.max_context, idx_top_k_ + kpool_ - 1);
+    const int eff_top_k = standard_attention_requested() ? opt_.max_context : idx_top_k_;
+    const size_t keys = (size_t) std::min<int64_t>(opt_.max_context, (int64_t) eff_top_k + kpool_ - 1);
     akeys_n_ = std::min(n, (size_t) kAttnRows) * keys * kv_rank_;
     akeys_ = fbuf(akeys_n_);
     ascore_ = fbuf(std::min(n, (size_t) kAttnRows) * keys * n_head_);
@@ -528,14 +529,12 @@ void Glm5Next::dsa(Block& B, int64_t pos, int n) {
 
     // While a token's pools all fit in top_k, every one is selected and its attention is plain causal attention.
     // That holds up to a position, so the tokens of a call are dense first and sparse after.
-    const int64_t last_dense = (int64_t) idx_top_k_ + kpool_ - 2;
-    const int dense = (int) std::clamp<int64_t>(last_dense - pos + 1, 0, n);
+    const int eff_top_k = standard_attention_requested() ? opt_.max_context : idx_top_k_;
+    const int64_t last_dense = (int64_t) eff_top_k + kpool_ - 2;
+    const int dense = standard_attention_requested() ? n : (int) std::clamp<int64_t>(last_dense - pos + 1, 0, n);
     if (dense < n) dsa_select(B, pos, dense, n - dense);
-    // A prompt batch's tokens share their products, padded to the token with the most keys.  A few tokens get a
-    // product each: a token of a window must come out as it would alone, to the last bit, and cuBLAS rounds a
-    // product of another size another way.
     const int together = n < kStageRows ? 1 : std::min(rows_, kAttnRows);
-    dsa_attend(blas_, qabs_, B.lat, sel_, sel_stride_, idx_top_k_, kpool_, pos, n, dense, akeys_, ascore_,
+    dsa_attend(blas_, qabs_, B.lat, sel_, sel_stride_, eff_top_k, kpool_, pos, n, dense, akeys_, ascore_,
                together, kqv_, kv_rank_, n_head_, 1.f / std::sqrt((float) mla_k_), st_);
     lin(B.v_b, kqv_, vout_, n, nullptr, mla_v_);
     lin(B.wo, vout_, ao_, n);

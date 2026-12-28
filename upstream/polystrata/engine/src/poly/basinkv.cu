@@ -3145,6 +3145,7 @@ struct LayerState {
     int8_t* dev_host_v_i8 = nullptr;
     float*  dev_host_sk   = nullptr;
     float*  dev_host_sv   = nullptr;
+    bool    host_pageable = false;
 
     // GPU Quest INT8 index
     int8_t* idx_k_min  = nullptr;
@@ -4370,10 +4371,37 @@ void BasinKvPool::init(const BasinKvConfig& cfg) {
                 }
             }
             if (!st.host_k_i8) {
-                bck(cudaMallocHost(&st.host_k_i8, host_kv_bytes), "host_k_i8");
-                bck(cudaMallocHost(&st.host_v_i8, host_kv_bytes), "host_v_i8");
-                bck(cudaMallocHost(&st.host_k_scale, host_sc_bytes), "host_k_scale");
-                bck(cudaMallocHost(&st.host_v_scale, host_sc_bytes), "host_v_scale");
+                const char* lock_env = std::getenv("STRATA_ARENA_LOCK");
+                const bool allow_pin = !(lock_env && lock_env[0] == '0');
+                bool pinned_ok = false;
+                if (allow_pin) {
+                    if (cudaMallocHost(&st.host_k_i8, host_kv_bytes) == cudaSuccess &&
+                        cudaMallocHost(&st.host_v_i8, host_kv_bytes) == cudaSuccess &&
+                        cudaMallocHost(&st.host_k_scale, host_sc_bytes) == cudaSuccess &&
+                        cudaMallocHost(&st.host_v_scale, host_sc_bytes) == cudaSuccess) {
+                        pinned_ok = true;
+                    } else {
+                        (void) cudaGetLastError();
+                        if (st.host_k_i8) { (void) cudaFreeHost(st.host_k_i8); st.host_k_i8 = nullptr; }
+                        if (st.host_v_i8) { (void) cudaFreeHost(st.host_v_i8); st.host_v_i8 = nullptr; }
+                        if (st.host_k_scale) { (void) cudaFreeHost(st.host_k_scale); st.host_k_scale = nullptr; }
+                        if (st.host_v_scale) { (void) cudaFreeHost(st.host_v_scale); st.host_v_scale = nullptr; }
+                    }
+                }
+                if (!pinned_ok) {
+                    st.host_k_i8 = static_cast<int8_t*>(std::malloc(host_kv_bytes));
+                    st.host_v_i8 = static_cast<int8_t*>(std::malloc(host_kv_bytes));
+                    st.host_k_scale = static_cast<float*>(std::malloc(host_sc_bytes));
+                    st.host_v_scale = static_cast<float*>(std::malloc(host_sc_bytes));
+                    if (!st.host_k_i8 || !st.host_v_i8 || !st.host_k_scale || !st.host_v_scale) {
+                        std::free(st.host_k_i8); st.host_k_i8 = nullptr;
+                        std::free(st.host_v_i8); st.host_v_i8 = nullptr;
+                        std::free(st.host_k_scale); st.host_k_scale = nullptr;
+                        std::free(st.host_v_scale); st.host_v_scale = nullptr;
+                        throw std::runtime_error("BasinKV: pageable host KV allocation failed");
+                    }
+                    st.host_pageable = true;
+                }
             }
 
             // Block summary index: kept only for layers that seal and score with it. Layers below
@@ -4448,10 +4476,17 @@ void BasinKvPool::destroy() {
         if (st.hot_v_q8) cudaFree(st.hot_v_q8);
         if (st.hot_k_scale) cudaFree(st.hot_k_scale);
         if (st.hot_v_scale) cudaFree(st.hot_v_scale);
-        if (st.host_k_i8) cudaFreeHost(st.host_k_i8);
-        if (st.host_v_i8) cudaFreeHost(st.host_v_i8);
-        if (st.host_k_scale) cudaFreeHost(st.host_k_scale);
-        if (st.host_v_scale) cudaFreeHost(st.host_v_scale);
+        if (st.host_pageable) {
+            if (st.host_k_i8) std::free(st.host_k_i8);
+            if (st.host_v_i8) std::free(st.host_v_i8);
+            if (st.host_k_scale) std::free(st.host_k_scale);
+            if (st.host_v_scale) std::free(st.host_v_scale);
+        } else {
+            if (st.host_k_i8) cudaFreeHost(st.host_k_i8);
+            if (st.host_v_i8) cudaFreeHost(st.host_v_i8);
+            if (st.host_k_scale) cudaFreeHost(st.host_k_scale);
+            if (st.host_v_scale) cudaFreeHost(st.host_v_scale);
+        }
         if (st.idx_k_min) cudaFree(st.idx_k_min);
         if (st.idx_k_max) cudaFree(st.idx_k_max);
         if (st.idx_smin) cudaFree(st.idx_smin);

@@ -440,7 +440,8 @@ ctx_kv_ring_store_kernel(const float* kb, const float* vb, const float* __restri
                          float eps, int rot, float theta, const int32_t* pos_dev, int64_t pos0_host,
                          int n_kv, int64_t cap,
                          uint16_t* k_f16, uint16_t* v_f16,
-                         int8_t* k_q8, uint16_t* ks_q8, int8_t* v_q8, uint16_t* vs_q8) {
+                         int8_t* k_q8, uint16_t* ks_q8, int8_t* v_q8, uint16_t* vs_q8,
+                         float* k_norm_out = nullptr) {
     poly_pdl_trigger();
     poly_pdl_wait();
     const int r = blockIdx.x;
@@ -470,6 +471,7 @@ ctx_kv_ring_store_kernel(const float* kb, const float* vb, const float* __restri
         partial_rope_cos_sin(pos, pi, rot, theta, cs, sn);
         kv = (d < half_rot) ? (v * cs - y[d + half_rot] * sn) : (v * cs + y[d - half_rot] * sn);
     }
+    if (k_norm_out != nullptr) k_norm_out[koff] = kv;
     const float vv = vb[koff];
     const int64_t slot = pos % cap;
     const size_t dst_off = ((size_t) slot * n_kv + h) * kHeadDim + d;
@@ -506,7 +508,8 @@ template <bool KV_Q8>
 __global__ void __launch_bounds__(kHeadDim)
 portable_ring_attn_kernel(const float* q, const void* kc, const uint16_t* ks, const void* vc, const uint16_t* vs,
                           const int32_t* pos_dev, int64_t pos0_host, int64_t window, int64_t min_pos, int64_t cap,
-                          int n_tokens, int n_head, int n_kv, float scale, const float* gate_q, float* out) {
+                          int n_tokens, int n_head, int n_kv, float scale, const float* gate_q, float* out,
+                          const float* far_out = nullptr, const float* far_ml = nullptr) {
     poly_pdl_trigger();
     poly_pdl_wait();
     const int h = blockIdx.x;
@@ -554,6 +557,19 @@ portable_ring_attn_kernel(const float* q, const void* kc, const uint16_t* ks, co
     }
     float o = l > 0.0f ? (acc / l) : 0.0f;
     const size_t out_i = ((size_t) tok * n_head + h) * kHeadDim + d;
+    if (far_out != nullptr && far_ml != nullptr) {
+        const size_t rh = (size_t) tok * n_head + h;
+        const float mf = far_ml[2 * rh + 0];
+        const float lf = far_ml[2 * rh + 1];
+        if (isfinite(mf) && lf > 0.0f) {
+            const float mn = (m > -1e29f && l > 0.0f) ? m : -INFINITY;
+            const float m_tot = isfinite(mn) ? fmaxf(mn, mf) : mf;
+            const float wn = isfinite(mn) ? (l * expf(mn - m_tot)) : 0.0f;
+            const float wf = lf * expf(mf - m_tot);
+            const float denom = wn + wf;
+            o = denom > 0.0f ? ((wn * o + wf * far_out[out_i]) / denom) : 0.0f;
+        }
+    }
     if (gate_q) {
         const float gv = gate_q[(((size_t) tok * n_head + h) * 2 + 1) * kHeadDim + d];
         o = o / (1.0f + expf(-gv));

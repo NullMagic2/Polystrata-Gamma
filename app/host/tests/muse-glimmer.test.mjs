@@ -208,3 +208,37 @@ test('Muse Glimmer defaults vision max_tokens to 2048 and native-control omits -
   assert.match(ncSrc, /if\(!isNativeStrata\(launch\)&&!isPolyConfig\(launch\)&&Array\.isArray\(launch\.args\)\)/);
   assert.match(ncSrc, /else if\(isPolyConfig\(launch\)&&Array\.isArray\(launch\.args\)\)\{\s*launch\.args=withoutPromptCacheSpread\(launch\.args\);/);
 });
+
+test('readGGUF normalizes 4D trailing-1 padded tensor shapes and avoids false MTP detection on 52-layer Muse Glimmer', async () => {
+  const { readGGUF } = await import('../server/gguf.mjs');
+  const parts = [];
+  const pushU32 = v => { const b = Buffer.alloc(4); b.writeUInt32LE(v, 0); parts.push(b); };
+  const pushU64 = v => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(v), 0); parts.push(b); };
+  const pushStr = s => { const b = Buffer.from(s, 'utf8'); pushU64(b.length); parts.push(b); };
+  parts.push(Buffer.from('GGUF'));
+  pushU32(3);
+  pushU64(3); // tensors
+  pushU64(2); // kv
+  pushStr('general.architecture'); pushU32(8); pushStr('muse-glimmer');
+  pushStr('muse-glimmer.block_count'); pushU32(4); pushU32(52);
+  // 1) token_embd.weight [256, 4, 1, 1] Q8_0 (type 8, 32*34 -> 1024 elems = 1088 bytes, offset 0)
+  pushStr('token_embd.weight'); pushU32(4); pushU64(256); pushU64(4); pushU64(1); pushU64(1); pushU32(8); pushU64(0);
+  // 2) output_norm.weight [256, 1, 1, 1] F32 (type 0, 1024 bytes, offset 1088)
+  pushStr('output_norm.weight'); pushU32(4); pushU64(256); pushU64(1); pushU64(1); pushU64(1); pushU32(0); pushU64(1088);
+  // 3) blk.40.attn_q.weight [256, 2, 1, 1] IQ4_XS (type 23, 2 blocks * 136 = 272 bytes, offset 2112)
+  pushStr('blk.40.attn_q.weight'); pushU32(4); pushU64(256); pushU64(2); pushU64(1); pushU64(1); pushU32(23); pushU64(2112);
+  const head = Buffer.concat(parts);
+  const pad = (32 - (head.length % 32)) % 32;
+  const dir = mkdtempSync(join(tmpdir(), 'muse-4d-gguf-'));
+  try {
+    const file = join(dir, 'Muse-Glimmer-1.5-30B-Uncensored-IQ4_XS.gguf');
+    writeFileSync(file, Buffer.concat([head, Buffer.alloc(pad + 2112 + 272)]));
+    const info = readGGUF(file);
+    assert.equal(info.tokenEmbdType, 8);
+    assert.deepEqual(info.scalarTypes, [0]);
+    assert.deepEqual(info.matrixTypes, [23]);
+    assert.equal(info.hasMtpBlock, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

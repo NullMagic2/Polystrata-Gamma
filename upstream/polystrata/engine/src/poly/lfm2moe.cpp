@@ -129,15 +129,56 @@ int Lfm2Moe::widest() const { return n_head_ * head_dim_; }
 // The attention layers' caches, and each convolution layer's two past inputs in state_.  Under --kv q8_0 a row is
 // its codes and, in a second array, an fp16 scale a 32-value block (store_q8).
 void Lfm2Moe::alloc_caches() {
+    if (subquad_requested() && !subquad_on()) {
+        std::vector<SubQuadLayerDesc> sq;
+        for (int il = 0; il < (int) blocks_.size(); ++il)
+            if (runs(il) && blocks_[(size_t) il].attn)
+                sq.push_back({il, n_head_, n_kv_, head_dim_, head_dim_, 0.0f});
+        init_subquad(sq);
+    }
+    const bool sq = subquad_on();
+    const int sq_ring = sq ? subquad_ring() : 0;
+    const int score_ctx = sq ? std::min(opt_.max_context, std::max(sq_ring, 1)) : opt_.max_context;
     const size_t row = (size_t) n_kv_ * head_dim_;
     const size_t scales = (size_t) n_kv_ * (head_dim_ / 32) * sizeof(uint16_t);   // a q8_0 row's scales
     if (q8()) std::fprintf(stderr, "strata-poly: q8_0 KV cache: %zu bytes a row\n", row + scales);
     float* st = state_;
+    size_t rings = 0, codes = 0, all_scales = 0;
+    if (sq) {
+        for (int il = 0; il < (int) blocks_.size(); ++il) {
+            if (!runs(il) || !blocks_[(size_t) il].attn) continue;
+            if (q8()) {
+                codes += 2 * (size_t) sq_ring * row;
+                all_scales += 2 * (size_t) sq_ring * scales;
+            } else {
+                rings += 2 * (size_t) sq_ring * row;
+            }
+        }
+    }
+    uint8_t* rc = codes ? (uint8_t*) seq_alloc(codes, "the attention cache") : nullptr;
+    uint8_t* rs = all_scales ? (uint8_t*) seq_alloc(all_scales, "the attention cache") : nullptr;
+    uint16_t* kv = rings ? (uint16_t*) seq_alloc(rings * sizeof(uint16_t), "the attention cache") : nullptr;
     for (int il = 0; il < (int) blocks_.size(); ++il) {
         Block& B = blocks_[(size_t) il];
         if (!runs(il)) continue;
         if (B.attn) {
-            if (q8()) {
+            if (sq) {
+                if (q8()) {
+                    B.k_codes = (int8_t*) rc;
+                    rc += (size_t) sq_ring * row;
+                    B.k_scales = (uint16_t*) rs;
+                    rs += (size_t) sq_ring * scales;
+                    B.v_codes = (int8_t*) rc;
+                    rc += (size_t) sq_ring * row;
+                    B.v_scales = (uint16_t*) rs;
+                    rs += (size_t) sq_ring * scales;
+                } else {
+                    B.keys = kv;
+                    kv += (size_t) sq_ring * row;
+                    B.vals = kv;
+                    kv += (size_t) sq_ring * row;
+                }
+            } else if (q8()) {
                 B.k_codes = (int8_t*) kv_alloc(row, 1);
                 B.k_scales = (uint16_t*) kv_alloc(scales, 1);
                 B.v_codes = (int8_t*) kv_alloc(row, 1);
@@ -151,12 +192,15 @@ void Lfm2Moe::alloc_caches() {
             st += size_t(2) * n_embd_;
         }
     }
-    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * opt_.max_context), 1, (size_t) rows_);
+    chunk_ = (int) std::clamp<size_t>(kScoreFloats / ((size_t) n_head_ * score_ctx), 1, (size_t) rows_);
 }
 
 // Per-token buffers hold rows_ tokens, row after row.
 void Lfm2Moe::assign_scratch() {
     const size_t n = (size_t) rows_, heads = n * n_head_ * head_dim_, kv = n * n_kv_ * head_dim_;
+    const int score_ctx = subquad_on()
+                              ? std::min(opt_.max_context, std::max(subquad_ring(), 1))
+                              : opt_.max_context;
     proj_ = fbuf(n * 3 * n_embd_);
     cv_ = fbuf(n * n_embd_);
     qraw_ = fbuf(heads);
@@ -165,8 +209,8 @@ void Lfm2Moe::assign_scratch() {
     k_ = fbuf(kv);
     v_ = fbuf(kv);
     att_ = fbuf(heads);
-    score_n_ = std::max((size_t) chunk_ * n_head_ * opt_.max_context,
-                        attend_split_floats(chunk_, n_head_, opt_.max_context, head_dim_));
+    score_n_ = std::max((size_t) chunk_ * n_head_ * score_ctx,
+                        attend_split_floats(chunk_, n_head_, score_ctx, head_dim_));
     score_ = fbuf(score_n_);
     if (rows_ >= kStageRows) awork_ = fbuf(heads + heads / 2 + 1 + 3 * n * n_head_);   // a prompt batch's attention
     if (rows_ >= kStageRows && q8()) {
@@ -187,12 +231,14 @@ void Lfm2Moe::save_layer(int il, int64_t, uint8_t* dst) {
 // The attention layers' rows of the whole context.  Under --kv q8_0 a row is its codes and, in a second array, a
 // scale every 32 of them; the two are saved one after the other on each side, as Flint's full layers' are.
 size_t Lfm2Moe::card_row_bytes() const {
+    if (subquad_on()) return 0;
     const size_t code_row = (size_t) n_kv_ * head_dim_ * (q8() ? 1 : sizeof(uint16_t));
     const size_t scale_row = q8() ? (size_t) n_kv_ * (head_dim_ / 32) * sizeof(uint16_t) : 0;
     return (size_t) n_attn_ * 2 * (code_row + scale_row);
 }
 
 void Lfm2Moe::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
+    if (subquad_on()) { ck(cudaStreamSynchronize(cs(st_)), "save rows"); return; }
     if (first < 0 || n < 0 || first + n > opt_.max_context)
         throw std::logic_error("save_rows: the rows are outside the context");
     ck(cudaStreamSynchronize(cs(st_)), "save rows");
@@ -221,6 +267,7 @@ void Lfm2Moe::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
 }
 
 void Lfm2Moe::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
+    if (subquad_on()) return;
     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
         throw std::logic_error("load_rows: the rows are outside what was saved");
     cover(first + n);
@@ -290,7 +337,11 @@ void Lfm2Moe::conv(Block& B, int n) {
 // The attention: queries and keys normed a head and turned by the position, the keys and values into the caches.
 void Lfm2Moe::attn(Block& B, int64_t pos, int n) {
     if (rows_of_) return attn_rows(B, n);
-    const long long* at = recording_ ? at_ : nullptr;   // a recorded launch: the tokens from what at_ holds
+    const int il = (int) (&B - blocks_.data());
+    const int sq_slot = subquad_on() ? subquad_slot(il) : -1;
+    const int rlen = sq_slot >= 0 ? subquad_ring() : 0;
+    const int window = sq_slot >= 0 ? subquad_window_at(pos + n) : 0;
+    const long long* at = recording_ ? at_ : nullptr;
     lin(B.wq, xn_, qraw_, n, xq_);
     head_norm_rope(qraw_, head_dim_, fp(B.q_norm), q_, head_dim_, n_head_, n_rot_, theta_scale_, pos, n, rms_eps_, st_,
                    nullptr, nullptr, 1, at ? at + 1 : nullptr);
@@ -299,43 +350,61 @@ void Lfm2Moe::attn(Block& B, int64_t pos, int n) {
                    nullptr, nullptr, 1, at ? at + 1 : nullptr);
     lin(B.wv, xn_, v_, n, xq_);
     const bool is_q8 = q8();
+    const int width = n_kv_ * head_dim_;
     if (is_q8) {
-        const int width = n_kv_ * head_dim_;
         if (at) {
-            store_q8_at(k_, B.k_codes, B.k_scales, width, at, n, 0, st_);
-            store_q8_at(v_, B.v_codes, B.v_scales, width, at, n, 0, st_);
-        } else {
+            store_q8_at(k_, B.k_codes, B.k_scales, width, at, n, rlen, st_);
+            store_q8_at(v_, B.v_codes, B.v_scales, width, at, n, rlen, st_);
+        } else if (rlen <= 0) {
             store_q8(k_, B.k_codes, B.k_scales, width, pos, n, st_);
             store_q8(v_, B.v_codes, B.v_scales, width, pos, n, st_);
+        } else {
+            for (int off = 0; off < n;) {
+                const int p0 = (int) ((pos + off) % rlen), head = std::min(n - off, rlen - p0);
+                store_q8(k_ + (size_t) off * width, B.k_codes, B.k_scales, width, p0, head, st_);
+                store_q8(v_ + (size_t) off * width, B.v_codes, B.v_scales, width, p0, head, st_);
+                off += head;
+            }
         }
     } else if (at) {
-        store_f16_at(k_, B.keys, n_kv_ * head_dim_, at, n, 0, st_);
-        store_f16_at(v_, B.vals, n_kv_ * head_dim_, at, n, 0, st_);
+        store_f16_at(k_, B.keys, width, at, n, rlen, st_);
+        store_f16_at(v_, B.vals, width, at, n, rlen, st_);
+    } else if (rlen <= 0) {
+        store_f16(k_, B.keys, width, pos, n, st_);
+        store_f16(v_, B.vals, width, pos, n, st_);
     } else {
-        store_f16(k_, B.keys, n_kv_ * head_dim_, pos, n, st_);
-        store_f16(v_, B.vals, n_kv_ * head_dim_, pos, n, st_);
+        for (int off = 0; off < n;) {
+            const int p0 = (int) ((pos + off) % rlen), head = std::min(n - off, rlen - p0);
+            store_f16(k_ + (size_t) off * width, B.keys, width, p0, head, st_);
+            store_f16(v_ + (size_t) off * width, B.vals, width, p0, head, st_);
+            off += head;
+        }
     }
+    if (sq_slot >= 0) subquad_append_d2h(bound_, sq_slot, pos, n, k_, width, v_, width);
     const float scale = 1.f / std::sqrt((float) head_dim_);
+    float* near_ml = (sq_slot >= 0 && pos + n > window) ? subquad_near_ml() : nullptr;
     const Kvq8 kq = is_q8 ? Kvq8{B.k_codes, B.k_scales} : Kvq8{},
                 vq = is_q8 ? Kvq8{B.v_codes, B.v_scales} : Kvq8{};
-    // a prompt batch through cuBLAS; a few tokens with the kernels that give a token the same bits in any company.
-    // Under q8 each block of K and V the prompt batch's products read is dequantized into q8w_ (kwork then vwork)
     if (n >= kStageRows) {
         uint16_t* kw = is_q8 ? (uint16_t*) q8w_ : nullptr;
         uint16_t* vw = is_q8 ? kw + work_halves_ : nullptr;
         attend_batch(blas_, q_, is_q8 ? nullptr : B.keys, is_q8 ? nullptr : B.vals, pos, n, score_,
-                     (size_t) chunk_ * n_head_ * opt_.max_context, awork_, att_, head_dim_, n_head_, n_kv_, scale, st_,
-                     0, 0, false, kq, vq, kw, vw, is_q8 ? work_halves_ : 0);
+                     score_n_, awork_, att_, head_dim_, n_head_, n_kv_, scale, st_,
+                     window, rlen, false, kq, vq, kw, vw, is_q8 ? work_halves_ : 0, nullptr, near_ml);
     } else {
         attend(q_, is_q8 ? nullptr : B.keys, is_q8 ? nullptr : B.vals, pos, n, score_, chunk_, att_, head_dim_, n_head_,
-               n_kv_, scale, st_, 0, 0, false, at, at ? room(n) : 0, score_n_, kq, vq);
+               n_kv_, scale, st_, window, rlen, false, at,
+               !at ? 0 : window > 0 ? std::min(window + n - 1, opt_.max_context) : room(n), score_n_, kq, vq,
+               nullptr, 0, near_ml);
     }
+    if (near_ml) subquad_merge_far(bound_, sq_slot, pos, n, n_head_, head_dim_, head_dim_, scale, q_, att_, near_ml);
     lin(B.wo, att_, ao_, n);
 }
 
-// step()'s rows, each of its own sequence: the products for all of them at once, and a row at a time the turn (it
-// takes one position and counts on from it), the stored keys and values and the attention, in the row's sequence.
 void Lfm2Moe::attn_rows(Block& B, int n) {
+    const int il = (int) (&B - blocks_.data());
+    const int sq_slot = subquad_on() ? subquad_slot(il) : -1;
+    const int rlen = sq_slot >= 0 ? subquad_ring() : 0;
     lin(B.wq, xn_, qraw_, n, xq_);
     lin(B.wk, xn_, kraw_, n, xq_);
     lin(B.wv, xn_, v_, n, xq_);
@@ -343,9 +412,7 @@ void Lfm2Moe::attn_rows(Block& B, int n) {
     const size_t kv = (size_t) n_kv_ * head_dim_, hq = (size_t) n_head_ * head_dim_;
     const bool is_q8 = q8();
 #if !defined(STRATA_GPU_METAL)
-    // an fp16 cache: every row's turn, store and attention in one launch a kernel, when attend_seqs() has the
-    // launches attend() runs for a row alone
-    if (!is_q8 && n <= RowHalves::kMax) {
+    if (!is_q8 && sq_slot < 0 && n <= RowHalves::kMax) {
         RowHalves keys, vals;
         AttnSeqs seqs;
         seqs.f16 = true;
@@ -382,6 +449,7 @@ void Lfm2Moe::attn_rows(Block& B, int n) {
 #endif
     for (int i = 0; i < n; ++i) {
         const Row& r = rows_of_[i];
+        const int window = sq_slot >= 0 ? subquad_window_at(r.pos + 1) : 0;
         const long long* ai = at_ + 2 * i;
         head_norm_rope(qraw_ + i * hq, head_dim_, fp(B.q_norm), q_ + i * hq, head_dim_, n_head_, n_rot_, theta_scale_, 0,
                        1, rms_eps_, st_, nullptr, nullptr, 1, ai + 1);
@@ -393,26 +461,34 @@ void Lfm2Moe::attn_rows(Block& B, int n) {
         if (is_q8) {
             kq = {(int8_t*) seq_buf(r.seq, B.k_codes), (uint16_t*) seq_buf(r.seq, B.k_scales)};
             vq = {(int8_t*) seq_buf(r.seq, B.v_codes), (uint16_t*) seq_buf(r.seq, B.v_scales)};
-            store_q8_at(k_ + i * kv, (int8_t*) kq.codes, (uint16_t*) kq.scales, (int) kv, ai, 1, 0, st_);
-            store_q8_at(v_ + i * kv, (int8_t*) vq.codes, (uint16_t*) vq.scales, (int) kv, ai, 1, 0, st_);
+            store_q8_at(k_ + i * kv, (int8_t*) kq.codes, (uint16_t*) kq.scales, (int) kv, ai, 1, rlen, st_);
+            store_q8_at(v_ + i * kv, (int8_t*) vq.codes, (uint16_t*) vq.scales, (int) kv, ai, 1, rlen, st_);
         } else {
             kc = (uint16_t*) seq_buf(r.seq, B.keys);
             vc = (uint16_t*) seq_buf(r.seq, B.vals);
-            store_f16_at(k_ + i * kv, kc, (int) kv, ai, 1, 0, st_);
-            store_f16_at(v_ + i * kv, vc, (int) kv, ai, 1, 0, st_);
+            store_f16_at(k_ + i * kv, kc, (int) kv, ai, 1, rlen, st_);
+            store_f16_at(v_ + i * kv, vc, (int) kv, ai, 1, rlen, st_);
         }
+        if (sq_slot >= 0) subquad_append_d2h(r.seq, sq_slot, r.pos, 1, k_ + i * kv, (int) kv, v_ + i * kv, (int) kv);
         const int64_t keep = pos_;
         pos_ = r.pos;
-        const int sized = room(1);
+        const int sized = window > 0 ? std::min(window, opt_.max_context) : room(1);
         pos_ = keep;
-        attend(q_ + i * hq, kc, vc, r.pos, 1, score_, chunk_, att_ + i * hq, head_dim_, n_head_, n_kv_, scale, st_, 0, 0,
-               false, ai, sized, score_n_, kq, vq);
+        float* near_ml = (sq_slot >= 0 && r.pos + 1 > window) ? subquad_near_ml() : nullptr;
+        attend(q_ + i * hq, kc, vc, r.pos, 1, score_, chunk_, att_ + i * hq, head_dim_, n_head_, n_kv_, scale, st_,
+               window, rlen, false, ai, sized, score_n_, kq, vq, nullptr, 0, near_ml);
+        if (near_ml) subquad_merge_far(r.seq, sq_slot, r.pos, 1, n_head_, head_dim_, head_dim_, scale,
+                                       q_ + i * hq, att_ + i * hq, near_ml);
     }
     lin(B.wo, att_, ao_, n);
 }
 
 // The recordings of an attention layer's head are numbered by the rows they are sized for.
-int Lfm2Moe::head_key(int il, int n) const { return blocks_[(size_t) il].attn ? room_key(n) : 0; }
+int Lfm2Moe::head_key(int il, int n) const {
+    if (!blocks_[(size_t) il].attn) return 0;
+    if (subquad_on()) return (pos_ + n > subquad_window_at(pos_ + n)) ? 31 : room_key(n);
+    return room_key(n);
+}
 
 void Lfm2Moe::dense_ffn(Block& B, int il, int n) {
     lin(B.ffn_gate, xn_, g_, n, xq_);

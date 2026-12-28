@@ -648,6 +648,8 @@ struct Session {
     int most;                             // the tokens of a window at most; 1: no guesses
     bool look;                            // guess from repeats
     strata::spec::SuffixDrafter repeats;
+    std::vector<int32_t> repeats_synced;
+    strata::poly::ContextSuffixAutomaton sam;
     strata::spec::DraftPolicy policy;
     Guesses guesses;                      // whether the block is asked in a round, and for how many (guesses.hpp)
     // --partial-window: the window tokens the block's guesses may fill, from 2 up while they are right (wide_cap.hpp).
@@ -1125,12 +1127,23 @@ struct Session {
             const char* v = std::getenv("STRATA_POLY_OMNI_TREE");
             return !(v != nullptr && v[0] == '0');
         }();
-        strata::poly::ContextSuffixAutomaton sam;
         if (look) {
-            repeats.reset();
-            repeats.append(history.data(), history.size());
+            const size_t prev_n = repeats_synced.size();
+            const bool prefix_ok =
+                history.size() >= prev_n &&
+                (prev_n == 0 || std::memcmp(repeats_synced.data(), history.data(), prev_n * sizeof(int32_t)) == 0);
+            if (prefix_ok) {
+                if (history.size() > prev_n) {
+                    repeats.append(history.data() + prev_n, history.size() - prev_n);
+                    repeats_synced.insert(repeats_synced.end(), history.begin() + (ptrdiff_t) prev_n, history.end());
+                }
+            } else {
+                repeats.reset();
+                repeats.append(history.data(), history.size());
+                repeats_synced = history;
+            }
         }
-        if (omni_tree_on && most > 1) sam.feed(history.data(), (int) history.size());
+        if (omni_tree_on && most > 1) sam.sync_to(history.data(), (int) history.size());
         const auto pick = [&](const float* logits) {
             picked_from = logits;
             if (follow && r.produced < (int64_t) follow->size()) return (*follow)[(size_t) r.produced];
@@ -1147,7 +1160,10 @@ struct Session {
             ++r.produced;
             flush_decode_window(false);
             history.push_back(t);
-            if (look) repeats.append(t);
+            if (look) {
+                repeats.append(t);
+                repeats_synced.push_back(t);
+            }
             if (omni_tree_on && most > 1) sam.push(t);
             if (is_eos(t)) r.finish = "stop";
             else if (stop.load()) r.finish = "cancel";
@@ -2840,6 +2856,7 @@ int serve(Session& ss) {
                     strata::poly::checkpoint_dtype_name(engine.checkpoint_dtype()), ss.flags.o.park_checkpoints,
                     ss.conv_cache_disk_mib);
     }
+    std::printf(" attention=%s subquad=%d", engine.attention_mode().c_str(), engine.has_subquad() ? 1 : 0);
     std::printf("\n");
     std::printf("READY %d stop\n", engine.max_context());
     std::fflush(stdout);
@@ -5161,6 +5178,21 @@ int main(int argc, char** argv) {
         else if (a == "--no-graphs") o.graphs = false;
         else if (a == "--kv-whole") o.kv_grow = false;
         else if (a == "--kv-resident") o.kv_resident = std::atoi(val());
+        else if (a == "--attention") o.attention_mode = val();
+        else if (a.rfind("--attention=", 0) == 0) o.attention_mode = a.substr(12);
+        else if (a == "--subquad") o.attention_mode = "subquadratic";
+        else if (a == "--full-attention") o.attention_mode = "standard";
+        else if (a == "--subquad-top-k") o.subquad_top_k = std::atoi(val());
+        else if (a == "--subquad-window") o.subquad_local_window = std::atoi(val());
+        else if (a == "--subquad-min-seq") {
+#ifdef _WIN32
+            _putenv_s("STRATA_SUBQUAD_MIN_SEQ", val());
+#else
+            setenv("STRATA_SUBQUAD_MIN_SEQ", val(), 1);
+#endif
+        }
+        else if (a == "--subquad-kv-quant") o.subquad_kv_quant = val();
+        else if (a == "--subquad-indexer") o.subquad_indexer = val();
         else if (a == "--kv-block-cache") {   // a switch; the size is optional: --kv-block-cache or --kv-block-cache 8192
             o.kv_block_cache = kDefaultBlockCache;
             if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') o.kv_block_cache = std::atoi(argv[++i]);
@@ -5605,6 +5637,41 @@ int main(int argc, char** argv) {
         o.freeze_experts = true;
         o.cpu_share = 0;
     }
+    {
+        std::string am = o.attention_mode;
+        for (char& c : am) c = (char) std::tolower((unsigned char) c);
+        if (am.empty() || am == "auto" || am == "default") {
+            o.attention_mode = "auto";
+        } else if (am == "standard" || am == "full" || am == "dense") {
+            o.attention_mode = "standard";
+        } else if (am == "subquadratic" || am == "subquad" || am == "s2") {
+            o.attention_mode = "subquadratic";
+        } else {
+            std::fprintf(stderr, "strata-poly: --attention %s: expected auto, standard, or subquadratic\n",
+                         o.attention_mode.c_str());
+            return 2;
+        }
+    }
+    if (o.attention_mode == "subquadratic") {
+        // SubQuad S2 maintains its own GPU near-field ring + Rust demand-paged host slab.
+        o.kv_block_cache = 0;
+        kv_block_stage_arg = -1;
+        o.kv_stage_above = 0;
+        o.kv_resident = 0;
+        o.basinkv = false;
+        o.basinkv_qsa = false;
+        o.basinkv_pool_mib = 0;
+        cache.o.checkpoints = 0;
+        cache.o.park_mib = 0;
+        cache.o.park_slots = 0;
+        cache.park_auto = false;
+        cache.o.auto_prefix_mib = 0;
+        cache.shared_prefix_dir.clear();
+        cache.conv_cache_dir.clear();
+        cache.o.disk_dir.clear();
+        cache.o.disk_mib = 0;
+        cache.conv_cache_disk_mib = 0;
+    }
     if (o.kv_block_cache > 0 || kv_block_stage_arg >= 0) {
         // The block cache has its own ring, like --basinkv has its own hot slab: --kv-resident keeps its meaning, so the two
         // are not combined.
@@ -5702,9 +5769,14 @@ int main(int argc, char** argv) {
         const Clock::time_point t0 = Clock::now();
         loaded = Engine::open(o);
         Engine& engine = *loaded;
-        std::fprintf(stderr, "strata-poly: loaded in %.1f s; %d of %d routed experts in VRAM (%.1f GiB), %d CPU threads\n",
-                     ms_since(t0) / 1000.0, engine.cached_experts(), engine.total_experts(), engine.cached_gib(),
-                     engine.threads());
+        if (engine.total_experts() > 0) {
+            std::fprintf(stderr, "strata-poly: loaded in %.1f s; %d of %d routed experts in VRAM (%.1f GiB), %d CPU threads\n",
+                         ms_since(t0) / 1000.0, engine.cached_experts(), engine.total_experts(), engine.cached_gib(),
+                         engine.threads());
+        } else {
+            std::fprintf(stderr, "strata-poly: loaded in %.1f s; dense model in VRAM (no MoE routed experts), %d CPU threads\n",
+                         ms_since(t0) / 1000.0, engine.threads());
+        }
         if (engine.ram_experts_mib() >= 0) {
             if (engine.pool_uncached()) {
                 std::fprintf(stderr,

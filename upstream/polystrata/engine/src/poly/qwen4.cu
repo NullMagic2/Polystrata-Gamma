@@ -45,16 +45,54 @@ void launched(const char* what) {
 
 __device__ __forceinline__ float q4_sigmoid(float x) { return 1.0f / (1.0f + expf(-x)); }
 
+__device__ __forceinline__ int q4_xor_lane_i(int v, int offset) {
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
+    defined(__gfx1150__) || defined(__gfx1151__)
+    if (offset == 1) return __builtin_amdgcn_mov_dpp(v, 0xB1, 0xF, 0xF, false);
+    if (offset == 2) return __builtin_amdgcn_mov_dpp(v, 0x4E, 0xF, 0xF, false);
+    if (offset == 4) return __builtin_amdgcn_update_dpp(v, v, 0x164, 0xF, 0xF, false);
+    if (offset == 8) return __builtin_amdgcn_update_dpp(v, v, 0x168, 0xF, 0xF, false);
+    if (offset == 16) return __builtin_amdgcn_permlanex16(v, v, 0x76543210u, 0xFEDCBA98u, false, false);
+    return __shfl_xor_sync(0xffffffffu, v, offset, WARP);
+#else
+    return __shfl_xor_sync(0xffffffffu, v, offset, WARP);
+#endif
+}
+
+__device__ __forceinline__ float q4_xor_lane_f(float v, int offset) {
+    return __int_as_float(q4_xor_lane_i(__float_as_int(v), offset));
+}
+
 __device__ __forceinline__ float warp_sum(float v) {
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
+    defined(__gfx1150__) || defined(__gfx1151__)
+    v += q4_xor_lane_f(v, 1);
+    v += q4_xor_lane_f(v, 2);
+    v += q4_xor_lane_f(v, 4);
+    v += q4_xor_lane_f(v, 8);
+    v += q4_xor_lane_f(v, 16);
+    return v;
+#else
 #pragma unroll
     for (int o = WARP / 2; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o, WARP);
     return v;
+#endif
 }
 
 __device__ __forceinline__ float warp_max(float v) {
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
+    defined(__gfx1150__) || defined(__gfx1151__)
+    v = fmaxf(v, q4_xor_lane_f(v, 1));
+    v = fmaxf(v, q4_xor_lane_f(v, 2));
+    v = fmaxf(v, q4_xor_lane_f(v, 4));
+    v = fmaxf(v, q4_xor_lane_f(v, 8));
+    v = fmaxf(v, q4_xor_lane_f(v, 16));
+    return v;
+#else
 #pragma unroll
     for (int o = WARP / 2; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o, WARP));
     return v;
+#endif
 }
 
 __device__ __forceinline__ float block_sum_128(float v, float* part) {
@@ -159,24 +197,34 @@ bool q4_device_sm80() {
 bool q4_gr_fast_active() noexcept {
     const int ov = g_gr_fast_override.load(std::memory_order_relaxed);
     if (ov >= 0) return ov != 0;
-    static const bool env_on = [] {
+    static const int env_mode = [] {
         const char* v = std::getenv("STRATA_POLY_GR_FAST");
-        if (v != nullptr && v[0] != '\0') return v[0] != '0';
-#if !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_USE_HIP)
-        // Low-SM CUDA GPUs (e.g. 26-SM RTX 5060 Laptop) gain +10.9% on AR with 0-ULP parity;
-        // high-SM GPUs (SM >= 64, e.g. 114-SM RTX 4090 D) use GR_FUSED instead (-21% MTP if GR_FAST forced).
-        const int sm = q4_device_sm_count();
-        return sm > 0 && sm < 64;
-#else
-        return false;
-#endif
+        if (v != nullptr && v[0] != '\0') return v[0] != '0' ? 1 : 0;
+        return -1;
     }();
-    return env_on;
+    if (env_mode >= 0) return env_mode != 0;
+#if !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_USE_HIP)
+    // Low-SM CUDA GPUs (e.g. 26-SM RTX 5060 Laptop) gain +10.9% on AR with 0-ULP parity;
+    // high-SM GPUs (SM >= 64, e.g. 114-SM RTX 4090 D) use GR_FUSED instead (-21% MTP if GR_FAST forced).
+    const int sm = q4_device_sm_count();
+    return sm > 0 && sm < 64;
+#else
+    // On AMD RDNA HIP GPUs, inline-quant fence-free GR eliminates 160 __threadfence()+atomics
+    // and 80 q4_gr_quant_lo_pdl launches per token (opt-out via STRATA_POLY_GR_FAST=0).
+    return true;
+#endif
 }
 
 __device__ __forceinline__ int load_int_b2(const void* x, int i32) {
+#if defined(__HIPCC__)
+    // RDNA2/3/3.5/4 supports native 2-byte-aligned 32-bit global/flat loads in a single instruction.
+    int v;
+    __builtin_memcpy(&v, reinterpret_cast<const uint16_t*>(x) + 2 * i32, sizeof(v));
+    return v;
+#else
     const uint16_t* x16 = reinterpret_cast<const uint16_t*>(x);
     return (int) ((uint32_t) x16[2 * i32 + 0] | ((uint32_t) x16[2 * i32 + 1] << 16));
+#endif
 }
 
 __device__ __forceinline__ void q4_k_scale_min(const uint8_t* scales8, int bq8_offset, uint16_t aux[2]) {

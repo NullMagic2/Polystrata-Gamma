@@ -49,6 +49,10 @@ struct MetaValue;
 class GgufFile;
 }
 
+extern "C" {
+struct SubQuadEngine;
+}
+
 namespace strata::poly {
 
 class Shards;
@@ -305,6 +309,11 @@ struct Options {
     bool all_logits = false;      ///< size wlogits_ / Mmq::work for sliced eval_all_logits()
     bool hc_fp8 = false;          ///< opt-in Qwen4 row-scaled FP8 E4M3 Hyper-Connection rows (--hc-fp8 / STRATA_POLY_HC_FP8=1)
     std::vector<int> stage_vram_pool_mib; ///< optional per-stage VRAM pool caps (MiB) for --layer-split elastic KV
+    std::string attention_mode = "auto";      ///< --attention auto|standard|subquadratic
+    int subquad_top_k = 4096;                 ///< --subquad-top-k N: max far-field tokens routed per query (sublinear O(sqrt(L)) up to N)
+    int subquad_local_window = 1024;          ///< --subquad-window N: fixed-size recent-token cache in VRAM ring
+    std::string subquad_kv_quant = "auto";    ///< --subquad-kv-quant auto|fp16|int8|wht_int4
+    std::string subquad_indexer;              ///< --subquad-indexer PATH: optional distilled Visit indexer .safetensors
 };
 
 /// A thing a model's file may call by other names than the engine does: converters differ.
@@ -394,7 +403,7 @@ int most_likely(const float* logits, int n);
 /// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
 /// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
 /// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
-constexpr uint32_t kPolyEngineAbiRev = 26;
+constexpr uint32_t kPolyEngineAbiRev = 27;
 
 struct PolyOptionsAbiLayout {
     size_t opt_size;
@@ -875,8 +884,43 @@ public:
     /// Opt-in paged BasinKV: promise the blocks that saving rows [0, end) of the bound sequence may take (a pad
     /// of the MTP layer, a tail flush); false when the pool cannot give them. Default: nothing to promise.
     virtual bool prepare_save_rows(int64_t end) { (void) end; return true; }
+    const std::string& attention_mode() const noexcept { return opt_.attention_mode; }
+    bool has_subquad() const noexcept { return subquad_ != nullptr || (next_ && next_->has_subquad()); }
 
 protected:
+    struct SubQuadLayerDesc {
+        int il = 0;
+        int n_head = 0;
+        int n_kv = 0;
+        int k_dim = 0;
+        int v_dim = 0;
+        float softcap = 0.0f;
+        bool is_draft = false;
+    };
+    bool subquad_requested() const noexcept { return opt_.attention_mode == "subquadratic"; }
+    bool standard_attention_requested() const noexcept { return opt_.attention_mode == "standard"; }
+    bool subquad_on() const noexcept { return subquad_ != nullptr; }
+    int subquad_window() const noexcept { return subquad_window_; }
+    int subquad_window_at(int64_t end_pos) const noexcept;
+    int subquad_ring() const noexcept { return subquad_ring_; }
+    int subquad_slot(int key) const noexcept {
+        return (key >= 0 && (size_t) key < subquad_slot_of_.size()) ? subquad_slot_of_[(size_t) key] : -1;
+    }
+    float* subquad_near_ml() noexcept { return d_subquad_ml_; }
+    void init_subquad(const std::vector<SubQuadLayerDesc>& layers, int min_local_window = 0);
+    void destroy_subquad() noexcept;
+    void subquad_truncate_trunk(int seq_id, int64_t new_len) noexcept;
+    void subquad_truncate_draft(int seq_id, int64_t new_len) noexcept;
+    void subquad_append_d2h(int seq_id, int sq_layer, int64_t pos, int n,
+                            const float* d_k, int k_stride, const float* d_v, int v_stride);
+    void subquad_merge_far(int seq_id, int sq_layer, int64_t pos, int n,
+                           int n_head, int k_dim, int v_dim, float scale,
+                           const float* d_q, float* d_near_out, float* d_near_ml,
+                           bool is_draft_call = false);
+    void subquad_finish_inkling(int seq_id, int sq_layer, int64_t pos, int n,
+                                int n_head, int dim, float scale,
+                                const float* d_q, const float* d_sink, const float* d_gate,
+                                float* d_unnorm_near_out, const float* d_near_ml);
     /// Verifies that the caller's translation unit agrees with engine.cpp on Options/Engine sizes and key offsets.
     void check_tu_abi(const char* tu_name) const;
     // ---- what an architecture supplies ----
@@ -2698,6 +2742,23 @@ protected:
     void fold_stage_use_and_rank(int written);
     StageKvCeiling kv_ceiling_card(int stage_idx, int64_t cap_tokens = -1) const;
     const Engine* stage_at(int stage) const;
+
+    // Rust SubQuad S2 subquadratic attention engine + pageable host / near-field merge buffers.
+    SubQuadEngine* subquad_ = nullptr;
+    int subquad_window_ = 0;
+    int subquad_ring_ = 0;
+    std::vector<int> subquad_slot_of_;
+    float* d_subquad_ml_ = nullptr;
+    float* d_subquad_far_ = nullptr;
+    std::vector<float> h_subquad_q_;
+    std::vector<float> h_subquad_k_;
+    std::vector<float> h_subquad_v_;
+    std::vector<float> h_subquad_out_;
+    std::vector<float> h_subquad_lse_;
+    std::vector<float> h_subquad_ml_;
+    std::vector<float> h_subquad_sink_;
+    std::vector<float> h_subquad_gate_;
+    std::vector<float> h_subquad_near_;
 
 private:
     void activate_cold_pool(size_t slots, size_t alloc_bytes,
