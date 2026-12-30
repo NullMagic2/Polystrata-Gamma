@@ -111,12 +111,17 @@ export function projectTools(options) {
     if (m.role === 'user' && m.source?.kind === 'user' && m.source.rpcId?.startsWith('req-tools-')) {
       hadToolsTurn = true;
     }
+    if (m.source?.kind === 'ram-rag-checkpoint' || m.source?.kind === 'compaction') {
+      hadToolsTurn = true;
+    }
     if (m.role === 'assistant' && Array.isArray(m.content)) {
       for (const part of m.content) {
         if (part.type !== 'tool-call') continue;
-        if (direct(part.name) && available.has(group(part.name))) selected.add(group(part.name));
-        if (part.name !== loader.name) continue;
-        try { calls.set(part.id, JSON.parse(part.arguments).group); } catch { /* malformed call */ }
+        if (part.name === loader.name) {
+          try { calls.set(part.id, JSON.parse(part.arguments).group); } catch { /* malformed call */ }
+          continue;
+        }
+        if (available.has(group(part.name))) selected.add(group(part.name));
       }
     }
     if (m.role === 'tool' && !m.isError) {

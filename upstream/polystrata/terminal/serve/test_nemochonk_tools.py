@@ -172,6 +172,138 @@ class NemoTools(unittest.TestCase):
             evs = parser.feed('[TOOL_CALLS]todo[ARGS]{"list": ["a", "b"}') + parser.finish(reason)
             self.assertEqual([e.call for e in evs if e.kind == "tool_call"], [])
 
+    def test_unbracketed_list_and_trailing_comma_repair(self):
+        search_tool = {
+            "name": "web_search",
+            "description": "Search the web",
+            "parameters": {
+                "type": "object",
+                "properties": {"queries": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}},
+            },
+        }
+        cases = (
+            (
+                r'[TOOL_CALLS]web_search[ARGS]{"queries": "\"if the lion is brave\" \"communicative\" Aristotle", "\"large extremities\" \"lion\" Aristotle"}',
+                {"queries": ['"if the lion is brave" "communicative" Aristotle', '"large extremities" "lion" Aristotle']},
+            ),
+            (
+                '[TOOL_CALLS]web_search[ARGS]{"queries": "first", "second", "limit": 5}',
+                {"queries": ["first", "second"], "limit": 5},
+            ),
+            (
+                '[TOOL_CALLS]web_search[ARGS]{"queries": ["first", "second"], "third"}',
+                {"queries": ["first", "second", "third"]},
+            ),
+            (
+                '[TOOL_CALLS]web_search[ARGS]{"queries": ["first", "second"],}',
+                {"queries": ["first", "second"]},
+            ),
+        )
+        for text, expected in cases:
+            for after, extra_calls in (("", []), (CALL, [("lookup", {"key": "apple"})])):
+                full = text + after
+                for step in (1, 3, 7, len(full)):
+                    with self.subTest(text=text, after=after, step=step):
+                        parser = NemoChonkOutputParser(tools=[LOOKUP, search_tool], declared_only=True, stream_tools=True)
+                        evs = []
+                        for i in range(0, len(full), step):
+                            evs.extend(parser.feed(full[i:i + step]))
+                        evs.extend(parser.finish("stop"))
+                        calls = [(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"]
+                        content = "".join(e.text for e in evs if e.kind == "content")
+                        self.assertEqual(calls, [("web_search", expected), *extra_calls])
+                        self.assertEqual(content, "")
+
+        # Broken outer object or missing key must NOT be repaired and must NOT swallow a following valid call.
+        for bad in (
+            '{"queries": "a", "b"}, "limit": 5}',
+            '{"a", "b"}',
+            '{"queries": "a", NaN}',
+        ):
+            full = "[TOOL_CALLS]web_search[ARGS]" + bad + CALL + " done"
+            for step in (1, 5, len(full)):
+                with self.subTest(bad=bad, step=step):
+                    parser = NemoChonkOutputParser(tools=[LOOKUP, search_tool], declared_only=True, stream_tools=True)
+                    evs = []
+                    for i in range(0, len(full), step):
+                        evs.extend(parser.feed(full[i:i + step]))
+                    evs.extend(parser.finish("stop"))
+                    calls = [(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"]
+                    content = "".join(e.text for e in evs if e.kind == "content")
+                    self.assertEqual(calls, [("lookup", {"key": "apple"})])
+                    self.assertEqual(content, "[TOOL_CALLS]web_search[ARGS]" + bad + " done")
+
+        # Truncated replies must not guess a repair.
+        for reason in ("length", "cancel"):
+            parser = NemoChonkOutputParser(tools=[LOOKUP, search_tool], declared_only=True, stream_tools=True)
+            evs = parser.feed('[TOOL_CALLS]web_search[ARGS]{"queries": "a", "b"}') + parser.finish(reason)
+            self.assertEqual([e.call for e in evs if e.kind == "tool_call"], [])
+
+    def test_stray_scalar_quote_and_call_id_repair(self):
+        recall_tool = {
+            "name": "context_recall",
+            "description": "Recall archived context chunk",
+            "parameters": {"type": "object", "properties": {"chunk_id": {"type": "integer"}}},
+        }
+        # Exact real-world failure: stray `"` after `290` previously flipped in_str=True and swallowed
+        # both following parallel calls into leaked text.
+        parallel = (
+            '[TOOL_CALLS]context_recall[ARGS]{"chunk_id": 290"}'
+            '[TOOL_CALLS]context_recall[ARGS]{"chunk_id": 291}'
+            '[TOOL_CALLS]context_recall[ARGS]{"chunk_id": 223}'
+        )
+        for step in (1, 3, 7, len(parallel)):
+            with self.subTest(parallel_step=step):
+                parser = NemoChonkOutputParser(tools=[LOOKUP, recall_tool], declared_only=True, stream_tools=True)
+                evs = []
+                for i in range(0, len(parallel), step):
+                    evs.extend(parser.feed(parallel[i:i + step]))
+                evs.extend(parser.finish("stop"))
+                calls = [(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"]
+                content = "".join(e.text for e in evs if e.kind == "content")
+                self.assertEqual(calls, [
+                    ("context_recall", {"chunk_id": 290}),
+                    ("context_recall", {"chunk_id": 291}),
+                    ("context_recall", {"chunk_id": 223}),
+                ])
+                self.assertEqual(content, "")
+
+        # Standalone scalar stray quotes (int, float, bool, null) and optional [CALL_ID] token.
+        singles = (
+            ('[TOOL_CALLS]context_recall[ARGS]{"chunk_id": 223"}', ("context_recall", {"chunk_id": 223})),
+            ('[TOOL_CALLS]context_recall[ARGS]{"chunk_id": -1.5", "ok": true", "none": null"}',
+             ("context_recall", {"chunk_id": -1.5, "ok": True, "none": None})),
+            ('[TOOL_CALLS]lookup[CALL_ID]abc123456[ARGS]{"key": "apple"}', ("lookup", {"key": "apple"})),
+        )
+        for text, expected in singles:
+            for step in (1, 5, len(text)):
+                with self.subTest(text=text, step=step):
+                    parser = NemoChonkOutputParser(tools=[LOOKUP, recall_tool], declared_only=True, stream_tools=True)
+                    evs = []
+                    for i in range(0, len(text), step):
+                        evs.extend(parser.feed(text[i:i + step]))
+                    evs.extend(parser.finish("stop"))
+                    calls = [(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"]
+                    content = "".join(e.text for e in evs if e.kind == "content")
+                    self.assertEqual(calls, [expected])
+                    self.assertEqual(content, "")
+
+        # Truncated replies must not drop stray quotes; broken outer objects must not swallow next calls.
+        for reason in ("length", "cancel"):
+            parser = NemoChonkOutputParser(tools=[LOOKUP, recall_tool], declared_only=True, stream_tools=True)
+            evs = parser.feed('[TOOL_CALLS]context_recall[ARGS]{"chunk_id": 223"}') + parser.finish(reason)
+            self.assertEqual([e.call for e in evs if e.kind == "tool_call"], [])
+
+        broken = '[TOOL_CALLS]context_recall[ARGS]{"chunk_id": 223"}, "extra": 1}' + CALL + " done"
+        for step in (1, 5, len(broken)):
+            parser = NemoChonkOutputParser(tools=[LOOKUP, recall_tool], declared_only=True, stream_tools=True)
+            evs = []
+            for i in range(0, len(broken), step):
+                evs.extend(parser.feed(broken[i:i + step]))
+            evs.extend(parser.finish("stop"))
+            calls = [(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"]
+            self.assertEqual(calls, [("lookup", {"key": "apple"})])
+
     def test_nemochonk_effort_preserve_thinking_hold_and_loop_wrap(self):
         import threading
         from serve.frontend import effort_kwargs, use_family

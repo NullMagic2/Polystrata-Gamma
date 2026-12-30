@@ -895,6 +895,9 @@ def _nemo_tool_prompt(messages, tools, kwargs):
                 first_user = False
             parts.extend(("[INST]", text, "[/INST]"))
         elif role == "assistant":
+            reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
+            if reasoning:
+                parts.extend(("[THINK]", reasoning, "[/THINK]"))
             parts.append(text)
             for call in msg.get("tool_calls") or []:
                 fn = call["function"]
@@ -4577,6 +4580,92 @@ class Hy4OutputParser(OutputParser):
 _NEMO_BLOCK_TAGS = ("[TOOL_CALLS]", "[THINK]", "[/THINK]")
 
 
+def _nemo_repair_object_json(raw: str) -> dict | None:
+    """Repair common NemoChonk JSON object slips when `json.loads` fails:
+    unbracketed comma-separated list items (`{"queries": "a", "b"}` -> `{"queries": ["a", "b"]}`)
+    and trailing commas before `}`. Returns None if `raw` is not a clean object."""
+    decoder = json.JSONDecoder(strict=False)
+    n = len(raw)
+
+    def skip_ws(i: int) -> int:
+        while i < n and raw[i] in " \t\r\n":
+            i += 1
+        return i
+
+    pos = skip_ws(0)
+    if pos >= n or raw[pos] != "{":
+        return None
+    pos = skip_ws(pos + 1)
+
+    result: dict = {}
+    last_key: str | None = None
+    last_merged = False
+
+    if pos < n and raw[pos] == "}":
+        return result if skip_ws(pos + 1) == n else None
+
+    while pos < n:
+        try:
+            item, next_pos = decoder.raw_decode(raw, pos)
+        except ValueError:
+            return None
+        after = skip_ws(next_pos)
+        if after >= n:
+            return None
+
+        if raw[after] == ":":
+            if not isinstance(item, str):
+                return None
+            val_pos = skip_ws(after + 1)
+            if val_pos >= n:
+                return None
+            try:
+                val, val_end = decoder.raw_decode(raw, val_pos)
+            except ValueError:
+                return None
+            result[item] = val
+            last_key = item
+            last_merged = False
+            pos = skip_ws(val_end)
+        elif last_key is not None and raw[after] in ",}":
+            if last_merged or (isinstance(result[last_key], list) and not isinstance(item, list)):
+                result[last_key].append(item)
+            else:
+                result[last_key] = [result[last_key], item]
+            last_merged = True
+            pos = after
+        else:
+            return None
+
+        if pos >= n:
+            return None
+        if raw[pos] == "}":
+            return result if skip_ws(pos + 1) == n else None
+        if raw[pos] != ",":
+            return None
+        pos = skip_ws(pos + 1)
+        if pos < n and raw[pos] == "}":
+            return result if skip_ws(pos + 1) == n else None
+
+    return None
+
+
+_NEMO_SCALAR_RE = re.compile(r"(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\Z")
+
+
+def _nemo_preceded_by_scalar(buf: str, start: int, k: int) -> bool:
+    """True when an unquoted `"` at `buf[k]` immediately follows a JSON number/bool/null literal."""
+    j = k - 1
+    while j >= start and buf[j] in " \t\r\n":
+        j -= 1
+    if j < start or buf[j] in "{[:,":
+        return False
+    i = j
+    while i >= start and buf[i] not in "{[:, \t\r\n":
+        i -= 1
+    return bool(_NEMO_SCALAR_RE.fullmatch(buf[i + 1:j + 1]))
+
+
 def _nemo_scan_json_object(buf: str, start: int, *, final: bool = False, cut: bool = False):
     """Scan a NemoChonk `[TOOL_CALLS]name[ARGS]{...}` JSON argument object starting at `buf[start]`.
 
@@ -4584,7 +4673,9 @@ def _nemo_scan_json_object(buf: str, start: int, *, final: bool = False, cut: bo
       - `("wait", -1, None)`       more streaming tokens are needed;
       - `("bad", cut_end, None)`   malformed/interrupted call up to `cut_end` (emit `buf[:cut_end]` as content, keep tail);
       - `("ok", end, args_dict)`   valid or unambiguously repaired JSON object ending at `end`.
-    Repairs Mistral 5 Nano's unclosed list before `}` (`{"items": ["a", "b"}` -> `{"items": ["a", "b"]}`)
+    Repairs Mistral 5 Nano's unclosed list before `}` (`{"items": ["a", "b"}` -> `{"items": ["a", "b"]}`),
+    stray closing quote after a scalar (`{"chunk_id": 290"}` -> `{"chunk_id": 290}`),
+    and unbracketed list items inside an object (`{"queries": "a", "b"}` -> `{"queries": ["a", "b"]}`)
     only when not truncated (`not cut`), not ambiguous (`[[1, 2]}`), and not followed by `,` / `:` / `]` / `}` (#11230)."""
     if start >= len(buf):
         return ("bad", len(buf), None) if final else ("wait", -1, None)
@@ -4595,7 +4686,7 @@ def _nemo_scan_json_object(buf: str, start: int, *, final: bool = False, cut: bo
         return ("bad", len(buf), None) if final else ("wait", -1, None)
 
     stack: list[str] = []
-    inserts: list[tuple[int, str]] = []
+    edits: list[tuple[int, int, str]] = []
     in_str = esc = False
     for k in range(start, len(buf)):
         c = buf[k]
@@ -4608,6 +4699,16 @@ def _nemo_scan_json_object(buf: str, start: int, *, final: bool = False, cut: bo
                 in_str = False
             continue
         if c == '"':
+            if not cut and _nemo_preceded_by_scalar(buf, start, k):
+                nxt = k + 1
+                while nxt < len(buf) and buf[nxt] in " \t\r\n":
+                    nxt += 1
+                if nxt >= len(buf):
+                    if not final:
+                        return "wait", -1, None
+                elif buf[nxt] in ",]}":
+                    edits.append((k, k + 1, ""))
+                    continue
             in_str = True
         elif c in "{[":
             if c == "[" and k > start and buf.startswith(_NEMO_BLOCK_TAGS, k):
@@ -4632,12 +4733,12 @@ def _nemo_scan_json_object(buf: str, start: int, *, final: bool = False, cut: bo
                     if hits:
                         return "bad", min(hits), None
                     return ("bad", len(buf), None) if final else ("wait", -1, None)
-                inserts.append((k, "]"))
+                edits.append((k, k, "]"))
                 stack.pop()
             stack.pop()
             if not stack:
                 end = k + 1
-                if not inserts:
+                if not edits:
                     raw = buf[start:end]
                 else:
                     rest = buf[end:]
@@ -4651,13 +4752,24 @@ def _nemo_scan_json_object(buf: str, start: int, *, final: bool = False, cut: bo
                         return ("bad", len(buf), None) if final else ("wait", -1, None)
                     pieces: list[str] = []
                     last = start
-                    for at, ch in inserts:
-                        pieces.append(buf[last:at] + ch)
-                        last = at
+                    for lo, hi, rep in edits:
+                        pieces.append(buf[last:lo] + rep)
+                        last = hi
                     pieces.append(buf[last:end])
                     raw = "".join(pieces)
                 try:
                     args = json.loads(raw, strict=False)
+                except (ValueError, RecursionError):
+                    args = None if cut else _nemo_repair_object_json(raw)
+                    if args is None:
+                        return "bad", end, None
+                    if not edits:
+                        rest_l = buf[end:].lstrip()
+                        if not rest_l and not final:
+                            return "wait", -1, None
+                        if rest_l and rest_l[0] in ",:]}":
+                            return "bad", end, None
+                try:
                     encoded = json.dumps(args, ensure_ascii=False, allow_nan=False)
                     encoded.encode("utf-8")
                 except (ValueError, RecursionError):
@@ -4700,7 +4812,7 @@ class NemoChonkOutputParser(OutputParser):
                 self.state, self.lead = "content", True
                 return True
             return False
-        name = self.buf[head:sep].strip()
+        name = self.buf[head:sep].partition("[CALL_ID]")[0].strip()
         start = sep + len("[ARGS]")
         while start < len(self.buf) and self.buf[start].isspace():
             start += 1

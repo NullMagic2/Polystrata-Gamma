@@ -61,6 +61,12 @@ test('Auto loads schemas on successful requests only and preserves instructions'
   const manual = { ...initial, source: { kind: 'user', rpcId: 'req-tools-2' } };
   assert.deepEqual(names([manual]), ['read', 'write', ...starters]);
   assert.deepEqual(names([manual, initial]), ['read', 'write', ...starters]);
+  // RAM-RAG rollover archives earlier tool turns into a checkpoint; keep workspace tools loaded so
+  // previously used tools like `read` do not vanish and leak raw tool calls on follow-up turns.
+  const checkpoint = { role: 'user', source: { kind: 'ram-rag-checkpoint' }, content: [{ type: 'text', text: '[RAM-RAG checkpoint]' }] };
+  assert.deepEqual(names([checkpoint, initial]), ['read', 'write', ...starters]);
+  const usedWeb = { role: 'assistant', content: [{ type: 'tool-call', name: 'web_search', arguments: '{"queries":["q"]}', id: 'w1' }] };
+  assert.ok(names([initial, usedWeb, initial]).includes('web_search'));
   assert.equal(manualDecision({ name: 'load_tools' }), null);
   assert.equal(manualDecision({ name: 'write', arguments: { file_path: 'test' } }).kind, 'ask');
   for (const context of [{ provider: 'api-external' }, { purpose: 'compaction' }, { messages: [system] }]) {
