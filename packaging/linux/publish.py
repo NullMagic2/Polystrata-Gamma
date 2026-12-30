@@ -28,6 +28,13 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
+- **Delete Any User–AI Interaction in Chat (`trash` button)**:
+  - Adds a compact trashcan icon on both user and assistant messages ([Chat.tsx](app/host/src/screens/Chat.tsx)) so you can remove any user–AI exchange from the start, middle, or end of a conversation without disturbing surrounding turns.
+  - Updates token totals, cleans up orphaned chat photos, and drops the server's Harness session (`/api/agent/chat/forget`) so the deleted exchange is also cleared from active model context and RAM-RAG on the next turn.
+- **RAM-RAG (`context_recall`) Stability Fixes & Cleanup**:
+  - Eliminates recursive archiving of `context_recall` tool calls/outputs and already-stubbed `[archived to RAM-RAG …]` tool messages so exact `chunk_id` lookups always return verbatim original turns instead of nested recall wrappers.
+  - Fixes the 800-chunk search cliff by querying FTS5 across the entire session archive and merging with the vector scan pool (`VECTOR_SCAN_LIMIT = 2,000`), keeping early original turns searchable in long sessions.
+  - Preserves recent substantive user requests with their archive chunk IDs across rollovers so short follow-ups like `"Continue"` keep clear task context, and simplifies `ram-rag-context.mjs` (1,027 → 669 lines).
 - **Upstream HIP Speedups & Stability Backports (`Project Maya v1.2.45`, `PolyStrata`, `Strata v0.2.44`)**:
   - Upgrades `maya-l/maya-nemochonk` to **Project Maya `1.2.45-gamma`** (`gfx1100`): measured **8.72× faster prefill** (`66.1 → 576.2 tok/s`), **1.96× faster decode** (`11.65 → 22.81 tok/s`), and **+386 more VRAM experts** on `NemoChonk-Nano-95B-A7B` (`32K` context, `MTP+lookup`) on RX 7900 XTX.
   - Backports compact-LDS `K128` INT8 WMMA prefill, `gfx11` Wave32 WMMA `Q6_K` head (gated to `n_in <= 4096`), RDNA3 DPP reductions + default-on `q4_gr_fast`, `STRATA_GDN_PAIR`, `#963` softmax padding zeroing, stream/graph safety fixes (`#507`, `#573`, `#816`, `#1066`, `#1391`), inherited child process reaping (`lifeline.py`), `strict=False` NemoChonk JSON tool parsing, and proportional VRAM headroom guards for `DFlash2` / 2-bit shortlist draft heads: measured **up to 2.08× faster prefill** (`805.1 → 1,678.4 tok/s`) and **+51.6% faster decode** (`55.40 → 83.98 tok/s`) on `ThinkingCap Qwen4-35B-A3B` (`32K` context, `MTP`), plus **84.80 tok/s** decode at 4K (**-760 MiB** DFlash2 VRAM) and **71.85 tok/s** at 32K SubQuad S2 on `Muse-Glimmer 1.5 30B`.

@@ -365,3 +365,85 @@ test('multi-rollover tool-heavy turns keep the CURRENT user question active and 
   assert.equal(cp3.includes('Original goal: What do you like'), false, 'never resurrects an old completed question as the active goal');
   assert.equal(cp3.includes('Current User Request (answer THIS request)\n- Attached image'), false, 'never mistakes synthetic tool-image wrapper for user question');
 });
+
+test('never recursively archives context_recall or RAM-RAG stubs, keeps early chunks searchable past 800+, and retains prior task across Continue', () => {
+  const rag = createRamRagContextStore();
+  try {
+    const msgs = [
+      { id: 'sys', role: 'system', content: [{ type: 'text', text: 'System.' }] },
+      { id: 'u-greek', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Translate the Greek passage from homer_odyssey_book1.txt into Portuguese and update reference.md.' }] },
+    ];
+
+    // Turn 1: real tool output + giant stub + recursive context_recall calls/results
+    msgs.push({
+      id: 'a-read',
+      role: 'assistant',
+      content: [
+        { type: 'tool-call', id: 'c_read', name: 'read', arguments: JSON.stringify({ file_path: 'homer_odyssey_book1.txt' }) },
+        { type: 'tool-call', id: 'c_rec1', name: 'context_recall', arguments: JSON.stringify({ query: 'homer_odyssey_book1' }) },
+      ],
+    });
+    msgs.push({
+      id: 't-read',
+      role: 'tool',
+      toolCallId: 'c_read',
+      content: [{ type: 'text', text: 'UNIQUE_GREEK_ANCHOR_LINE: andra moi ennepe mousa\n' + 'greek hexameter line\n'.repeat(220) }],
+    });
+    msgs.push({
+      id: 't-rec1',
+      role: 'tool',
+      toolCallId: 'c_rec1',
+      content: [{ type: 'text', text: '[#c1 · tool result: read] NESTED_RECALL_POISON_MARKER\n' + 'repeated recall snippet\n'.repeat(400) }],
+    });
+
+    // Already-stubbed tool output should also never be re-archived
+    msgs.push({
+      id: 'a-stub',
+      role: 'assistant',
+      content: [{ type: 'tool-call', id: 'c_stub', name: 'bash', arguments: JSON.stringify({ command: 'cat huge.log' }) }],
+    });
+    msgs.push({
+      id: 't-stub',
+      role: 'tool',
+      toolCallId: 'c_stub',
+      content: [{ type: 'text', text: '[archived to RAM-RAG #c9..#c12 · bash (cat huge.log) · 20 KB — call context_recall({"chunk_id": 9})]\nSTUB_WRAPPER_SHOULD_NOT_REARCHIVE' }],
+    });
+
+    // Pad with enough real turns to push archive well past 850 chunks
+    for (let i = 0; i < 45; i++) {
+      msgs.push({ id: `a-pad-${i}`, role: 'assistant', content: [{ type: 'tool-call', id: `pad_${i}`, name: 'bash', arguments: JSON.stringify({ command: `echo step_${i}` }) }] });
+      msgs.push({ id: `t-pad-${i}`, role: 'tool', toolCallId: `pad_${i}`, content: [{ type: 'text', text: `padding output ${i}\n` + 'filler text for rollover testing 0123456789abcdef\n'.repeat(450) }] });
+    }
+
+    // Trigger rollover #1
+    const r1 = rag.projectActiveWindow('sess-norecurse', { messages: msgs, contextWindow: 204800, maxActiveTokens: 12288 });
+    assert.equal(r1.rolledOver, true);
+
+    // User replies with a short continuation ("Continue"), followed by more tool turns -> rollover #2
+    msgs.push({ id: 'u-cont', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue' }] });
+    for (let i = 45; i < 65; i++) {
+      msgs.push({ id: `a-pad-${i}`, role: 'assistant', content: [{ type: 'tool-call', id: `pad_${i}`, name: 'bash', arguments: JSON.stringify({ command: `echo step_${i}` }) }] });
+      msgs.push({ id: `t-pad-${i}`, role: 'tool', toolCallId: `pad_${i}`, content: [{ type: 'text', text: `later output ${i}\n` + 'more filler text for rollover testing 0123456789abcdef\n'.repeat(450) }] });
+    }
+    const r2 = rag.projectActiveWindow('sess-norecurse', { messages: msgs, contextWindow: 204800, maxActiveTokens: 12288 });
+    assert.equal(r2.rolledOver, true);
+
+    const st = rag.stats('sess-norecurse');
+    assert.ok(st.chunks > 850, `expected >850 archived chunks to test past old 800-row cliff, got ${st.chunks}`);
+
+    // 1. Neither nested context_recall output nor stub wrappers were archived
+    assert.equal(rag.recall('sess-norecurse', { query: 'NESTED_RECALL_POISON_MARKER' }).includes('NESTED_RECALL_POISON_MARKER'), false, 'context_recall results must never be recursively archived');
+    assert.equal(rag.recall('sess-norecurse', { query: 'STUB_WRAPPER_SHOULD_NOT_REARCHIVE' }).includes('STUB_WRAPPER_SHOULD_NOT_REARCHIVE'), false, 'already-stubbed outputs must never be re-archived');
+
+    // 2. Original early chunk (#c1..#c5) is still searchable via FTS5 even with >850 chunks
+    const found = rag.recall('sess-norecurse', { query: 'UNIQUE_GREEK_ANCHOR_LINE' });
+    assert.match(found, /UNIQUE_GREEK_ANCHOR_LINE: andra moi ennepe mousa/, 'early chunk remains searchable beyond 800 chunks');
+
+    // 3. Checkpoint after "Continue" retains the earlier substantive Greek translation request with its chunk ID
+    const cp2 = r2.messages.find(m => m?.source?.kind === 'ram-rag-checkpoint')?.content?.[0]?.text ?? '';
+    assert.match(cp2, /Current User Request \(answer THIS request\)[\s\S]*Continue/);
+    assert.match(cp2, /Earlier User Requests[\s\S]*\[#c\d+\][\s\S]*homer_odyssey_book1\.txt/, 'keeps prior substantive task prompt visible after Continue');
+  } finally {
+    rag.close();
+  }
+});

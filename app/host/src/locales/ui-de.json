@@ -89,5 +89,6 @@
  "ui88": "Subquadratisch",
  "ui89": "Schichtteilung (CLSA)",
  "ui90": "2-Schicht-Paare (Empfohlen)",
- "ui91": "4-Schicht-Gruppen (Experimentell)"
+ "ui91": "4-Schicht-Gruppen (Experimentell)",
+ "ui92": "Interaktion löschen"
 }

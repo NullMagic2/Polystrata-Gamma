@@ -32,6 +32,7 @@ import { isMuseGlimmer, museEffortLabel } from '../../server/muse-glimmer-effort
 import { isNemoChonk, nemoEffortLabel } from '../../server/nemochonk-effort.mjs';
 import { isQwen4Instance, qwen4EffortLabel } from '../../server/qwen4-effort.mjs';
 import { pictureStatus } from './pictures';
+import { removeInteraction } from './chat-interactions';
 import { noModelNotice } from './no-model';
 import { taskHandoverMessage, taskHandoverTitle, chatHandoverMessage, chatHandoverTitle } from './task-handover';
 import type { Task } from './tasks';
@@ -2185,6 +2186,44 @@ export function rewindTo(messageId: string): string | null {
   patchSession(branchId, s => ({ ...s, messages: s.messages.slice(0, -1), tokensIn: 0, tokensOut: s.messages.slice(0, -1).reduce((n, m) => n + (m.tokens ?? 0), 0) }));
   sessionStorage.setItem(`strata.chat-draft.${branchId}`, prompt);
   return prompt;
+}
+
+/**
+ * Deletes a single user-AI interaction from any point in the active chat
+ * (start, middle, or end) and resets the host's Harness session so the
+ * deleted turn is also dropped from model context and RAM-RAG on the next turn.
+ */
+export function deleteInteraction(messageId: string): boolean {
+  if (state.streaming) return false;
+  const sessionId = state.activeSession;
+  if (!sessionId) return false;
+  const source = state.sessions.find(s => s.id === sessionId);
+  if (!source) return false;
+  const result = removeInteraction(source.messages, messageId);
+  if (!result) return false;
+
+  const now = new Date().toISOString();
+  const nextMessages = result.messages;
+  patchSession(sessionId, s => ({
+    ...s,
+    updatedAt: now,
+    messages: nextMessages,
+    tokensIn: 0,
+    tokensOut: nextMessages.reduce((n, m) => n + (m.tokens ?? 0), 0),
+    statsAvailable: false,
+  }));
+
+  const removedPhotoIds = result.removed.flatMap(m => (m.photos ?? []).map(p => p.id));
+  if (removedPhotoIds.length) {
+    const keptPhotoIds = new Set(
+      state.sessions.flatMap(s => s.messages.flatMap(m => (m.photos ?? []).map(p => p.id))),
+    );
+    const orphanPhotoIds = removedPhotoIds.filter(pid => !keptPhotoIds.has(pid));
+    if (orphanPhotoIds.length) void deleteStoredChatPhotos(orphanPhotoIds);
+  }
+
+  void api.post('/api/agent/chat/forget', { chatId: sessionId }).catch(() => undefined);
+  return true;
 }
 
 export function exportConversation() {

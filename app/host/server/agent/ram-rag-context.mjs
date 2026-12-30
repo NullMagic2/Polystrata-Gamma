@@ -1,81 +1,68 @@
 /**
- * In-RAM RAG Context Archive & Zero-LLM Compaction for PolyStrata-Gamma.
+ * In-RAM SQLite (FTS5 + Int8 vector) context archive for zero-LLM compaction.
  *
- * Replaces slow, GPU-blocking LLM summarization during compaction with:
- *   1. Instant (<15 ms on CPU) archiving of evicted turns & tool outputs into an
- *      in-RAM SQLite (`:memory:`) hybrid FTS5 BM25 + 256-dim Int8 vector store.
- *   2. A compact, deterministic state ledger (user goals, active todo checklist,
- *      touched files, shell/browser outcomes, unresolved errors, large-output stubs)
- *      plus top-K relevant verbatim excerpts retrieved via RRF — freeing 75–95% of
- *      the compacted region with zero GPU calls.
- *   3. Lossless on-demand recall via the read-only `context_recall` Harness tool.
+ * Keeps outgoing local-model prompts under a fast active token budget by
+ * archiving older turns and bulky tool outputs into an in-memory SQLite store,
+ * pinning a compact deterministic checkpoint for KV-cache reuse, and serving
+ * verbatim on-demand lookups via the `context_recall` tool.
  */
 import { DatabaseSync } from 'node:sqlite';
 import { cosineInt8, embedTextInt8 } from '../cognitive-memory.mjs';
 import { CHARS_PER_TOKEN, estimateMessage } from './context-budget.mjs';
 
-const CHUNK_CHARS = 1800;
-const MIN_ARCHIVE_SOURCE_TOKENS = 480;
-const MAX_CHECKPOINT_CHARS = 6400; // ~1,600 tokens hard ceiling so active window stays ultra-fast
-const MAX_RECALL_CHARS = 6000;     // stays below Harness 8 KB tool pruner
-export const DEFAULT_MAX_ACTIVE_TOKENS = 24_000; // cap active prompt in fast short-context regime (never 100K!)
+export const DEFAULT_MAX_ACTIVE_TOKENS = 24_000;
 export const MIN_ACTIVE_TOKENS = 8_192;
 export const MAX_ACTIVE_TOKENS = 131_072;
-const DEFAULT_RETAIN_TAIL_TOKENS = 3_600; // compact recent tail after rollover (~1-3 exchanges)
-const LIVE_OVERSIZED_TOOL_CHARS = 18_000; // >4.5K-token single tool dump offloaded to RAM immediately on arrival
-const ROLLOVER_TOOL_STUB_CHARS = 3_600;   // older tool dumps in retained tail stubbed at epoch rollover
+
+const CHUNK_CHARS = 1_800;
+const MIN_ARCHIVE_SOURCE_TOKENS = 480;
+const MAX_CHECKPOINT_CHARS = 6_400;
+const MAX_RECALL_CHARS = 6_000;
+const DEFAULT_RETAIN_TAIL_TOKENS = 3_600;
+const LIVE_OVERSIZED_TOOL_CHARS = 18_000;
+const ROLLOVER_TOOL_STUB_CHARS = 3_600;
+const VECTOR_SCAN_LIMIT = 2_000;
 const RRF_K = 60;
-const DEFAULT_MAX_RAM_BYTES = 256 * 1024 * 1024; // 256 MiB across active chats
+const DEFAULT_MAX_RAM_BYTES = 256 * 1024 * 1024;
+
 const RAM_RAG_MARKER = '[RAM-RAG Archive Checkpoint';
+const ARCHIVED_STUB_MARKER = '[archived to RAM-RAG';
+const RECALL_TOOL = 'context_recall';
+const MEDIA_BLOCK_RE = /^(?:image|image_url|input_image|audio|input_audio|video|video_url|file|document)$/i;
+const MEDIA_PATH_RE = /(?:^|[\s"'`(])((?:\/|\.{1,2}\/|[A-Za-z]:\\)?[^\s"'`()<>[\]{},;]+?\.(?:mp4|mkv|mov|webm|avi|m4v|mp3|wav|m4a|flac|ogg|opus|aac|png|jpe?g|webp|gif|bmp|pdf))(?=$|[\s"'`),.;:])/giu;
+
+// ---------------------------------------------------------------------------
+// Pure text, budget, and message helpers
+// ---------------------------------------------------------------------------
 
 export function resolveActiveBudget(contextWindow = 0, env = process.env, configuredMaxTokens = null) {
   if (configuredMaxTokens === 0) return Number.POSITIVE_INFINITY;
-  let configured = null;
+
+  let configured;
   if (Number.isInteger(configuredMaxTokens) && configuredMaxTokens >= MIN_ACTIVE_TOKENS) {
     configured = Math.min(MAX_ACTIVE_TOKENS, configuredMaxTokens);
   } else {
     const raw = Number.parseInt(String(env?.STRATA_RAM_RAG_MAX_ACTIVE_TOKENS ?? ''), 10);
     if (raw === 0) return Number.POSITIVE_INFINITY;
-    configured = Number.isFinite(raw) && raw >= MIN_ACTIVE_TOKENS ? Math.min(MAX_ACTIVE_TOKENS, raw) : DEFAULT_MAX_ACTIVE_TOKENS;
+    configured = Number.isFinite(raw) && raw >= MIN_ACTIVE_TOKENS
+      ? Math.min(MAX_ACTIVE_TOKENS, raw)
+      : DEFAULT_MAX_ACTIVE_TOKENS;
   }
+
   if (Number.isFinite(contextWindow) && contextWindow > 0) {
     return Math.max(MIN_ACTIVE_TOKENS, Math.min(configured, Math.floor(contextWindow * 0.65)));
   }
   return configured;
 }
 
-function balancedBoundaries(messages) {
-  const ok = new Array(messages.length + 1).fill(false);
-  let open = 0;
-  for (let i = 0; i < messages.length; i++) {
-    ok[i] = open <= 0;
-    const m = messages[i];
-    if (m?.role === 'assistant' && Array.isArray(m.content)) {
-      open += m.content.filter(b => b?.type === 'tool-call').length;
-    } else if (m?.role === 'tool') {
-      open = Math.max(0, open - 1);
-    }
-  }
-  ok[messages.length] = open <= 0;
-  return ok;
-}
-
-function messageKey(m, fallbackIndex) {
-  if (typeof m?.id === 'string' && m.id) return `id:${m.id}`;
-  if (typeof m?.toolCallId === 'string' && m.toolCallId) return `tc:${m.toolCallId}`;
-  if (typeof m?.source?.callId === 'string' && m.source.callId) return `sc:${m.source.callId}`;
-  if (typeof m?.source?.rpcId === 'string' && m.source.rpcId) return `rpc:${m.source.rpcId}`;
-  return `idx:${fallbackIndex}`;
-}
-
 function clip(text, max) {
   const s = String(text ?? '').replace(/\s+/g, ' ').trim();
-  return s.length > max ? s.slice(0, Math.max(0, max - 1)) + '…' : s;
+  return s.length > max ? `${s.slice(0, Math.max(0, max - 1))}…` : s;
 }
 
 function clipMultiline(text, max) {
   const s = String(text ?? '').trim();
-  return s.length > max ? s.slice(0, Math.max(0, max - 1)) + '…' : s;
+  return s.length > max ? `${s.slice(0, Math.max(0, max - 1))}…` : s;
 }
 
 function formatBytes(bytes) {
@@ -85,9 +72,7 @@ function formatBytes(bytes) {
 }
 
 function queryTerms(query) {
-  const raw = String(query ?? '')
-    .toLowerCase()
-    .match(/[\p{L}\p{N}_]{2,}/gu) ?? [];
+  const raw = String(query ?? '').toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? [];
   const unique = [...new Set(raw.map(t => t.replace(/[^a-z0-9_\u00c0-\u024f]/gi, '')).filter(t => t.length >= 2))];
   const long = unique.filter(t => t.length >= 3);
   return (long.length ? long : unique).slice(0, 14);
@@ -95,8 +80,7 @@ function queryTerms(query) {
 
 function toFtsQuery(query) {
   const terms = queryTerms(query);
-  if (!terms.length) return '';
-  return terms.map(t => `"${t}"*`).join(' OR ');
+  return terms.length ? terms.map(t => `"${t}"*`).join(' OR ') : '';
 }
 
 function parseCallArgs(argumentsJson) {
@@ -115,10 +99,55 @@ function callTargetHint(name, args) {
   return '';
 }
 
+function messageBlocks(message) {
+  if (Array.isArray(message?.content)) return message.content;
+  if (typeof message?.content === 'string') return [{ type: 'text', text: message.content }];
+  return [];
+}
+
+function messageKey(message, fallbackIndex) {
+  if (typeof message?.id === 'string' && message.id) return `id:${message.id}`;
+  if (typeof message?.toolCallId === 'string' && message.toolCallId) return `tc:${message.toolCallId}`;
+  if (typeof message?.source?.callId === 'string' && message.source.callId) return `sc:${message.source.callId}`;
+  if (typeof message?.source?.rpcId === 'string' && message.source.rpcId) return `rpc:${message.source.rpcId}`;
+  return `idx:${fallbackIndex}`;
+}
+
+function balancedBoundaries(messages) {
+  const ok = new Array(messages.length + 1).fill(false);
+  let open = 0;
+  for (let i = 0; i < messages.length; i++) {
+    ok[i] = open <= 0;
+    const m = messages[i];
+    if (m?.role === 'assistant' && Array.isArray(m.content)) {
+      open += m.content.filter(b => b?.type === 'tool-call').length;
+    } else if (m?.role === 'tool') {
+      open = Math.max(0, open - 1);
+    }
+  }
+  ok[messages.length] = open <= 0;
+  return ok;
+}
+
+function buildToolCallMap(messages) {
+  const map = new Map();
+  for (const m of messages) {
+    if (m?.role !== 'assistant') continue;
+    for (const b of messageBlocks(m)) {
+      if (b?.type === 'tool-call' && typeof b.id === 'string') {
+        const args = parseCallArgs(b.arguments);
+        map.set(b.id, { name: b.name, target: callTargetHint(b.name, args), args });
+      }
+    }
+  }
+  return map;
+}
+
 function splitTextChunks(text, maxChars = CHUNK_CHARS) {
   const s = String(text ?? '');
   if (!s.trim()) return [];
   if (s.length <= maxChars) return [s];
+
   const out = [];
   for (let from = 0; from < s.length;) {
     let to = Math.min(from + maxChars, s.length);
@@ -134,42 +163,46 @@ function splitTextChunks(text, maxChars = CHUNK_CHARS) {
   return out;
 }
 
-const MEDIA_BLOCK_RE = /^(?:image|image_url|input_image|audio|input_audio|video|video_url|file|document)$/i;
-const MEDIA_PATH_RE = /(?:^|[\s"'`(])((?:\/|\.{1,2}\/|[A-Za-z]:\\)?[^\s"'`()<>[\]{},;]+?\.(?:mp4|mkv|mov|webm|avi|m4v|mp3|wav|m4a|flac|ogg|opus|aac|png|jpe?g|webp|gif|bmp|pdf))(?=$|[\s"'`),.;:])/giu;
+function mediaKindFromExt(ext) {
+  if (/^(?:mp4|mkv|mov|webm|avi|m4v)$/.test(ext)) return 'video';
+  if (/^(?:mp3|wav|m4a|flac|ogg|opus|aac)$/.test(ext)) return 'audio';
+  if (/^(?:png|jpe?g|webp|gif|bmp)$/.test(ext)) return 'image';
+  return 'file';
+}
 
 function mediaPointerFromBlock(block) {
   if (!block || typeof block !== 'object') return null;
   const rawType = String(block.type ?? '');
   if (!MEDIA_BLOCK_RE.test(rawType)) return null;
-  const kind = /video/i.test(rawType) ? 'video' : /audio/i.test(rawType) ? 'audio' : /image/i.test(rawType) ? 'image' : 'file';
+
+  const kind = /video/i.test(rawType) ? 'video'
+    : /audio/i.test(rawType) ? 'audio'
+      : /image/i.test(rawType) ? 'image' : 'file';
+
+  const nonData = v => (typeof v === 'string' && !v.startsWith('data:') ? v : null);
   const ref = block.path ?? block.file_path ?? block.filePath
     ?? block.attachment?.path ?? block.attachment?.filePath ?? block.attachment?.name ?? block.attachment?.id
     ?? block.filename ?? block.name
-    ?? (typeof block.url === 'string' && !block.url.startsWith('data:') ? block.url : null)
-    ?? (typeof block.image_url?.url === 'string' && !block.image_url.url.startsWith('data:') ? block.image_url.url : null)
-    ?? (typeof block.video_url?.url === 'string' && !block.video_url.url.startsWith('data:') ? block.video_url.url : null)
+    ?? nonData(block.url) ?? nonData(block.image_url?.url) ?? nonData(block.video_url?.url)
     ?? block.id ?? '(inline attachment)';
-  const mime = block.mimeType ?? block.mime_type ?? block.attachment?.mimeType ?? '';
+
+  const mime = clip(String(block.mimeType ?? block.mime_type ?? block.attachment?.mimeType ?? ''), 48);
   const safeRef = clip(String(ref), 160);
   return {
     kind,
     ref: safeRef,
-    mime: mime ? clip(String(mime), 48) : '',
-    text: `[media pointer (${kind}${mime ? `, ${clip(String(mime), 48)}` : ''}): ${safeRef}]`,
+    mime,
+    text: `[media pointer (${kind}${mime ? `, ${mime}` : ''}): ${safeRef}]`,
   };
 }
 
 function extractMediaPathsFromText(text) {
   const found = [];
-  const sample = String(text ?? '').slice(0, 8000);
-  for (const m of sample.matchAll(MEDIA_PATH_RE)) {
+  for (const m of String(text ?? '').slice(0, 8000).matchAll(MEDIA_PATH_RE)) {
     const p = m[1];
     if (!p || p.startsWith('data:')) continue;
     const ext = p.slice(p.lastIndexOf('.') + 1).toLowerCase();
-    const kind = /^(?:mp4|mkv|mov|webm|avi|m4v)$/.test(ext) ? 'video'
-      : /^(?:mp3|wav|m4a|flac|ogg|opus|aac)$/.test(ext) ? 'audio'
-        : /^(?:png|jpe?g|webp|gif|bmp)$/.test(ext) ? 'image' : 'file';
-    found.push({ kind, ref: clip(p, 160) });
+    found.push({ kind: mediaKindFromExt(ext), ref: clip(p, 160) });
     if (found.length >= 6) break;
   }
   return found;
@@ -182,7 +215,7 @@ function isErrorText(text, message) {
 
 function humanUserText(message) {
   if (message?.role !== 'user' || (message.source?.kind && message.source.kind !== 'user')) return '';
-  const text = (Array.isArray(message.content) ? message.content : [])
+  const text = messageBlocks(message)
     .filter(b => b?.type === 'text' && typeof b.text === 'string')
     .map(b => b.text.trim())
     .filter(Boolean)
@@ -196,12 +229,39 @@ function humanUserText(message) {
 function extractBody(messages) {
   if (!Array.isArray(messages) || messages.length < 2) return [];
   const start = messages[0]?.role === 'system' ? 1 : 0;
-  // The last message of a compaction request is the Harness's compaction instruction.
   return messages.slice(start, -1);
 }
 
-/** Create an in-RAM SQLite FTS5 + Int8 vector archive for zero-LLM context compaction. */
-export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = {}) {
+function findRolloverCut(body, tailStart, maxActiveTokens) {
+  const balanced = balancedBoundaries(body);
+  const tailBudget = Math.min(DEFAULT_RETAIN_TAIL_TOKENS, Math.floor(maxActiveTokens * 0.2));
+
+  let cut = body.length - 1;
+  let tailAcc = estimateMessage(body[body.length - 1]);
+  for (let i = body.length - 2; i >= 1; i--) {
+    const cost = estimateMessage(body[i]);
+    if (tailAcc + cost > tailBudget && balanced[i + 1]) {
+      cut = i + 1;
+      break;
+    }
+    tailAcc += cost;
+    cut = i;
+  }
+
+  while (cut > 1 && !balanced[cut]) cut--;
+  if (!balanced[cut] || cut <= tailStart) {
+    let fwd = Math.max(cut + 1, tailStart + 1);
+    while (fwd < body.length && !balanced[fwd]) fwd++;
+    if (fwd < body.length && balanced[fwd]) cut = fwd;
+  }
+  return cut;
+}
+
+// ---------------------------------------------------------------------------
+// In-RAM SQLite store
+// ---------------------------------------------------------------------------
+
+function initDatabase() {
   const db = new DatabaseSync(':memory:');
   db.exec(`
     CREATE TABLE chunks (
@@ -228,27 +288,37 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
       tokenize='unicode61'
     );
     CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
-      INSERT INTO chunks_fts(rowid, title, target, content) VALUES (new.id, new.title, new.target, new.content);
+      INSERT INTO chunks_fts(rowid, title, target, content)
+      VALUES (new.id, new.title, new.target, new.content);
     END;
     CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
-      INSERT INTO chunks_fts(chunks_fts, rowid, title, target, content) VALUES('delete', old.id, old.title, old.target, old.content);
+      INSERT INTO chunks_fts(chunks_fts, rowid, title, target, content)
+      VALUES ('delete', old.id, old.title, old.target, old.content);
     END;
   `);
+  return db;
+}
+
+/** Create an in-RAM SQLite FTS5 + Int8 vector archive for zero-LLM context compaction. */
+export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = {}) {
+  const db = initDatabase();
 
   const insertStmt = db.prepare(`
-    INSERT INTO chunks (session_id, compaction_gen, seq, role, tool_name, target, title, content, byte_len, embedding, created_at)
+    INSERT INTO chunks
+      (session_id, compaction_gen, seq, role, tool_name, target, title, content, byte_len, embedding, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const getChunkStmt = db.prepare(`
     SELECT id, session_id, compaction_gen, seq, role, tool_name, target, title, content, byte_len, created_at
     FROM chunks WHERE session_id = ? AND id = ?
   `);
-  const sessionChunksStmt = db.prepare(`
+  const recentChunksStmt = db.prepare(`
     SELECT id, compaction_gen, seq, role, tool_name, target, title, content, byte_len, embedding, created_at
     FROM chunks WHERE session_id = ? ORDER BY id DESC LIMIT ?
   `);
   const ftsStmt = db.prepare(`
-    SELECT c.id, bm25(chunks_fts) AS rank
+    SELECT c.id, c.compaction_gen, c.seq, c.role, c.tool_name, c.target, c.title,
+           c.content, c.byte_len, c.embedding, c.created_at, bm25(chunks_fts) AS rank
     FROM chunks_fts
     JOIN chunks c ON c.id = chunks_fts.rowid
     WHERE c.session_id = ? AND chunks_fts MATCH ?
@@ -257,9 +327,7 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
   `);
   const deleteSessionStmt = db.prepare('DELETE FROM chunks WHERE session_id = ?');
 
-  /** @type {Map<string, { gen: number, chunks: number, bytes: number, lastAccess: number, goals: string[], latestUserRequest: string }>} */
   const meta = new Map();
-  /** @type {Map<string, { cutKey: string, cutIndex: number, checkpointMsg: object, stubbedTools: Map<string, object>, archivedTokens: number }>} */
   const epochs = new Map();
   let totalBytes = 0;
 
@@ -267,7 +335,15 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
     const sid = String(sessionId || 'default');
     let entry = meta.get(sid);
     if (!entry) {
-      entry = { gen: 0, chunks: 0, bytes: 0, lastAccess: Date.now(), goals: [], latestUserRequest: '' };
+      entry = {
+        gen: 0,
+        chunks: 0,
+        bytes: 0,
+        lastAccess: Date.now(),
+        goals: [],
+        latestUserRequest: '',
+        recentUserRequests: [],
+      };
       meta.set(sid, entry);
     }
     entry.lastAccess = Date.now();
@@ -309,43 +385,80 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
   }
 
   function clearActiveEpoch(sessionId) {
-    if (!sessionId) return;
-    epochs.delete(String(sessionId));
+    if (sessionId) epochs.delete(String(sessionId));
   }
 
   function activeSavingsTokens(sessionId) {
-    if (!sessionId) return 0;
-    return epochs.get(String(sessionId))?.archivedTokens ?? 0;
+    return sessionId ? (epochs.get(String(sessionId))?.archivedTokens ?? 0) : 0;
+  }
+
+  function insertTextChunks(sid, gen, seqRef, now, { role, toolName = '', target = '', title, content }) {
+    const pieces = splitTextChunks(content, CHUNK_CHARS);
+    if (!pieces.length) return null;
+
+    let firstId = null;
+    let lastId = null;
+    let addedBytes = 0;
+    const rows = [];
+
+    for (let p = 0; p < pieces.length; p++) {
+      const piece = pieces[p];
+      const partTitle = pieces.length > 1 ? `${title} (part ${p + 1}/${pieces.length})` : title;
+      const emb = embedTextInt8(`${partTitle} ${target} ${piece.slice(0, 1200)}`);
+      const byteLen = Buffer.byteLength(piece, 'utf8');
+      const info = insertStmt.run(
+        sid, gen, ++seqRef.value, role, toolName, target, partTitle, piece, byteLen,
+        Buffer.from(emb.buffer, emb.byteOffset, emb.byteLength), now,
+      );
+      const id = Number(info.lastInsertRowid);
+      if (firstId === null) firstId = id;
+      lastId = id;
+      addedBytes += byteLen;
+      rows.push({ id, role, toolName, target, title: partTitle, content: piece, byteLen });
+    }
+
+    return { firstId, lastId, addedBytes, count: pieces.length, rows };
   }
 
   function searchChunks(sessionId, query, limit = 5) {
     const sid = String(sessionId || '');
     if (!hasArchive(sid)) return [];
-    const entry = meta.get(sid);
-    entry.lastAccess = Date.now();
+
+    meta.get(sid).lastAccess = Date.now();
     const maxN = Math.max(1, Math.min(12, Number(limit) || 5));
     const q = String(query ?? '').trim();
-    const allRows = sessionChunksStmt.all(sid, 800);
-    if (!allRows.length) return [];
+
+    const recentRows = recentChunksStmt.all(sid, VECTOR_SCAN_LIMIT);
+    if (!recentRows.length) return [];
 
     if (!q) {
-      return allRows.slice(0, maxN).map(r => ({ ...r, score: 1 }));
+      const primary = recentRows.filter(r => r.role !== 'tool-call');
+      const pool = primary.length ? primary : recentRows;
+      return pool.slice(0, maxN).map(r => ({ ...r, score: 1 }));
     }
 
+    // FTS5 runs over the entire session table (never clipped by recency limit),
+    // then merges with the vector scan pool so early chunks remain searchable.
     const ftsRanks = new Map();
+    const candidates = new Map(recentRows.map(r => [r.id, r]));
     const ftsQuery = toFtsQuery(q);
     if (ftsQuery) {
       try {
-        const hits = ftsStmt.all(sid, ftsQuery, Math.max(24, maxN * 4));
-        hits.forEach((row, idx) => ftsRanks.set(row.id, idx + 1));
+        const hits = ftsStmt.all(sid, ftsQuery, Math.max(40, maxN * 6));
+        hits.forEach((row, idx) => {
+          ftsRanks.set(row.id, idx + 1);
+          if (!candidates.has(row.id)) candidates.set(row.id, row);
+        });
       } catch { /* ignore malformed FTS syntax */ }
     }
 
+    const pool = [...candidates.values()].sort((a, b) => b.id - a.id);
     const qVec = embedTextInt8(q);
-    const vecScored = allRows.map(row => {
+    const vecScored = pool.map(row => {
       const emb = new Int8Array(row.embedding.buffer, row.embedding.byteOffset, row.embedding.byteLength);
       return { id: row.id, sim: cosineInt8(qVec, emb) };
     }).sort((a, b) => b.sim - a.sim);
+
     const vecRanks = new Map();
     vecScored.forEach((item, idx) => {
       if (item.sim > 0.05) vecRanks.set(item.id, idx + 1);
@@ -355,7 +468,7 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
     const termFreq = new Map();
     const rowTermHits = new Map();
     if (terms.length) {
-      for (const row of allRows) {
+      for (const row of pool) {
         const hay = `${row.title} ${row.target} ${row.content}`.toLowerCase();
         const matched = [];
         for (const t of terms) {
@@ -368,44 +481,46 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
       }
     }
 
-    const byId = new Map(allRows.map(r => [r.id, r]));
-    const total = allRows.length;
+    const total = pool.length;
     const scored = [];
-    for (let idx = 0; idx < allRows.length; idx++) {
-      const row = allRows[idx];
+    for (let idx = 0; idx < total; idx++) {
+      const row = pool[idx];
       const fRank = ftsRanks.get(row.id);
       const vRank = vecRanks.get(row.id);
       const matched = rowTermHits.get(row.id) ?? [];
       if (!fRank && !vRank && !matched.length) continue;
+
       let score = 0;
       if (fRank) score += 1.0 / (RRF_K + fRank);
       if (vRank) score += 0.9 / (RRF_K + vRank);
       if (matched.length) {
-        // Exact term-coverage + IDF boost ensures chunks matching distinctive identifiers
-        // (e.g. "tax_total" + "115") always outrank tiny stubs matching a single common word.
         let idfSum = 0;
         for (const t of matched) idfSum += Math.log(1 + total / (1 + (termFreq.get(t) ?? 1)));
-        const coverage = matched.length / terms.length;
-        score += coverage * 0.12 + idfSum * 0.025;
+        score += (matched.length / terms.length) * 0.12 + idfSum * 0.025;
       }
       if (row.role === 'tool' || row.role === 'assistant') score += 0.008;
-      const recency = (total - idx) / Math.max(1, total);
-      scored.push({ ...row, score: score + recency * 0.002 });
+      score += ((total - idx) / Math.max(1, total)) * 0.002;
+      scored.push({ ...row, score });
     }
+
     scored.sort((a, b) => b.score - a.score || b.id - a.id);
     if (scored.length) return scored.slice(0, maxN);
-    // Fallback to highest vector similarity if query had no strong FTS match
-    return vecScored.slice(0, maxN).map(v => ({ ...byId.get(v.id), score: v.sim })).filter(Boolean);
+    return vecScored.slice(0, maxN).map(v => ({ ...candidates.get(v.id), score: v.sim })).filter(Boolean);
   }
 
-  /**
-   * Archive the compacted conversation slice into RAM and return a compact deterministic
-   * checkpoint (zero LLM calls). Returns `{ reason }` if the slice is too small so tiny
-   * synthetic/edge inputs can fall back cleanly.
-   */
+  function recordUserRequest(entry, text, chunkId) {
+    const summary = clip(text, 320);
+    if (!summary) return;
+    if (!entry.goals.length) entry.goals.push(clip(text, 420));
+    const list = entry.recentUserRequests;
+    const dupIdx = list.findIndex(item => item.text.slice(0, 80) === summary.slice(0, 80));
+    if (dupIdx >= 0) list.splice(dupIdx, 1);
+    list.push({ text: summary, chunkId });
+    if (list.length > 6) list.shift();
+  }
+
   function compactToRamRag(sessionId, options = {}) {
-    const messages = options.messages ?? [];
-    const body = extractBody(messages);
+    const body = extractBody(options.messages ?? []);
     if (body.length < 2) return { reason: 'insufficient-history' };
 
     const sourceTokens = body.reduce((sum, m) => sum + estimateMessage(m), 0);
@@ -414,56 +529,40 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
     const { sid, entry } = ensureMeta(sessionId);
     const gen = entry.gen + 1;
     const now = Date.now();
+    const seqRef = { value: 0 };
 
-    const calls = new Map();
+    // Seed with any caller-known tool call metadata so boundary tool results keep their toolName.
+    const calls = new Map(options.callMap ?? []);
     const userRequests = [];
-    const fileOps = new Map();     // key -> { tool, target, status, chunkId }
-    const actionLog = [];          // { tool, target, status, chunkId }
-    const errors = [];             // { source, snippet, chunkId }
-    const largeOutputs = [];       // { chunkId, role, tool, target, bytes, title }
-    const mediaPointers = new Map(); // ref -> { kind, ref, chunkId }
+    const fileOps = new Map();
+    const actionLog = [];
+    const errors = [];
+    const largeOutputs = [];
+    const mediaPointers = new Map();
     let latestTodos = null;
-    const inserted = [];
-    let seq = 0;
+    let addedChunks = 0;
     let addedBytes = 0;
 
     const noteMedia = (kind, ref, chunkId) => {
-      if (!ref || ref === '(inline attachment)' && mediaPointers.size >= 12) return;
+      if (!ref || (ref === '(inline attachment)' && mediaPointers.size >= 12)) return;
       const key = `${kind}:${ref}`;
       if (!mediaPointers.has(key)) mediaPointers.set(key, { kind, ref, chunkId });
     };
 
-    const addChunk = ({ role, toolName = '', target = '', title, content }) => {
-      const text = String(content ?? '').trim();
-      if (!text) return null;
-      const pieces = splitTextChunks(text, CHUNK_CHARS);
-      let firstId = null;
-      for (let p = 0; p < pieces.length; p++) {
-        const piece = pieces[p];
-        const partTitle = pieces.length > 1 ? `${title} (part ${p + 1}/${pieces.length})` : title;
-        const emb = embedTextInt8(`${partTitle} ${target} ${piece.slice(0, 1200)}`);
-        const byteLen = Buffer.byteLength(piece, 'utf8');
-        const info = insertStmt.run(
-          sid, gen, ++seq, role, toolName, target, partTitle, piece, byteLen,
-          Buffer.from(emb.buffer, emb.byteOffset, emb.byteLength), now,
-        );
-        const id = Number(info.lastInsertRowid);
-        if (firstId === null) firstId = id;
-        inserted.push({ id, role, toolName, target, title: partTitle, content: piece, byteLen });
-        addedBytes += byteLen;
-      }
-      return firstId;
+    const add = spec => {
+      const res = insertTextChunks(sid, gen, seqRef, now, spec);
+      if (!res) return null;
+      addedChunks += res.count;
+      addedBytes += res.addedBytes;
+      return res.firstId;
     };
 
     db.exec('BEGIN');
     try {
       for (const message of body) {
         if (!message || !['user', 'developer', 'assistant', 'tool'].includes(message.role)) continue;
-        const blocks = Array.isArray(message.content)
-          ? message.content
-          : (typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : []);
 
-        for (const block of blocks) {
+        for (const block of messageBlocks(message)) {
           if (!block) continue;
           if (block.type === 'reasoning' && message.role === 'assistant') continue;
           if (message.role === 'developer' && ['tool-addition', 'tool-removal'].includes(block.type)) continue;
@@ -472,15 +571,15 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
             const args = parseCallArgs(block.arguments);
             const target = callTargetHint(block.name, args);
             calls.set(block.id, { name: block.name, target, args });
-            if (block.name === 'todo_write' && Array.isArray(args.todos)) {
-              latestTodos = args.todos;
-            }
-            const title = `tool call: ${block.name}${target ? ` (${target})` : ''}`;
-            const cid = addChunk({
+            if (block.name === 'todo_write' && Array.isArray(args.todos)) latestTodos = args.todos;
+            // Never archive recursive context_recall calls back into the archive.
+            if (block.name === RECALL_TOOL) continue;
+
+            const cid = add({
               role: 'tool-call',
               toolName: block.name,
               target,
-              title,
+              title: `tool call: ${block.name}${target ? ` (${target})` : ''}`,
               content: typeof block.arguments === 'string' ? block.arguments : JSON.stringify(args),
             });
             if (cid && ['edit', 'write', 'read'].includes(block.name) && target) {
@@ -490,11 +589,10 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
           }
 
           if (block.type !== 'text' || typeof block.text !== 'string') {
-            // Text-only RAG: never store binary/base64 media blobs; archive only lightweight file/URL pointers.
             const ptr = mediaPointerFromBlock(block);
             if (ptr) {
-              const cid = addChunk({
-                role: message.role === 'user' ? 'user' : message.role,
+              const cid = add({
+                role: message.role,
                 target: ptr.ref,
                 title: `${ptr.kind} pointer: ${clip(ptr.ref, 72)}`,
                 content: ptr.text,
@@ -503,53 +601,50 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
             }
             continue;
           }
-          const text = block.text.trim();
-          if (!text) continue;
 
-          // Do not re-archive our own previous RAM-RAG checkpoint wrapper verbatim.
-          if (text.includes(RAM_RAG_MARKER)) continue;
+          const text = block.text.trim();
+          if (!text || text.includes(RAM_RAG_MARKER)) continue;
 
           if (message.role === 'user') {
             const isHuman = Boolean(humanUserText(message));
-            const title = isHuman ? `user: ${clip(text, 72)}` : `note (${message.source?.kind ?? 'synthetic'}): ${clip(text, 64)}`;
-            const cid = addChunk({ role: isHuman ? 'user' : 'note', title, content: text });
+            const title = isHuman
+              ? `user: ${clip(text, 72)}`
+              : `note (${message.source?.kind ?? 'synthetic'}): ${clip(text, 64)}`;
+            const cid = add({ role: isHuman ? 'user' : 'note', title, content: text });
             if (isHuman && cid) {
               userRequests.push({ text, chunkId: cid });
               for (const mp of extractMediaPathsFromText(text)) noteMedia(mp.kind, mp.ref, cid);
             }
           } else if (message.role === 'assistant') {
-            const cid = addChunk({ role: 'assistant', title: `assistant: ${clip(text, 72)}`, content: text });
+            const cid = add({ role: 'assistant', title: `assistant: ${clip(text, 72)}`, content: text });
             if (cid) {
               for (const mp of extractMediaPathsFromText(text)) noteMedia(mp.kind, mp.ref, cid);
-              if (Buffer.byteLength(text, 'utf8') >= 2048) {
-                largeOutputs.push({ chunkId: cid, role: 'assistant', tool: '', target: clip(text, 64), bytes: Buffer.byteLength(text, 'utf8') });
-              }
+              const bytes = Buffer.byteLength(text, 'utf8');
+              if (bytes >= 2048) largeOutputs.push({ chunkId: cid, role: 'assistant', tool: '', target: clip(text, 64), bytes });
             }
           } else if (message.role === 'tool') {
-            const callId = message.source?.callId ?? message.toolCallId;
-            const call = calls.get(callId);
+            const call = calls.get(message.source?.callId ?? message.toolCallId);
             const toolName = call?.name ?? 'tool';
             const target = call?.target ?? '';
+            // Never re-archive context_recall outputs or already-archived RAM-RAG stubs.
+            if (toolName === RECALL_TOOL || text.includes(ARCHIVED_STUB_MARKER)) continue;
+
             const failed = isErrorText(text, message);
             const title = `tool result: ${toolName}${target ? ` (${target})` : ''}${failed ? ' [error]' : ''}`;
-            const cid = addChunk({ role: 'tool', toolName, target, title, content: text });
-            if (cid) {
-              const bytes = Buffer.byteLength(text, 'utf8');
-              for (const mp of extractMediaPathsFromText(`${target} ${text.slice(0, 4000)}`)) noteMedia(mp.kind, mp.ref, cid);
-              if (['edit', 'write', 'read'].includes(toolName) && target) {
-                fileOps.set(`${toolName}:${target}`, { tool: toolName, target, status: failed ? 'error' : 'ok', chunkId: cid });
-              } else if (toolName !== 'context_recall' && toolName !== 'todo_write') {
-                actionLog.push({ tool: toolName, target, status: failed ? 'error' : 'ok', chunkId: cid });
-              }
-              if (failed) {
-                errors.push({ source: `${toolName}${target ? ` (${target})` : ''}`, snippet: clip(text, 180), chunkId: cid });
-              }
-              if (bytes >= 1536) {
-                largeOutputs.push({ chunkId: cid, role: 'tool', tool: toolName, target: target || clip(text, 64), bytes });
-              }
+            const cid = add({ role: 'tool', toolName, target, title, content: text });
+            if (!cid) continue;
+
+            const bytes = Buffer.byteLength(text, 'utf8');
+            for (const mp of extractMediaPathsFromText(`${target} ${text.slice(0, 4000)}`)) noteMedia(mp.kind, mp.ref, cid);
+            if (['edit', 'write', 'read'].includes(toolName) && target) {
+              fileOps.set(`${toolName}:${target}`, { tool: toolName, target, status: failed ? 'error' : 'ok', chunkId: cid });
+            } else if (toolName !== 'todo_write') {
+              actionLog.push({ tool: toolName, target, status: failed ? 'error' : 'ok', chunkId: cid });
             }
+            if (failed) errors.push({ source: `${toolName}${target ? ` (${target})` : ''}`, snippet: clip(text, 180), chunkId: cid });
+            if (bytes >= 1536) largeOutputs.push({ chunkId: cid, role: 'tool', tool: toolName, target: target || clip(text, 64), bytes });
           } else if (message.role === 'developer') {
-            addChunk({ role: 'developer', title: `developer: ${clip(text, 72)}`, content: text });
+            add({ role: 'developer', title: `developer: ${clip(text, 72)}`, content: text });
           }
         }
       }
@@ -559,45 +654,40 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
       throw err;
     }
 
-    if (!inserted.length) return { reason: 'no-archivable-content' };
+    if (!addedChunks) return { reason: 'no-archivable-content' };
 
     entry.gen = gen;
-    entry.chunks += inserted.length;
+    entry.chunks += addedChunks;
     entry.bytes += addedBytes;
     totalBytes += addedBytes;
-    if (userRequests.length && !entry.goals.length) {
-      entry.goals.push(clip(userRequests[0].text, 420));
-    }
-    const explicitCurrentRequest = typeof options.currentUserRequest === 'string' ? options.currentUserRequest.trim() : '';
+    for (const u of userRequests) recordUserRequest(entry, u.text, u.chunkId);
+
+    const explicitCurrent = typeof options.currentUserRequest === 'string' ? options.currentUserRequest.trim() : '';
     const latestFromSlice = userRequests.length ? userRequests.at(-1).text.trim() : '';
-    const activeUserRequest = clip(explicitCurrentRequest || latestFromSlice || entry.latestUserRequest || entry.goals[0] || '', 900);
-    if (explicitCurrentRequest) {
-      entry.latestUserRequest = clip(explicitCurrentRequest, 900);
-    } else if (latestFromSlice) {
-      entry.latestUserRequest = clip(latestFromSlice, 900);
-    }
+    const activeUserRequest = clip(explicitCurrent || latestFromSlice || entry.latestUserRequest || entry.goals[0] || '', 900);
+    if (explicitCurrent) entry.latestUserRequest = clip(explicitCurrent, 900);
+    else if (latestFromSlice) entry.latestUserRequest = clip(latestFromSlice, 900);
+
     evictIfNeeded(sid);
 
-    const sourceChars = sourceTokens * CHARS_PER_TOKEN;
     const maxChars = Math.min(
       MAX_CHECKPOINT_CHARS,
       Math.max(1200, Math.floor((options.maxTokens ?? 4096) * CHARS_PER_TOKEN * 0.6)),
-      Math.floor(sourceChars * 0.45),
+      Math.floor(sourceTokens * CHARS_PER_TOKEN * 0.45),
     );
 
-    // Build the compact deterministic checkpoint under `maxChars`.
     const lines = [
-      `${RAM_RAG_MARKER} · gen ${gen} · +${inserted.length} chunks (${formatBytes(addedBytes)}) archived; ${entry.chunks} total (${formatBytes(entry.bytes)}) in RAM]`,
+      `${RAM_RAG_MARKER} · gen ${gen} · +${addedChunks} chunks (${formatBytes(addedBytes)}) archived; ${entry.chunks} total (${formatBytes(entry.bytes)}) in RAM]`,
       'Earlier turns and bulky tool outputs are archived verbatim in RAM to keep context short and fast.',
       'Do NOT repeat completed work. Call `context_recall` with a `query` or `chunk_id` (e.g. `{"chunk_id": 14}`) whenever you need exact earlier code, logs, URLs, or tool outputs.',
     ];
 
-    const appendWithin = (sectionTitle, items) => {
+    const appendSection = (heading, items) => {
       if (!items.length) return;
-      const head = `\n### ${sectionTitle}`;
-      if (lines.join('\n').length + head.length + 24 > maxChars) return;
-      const added = [head];
+      const head = `\n### ${heading}`;
       let curLen = lines.join('\n').length + head.length;
+      if (curLen + 24 > maxChars) return;
+      const added = [head];
       for (const item of items) {
         const line = `- ${item}`;
         if (curLen + line.length + 1 > maxChars) break;
@@ -607,88 +697,69 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
       if (added.length > 1) lines.push(...added);
     };
 
-    // 1. Current Active User Request FIRST (never bury it behind an older completed turn!)
     if (activeUserRequest) {
-      appendWithin('Current User Request (answer THIS request)', [
-        `${activeUserRequest}`,
-      ]);
-    }
-    const priorUserLines = [];
-    for (const u of userRequests.slice(-3)) {
-      const text = clip(u.text, 320);
-      if (activeUserRequest && text.slice(0, 80) === activeUserRequest.slice(0, 80)) continue;
-      priorUserLines.push(`[#c${u.chunkId}] ${text}`);
-    }
-    if (priorUserLines.length) {
-      appendWithin('Earlier Completed User Requests (historical context only)', priorUserLines);
+      appendSection('Current User Request (answer THIS request)', [activeUserRequest]);
     }
 
-    // 2. Active Checklist
+    const priorUserLines = entry.recentUserRequests
+      .filter(u => !activeUserRequest || u.text.slice(0, 80) !== activeUserRequest.slice(0, 80))
+      .slice(-4)
+      .map(u => `[#c${u.chunkId}] ${u.text}`);
+    appendSection('Earlier User Requests (historical context)', priorUserLines);
+
     if (Array.isArray(latestTodos) && latestTodos.length) {
-      const todoLines = latestTodos.slice(0, 10).map(t => `[${t.status || 'pending'}] ${clip(t.content ?? t.text ?? '', 140)}`);
-      appendWithin('Checklist State', todoLines);
+      appendSection('Checklist State', latestTodos.slice(0, 10).map(t => `[${t.status || 'pending'}] ${clip(t.content ?? t.text ?? '', 140)}`));
     }
 
-    // 3. Touched Files
     if (fileOps.size) {
-      const fileLines = [...fileOps.values()].slice(-14).map(f => `${f.tool} \`${f.target}\` (${f.status}) [#c${f.chunkId}]`);
-      appendWithin('Touched Files', fileLines);
+      appendSection('Touched Files', [...fileOps.values()].slice(-14).map(f => `${f.tool} \`${f.target}\` (${f.status}) [#c${f.chunkId}]`));
     }
 
-    // 3b. Media & Binary File Pointers (text-only pointers to video/audio/image/pdf files)
     if (mediaPointers.size) {
-      const mediaLines = [...mediaPointers.values()].slice(-10).map(m => `${m.kind}: \`${m.ref}\` [#c${m.chunkId}]`);
-      appendWithin('Media File Pointers', mediaLines);
+      appendSection('Media File Pointers', [...mediaPointers.values()].slice(-10).map(m => `${m.kind}: \`${m.ref}\` [#c${m.chunkId}]`));
     }
 
-    // 4. Recent Tool / Browser / Shell Outcomes
     if (actionLog.length) {
-      const seenActions = new Set();
+      const seen = new Set();
       const actLines = [];
       for (let i = actionLog.length - 1; i >= 0 && actLines.length < 10; i--) {
         const a = actionLog[i];
         const key = `${a.tool}:${a.target}:${a.status}`;
-        if (seenActions.has(key)) continue;
-        seenActions.add(key);
+        if (seen.has(key)) continue;
+        seen.add(key);
         actLines.unshift(`${a.tool}${a.target ? ` \`${a.target}\`` : ''} -> ${a.status} [#c${a.chunkId}]`);
       }
-      appendWithin('Recent Tool Outcomes', actLines);
+      appendSection('Recent Tool Outcomes', actLines);
     }
 
-    // 5. Unresolved Errors / Dead Ends
     if (errors.length) {
-      appendWithin('Errors Observed', errors.slice(-4).map(e => `${e.source}: ${e.snippet} [#c${e.chunkId}]`));
+      appendSection('Errors Observed', errors.slice(-4).map(e => `${e.source}: ${e.snippet} [#c${e.chunkId}]`));
     }
 
-    // 6. Top-K Relevant Archived Excerpts (FTS5 + Int8 vector RRF against latest user focus)
     const focusText = [
-      activeUserRequest || '',
+      activeUserRequest,
       ...(Array.isArray(latestTodos) ? latestTodos.filter(t => t.status !== 'completed').map(t => t.content ?? '') : []),
     ].join(' ').trim();
     if (focusText) {
-      const hits = searchChunks(sid, focusText, 4);
-      const excerptLines = hits
-        .filter(h => h.role !== 'user') // user goals already included above
+      const excerpts = searchChunks(sid, focusText, 4)
+        .filter(h => h.role !== 'user')
         .slice(0, 3)
         .map(h => `[#c${h.id} ${h.title}] ${clipMultiline(h.content, 420)}`);
-      appendWithin('Relevant Archived Excerpts', excerptLines);
+      appendSection('Relevant Archived Excerpts', excerpts);
     }
 
-    // 7. Offloaded Large Tool Outputs Pointer Index
     if (largeOutputs.length) {
-      const sorted = largeOutputs
+      const top = largeOutputs
         .slice()
         .sort((a, b) => b.bytes - a.bytes)
         .slice(0, 8)
         .map(o => `#c${o.chunkId} ${o.tool || o.role}${o.target ? ` (${o.target})` : ''} · ${formatBytes(o.bytes)}`);
-      appendWithin('Offloaded Large Outputs (fetch via context_recall)', sorted);
+      appendSection('Offloaded Large Outputs (fetch via context_recall)', top);
     }
 
     const text = lines.join('\n');
     const outputTokens = Math.ceil(text.length / CHARS_PER_TOKEN) + 32;
-    if (outputTokens >= Math.floor(sourceTokens * 0.7)) {
-      return { reason: 'not-smaller' };
-    }
+    if (outputTokens >= Math.floor(sourceTokens * 0.7)) return { reason: 'not-smaller' };
 
     return {
       text,
@@ -696,7 +767,7 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
       outputBytes: Buffer.byteLength(text, 'utf8'),
       sourceTokens,
       outputTokens,
-      archivedChunks: inserted.length,
+      archivedChunks: addedChunks,
       totalChunks: entry.chunks,
       totalArchivedBytes: entry.bytes,
       gen,
@@ -704,66 +775,63 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
   }
 
   function archiveSingleToolMessage(sid, message, callMeta, maxKeepHead, maxKeepTail) {
+    if (callMeta?.name === RECALL_TOOL) return message;
+
     const blocks = Array.isArray(message?.content) ? message.content : [];
-    let changed = false;
     const { entry } = ensureMeta(sid);
     const now = Date.now();
+    const threshold = maxKeepHead > 0 ? LIVE_OVERSIZED_TOOL_CHARS : ROLLOVER_TOOL_STUB_CHARS;
+    const toolName = callMeta?.name ?? 'tool';
+    const target = callMeta?.target ?? '';
     const newBlocks = [];
+    let changed = false;
+
     for (const block of blocks) {
       if (block?.type !== 'text' || typeof block.text !== 'string') {
         const ptr = mediaPointerFromBlock(block);
         if (ptr && maxKeepHead === 0) {
           changed = true;
           newBlocks.push({ type: 'text', text: ptr.text });
-          continue;
+        } else {
+          newBlocks.push(block);
         }
-        newBlocks.push(block);
         continue;
       }
+
       const text = block.text;
-      const threshold = maxKeepHead > 0 ? LIVE_OVERSIZED_TOOL_CHARS : ROLLOVER_TOOL_STUB_CHARS;
-      if (text.length <= threshold || text.includes('[archived to RAM-RAG')) {
+      if (text.length <= threshold || text.includes(ARCHIVED_STUB_MARKER)) {
         newBlocks.push(block);
         continue;
       }
-      const pieces = splitTextChunks(text, CHUNK_CHARS);
-      if (!pieces.length) {
-        newBlocks.push(block);
-        continue;
-      }
-      const toolName = callMeta?.name ?? 'tool';
-      const target = callMeta?.target ?? '';
-      let firstId = null;
-      let lastId = null;
-      let addedBytes = 0;
+
+      const seqRef = { value: 0 };
+      let res;
       db.exec('BEGIN');
       try {
-        for (let p = 0; p < pieces.length; p++) {
-          const piece = pieces[p];
-          const title = `tool result: ${toolName}${target ? ` (${target})` : ''}${pieces.length > 1 ? ` (part ${p + 1}/${pieces.length})` : ''}`;
-          const emb = embedTextInt8(`${title} ${target} ${piece.slice(0, 1200)}`);
-          const byteLen = Buffer.byteLength(piece, 'utf8');
-          const info = insertStmt.run(
-            sid, entry.gen, p + 1, 'tool', toolName, target, title, piece, byteLen,
-            Buffer.from(emb.buffer, emb.byteOffset, emb.byteLength), now,
-          );
-          const id = Number(info.lastInsertRowid);
-          if (firstId === null) firstId = id;
-          lastId = id;
-          addedBytes += byteLen;
-        }
+        res = insertTextChunks(sid, entry.gen, seqRef, now, {
+          role: 'tool',
+          toolName,
+          target,
+          title: `tool result: ${toolName}${target ? ` (${target})` : ''}`,
+          content: text,
+        });
         db.exec('COMMIT');
       } catch (err) {
         try { db.exec('ROLLBACK'); } catch { /* ignore */ }
         throw err;
       }
-      entry.chunks += pieces.length;
-      entry.bytes += addedBytes;
-      totalBytes += addedBytes;
+      if (!res) {
+        newBlocks.push(block);
+        continue;
+      }
+
+      entry.chunks += res.count;
+      entry.bytes += res.addedBytes;
+      totalBytes += res.addedBytes;
       evictIfNeeded(sid);
 
-      const rangeRef = firstId === lastId ? `#c${firstId}` : `#c${firstId}..#c${lastId}`;
-      const header = `[archived to RAM-RAG ${rangeRef} · ${toolName}${target ? ` (${target})` : ''} · ${formatBytes(addedBytes)} — call context_recall({"chunk_id": ${firstId}}) or context_recall({"query": "..."}) for exact lines]`;
+      const rangeRef = res.firstId === res.lastId ? `#c${res.firstId}` : `#c${res.firstId}..#c${res.lastId}`;
+      const header = `[archived to RAM-RAG ${rangeRef} · ${toolName}${target ? ` (${target})` : ''} · ${formatBytes(res.addedBytes)} — call context_recall({"chunk_id": ${res.firstId}}) or context_recall({"query": "..."}) for exact lines]`;
       let stubText = header;
       if (maxKeepHead > 0) {
         const head = text.slice(0, maxKeepHead).trimEnd();
@@ -773,25 +841,16 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
       newBlocks.push({ type: 'text', text: stubText });
       changed = true;
     }
+
     return changed ? { ...message, content: newBlocks } : message;
   }
 
-  /**
-   * Enforce a fast, KV-cache-preserving active working window directly on outgoing
-   * agent requests so local models NEVER stall reading 50K–100K+ tokens at once.
-   *
-   * - Between rollovers: replays the EXACT same pinned checkpoint + tail (99%+ KV reuse).
-   * - When active tokens exceed `maxActiveTokens` (default 24K): archives everything
-   *   before the last ~3.6K tokens into RAM-RAG in <15 ms (0 LLM calls) and pins a
-   *   compact ~1.2K-token deterministic checkpoint.
-   * - Single giant tool dumps (>18 KB) are archived on arrival with a head+tail preview
-   *   and cached per toolCallId so subsequent turns remain byte-identical.
-   */
   function projectActiveWindow(sessionId, options = {}) {
     const messages = options?.messages;
     if (!Array.isArray(messages) || messages.length < 3 || options?.purpose !== undefined) {
       return { messages, changed: false, rolledOver: false };
     }
+
     const sid = String(sessionId || 'default');
     let sysEnd = 0;
     while (sysEnd < messages.length && messages[sysEnd]?.role === 'system') sysEnd++;
@@ -801,50 +860,33 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
 
     const maxActiveTokens = resolveActiveBudget(options.contextWindow ?? 0, process.env, options.maxActiveTokens ?? null);
     if (!Number.isFinite(maxActiveTokens)) return { messages, changed: false, rolledOver: false };
+
     const toolTokens = Number(options.toolTokens) || 0;
     const sysTokens = systemMsgs.reduce((s, m) => s + estimateMessage(m), 0);
-
-    // Map tool call metadata for clean stub titles
-    const callMap = new Map();
-    for (const m of body) {
-      if (m?.role === 'assistant' && Array.isArray(m.content)) {
-        for (const b of m.content) {
-          if (b?.type === 'tool-call' && typeof b.id === 'string') {
-            const args = parseCallArgs(b.arguments);
-            callMap.set(b.id, { name: b.name, target: callTargetHint(b.name, args) });
-          }
-        }
-      }
-    }
+    const callMap = buildToolCallMap(body);
 
     let epoch = epochs.get(sid) ?? null;
     let tailStart = 0;
     if (epoch) {
-      let foundIdx = -1;
-      for (let i = 0; i < body.length; i++) {
-        if (messageKey(body[i], i) === epoch.cutKey) { foundIdx = i; break; }
-      }
+      const foundIdx = body.findIndex((m, i) => messageKey(m, i) === epoch.cutKey);
       if (foundIdx > 0 && foundIdx < body.length) {
         tailStart = foundIdx;
       } else {
-        // History was externally compacted/reset; drop stale epoch pointer.
         epochs.delete(sid);
         epoch = null;
       }
     }
 
     const stubCache = epoch?.stubbedTools ?? new Map();
-    const applyCachedOrOversizedStubs = (slice, baseOffset) => slice.map((m, idx) => {
+    const currentTail = body.slice(tailStart).map((m, idx) => {
       if (m?.role !== 'tool') return m;
-      const key = messageKey(m, baseOffset + idx);
+      const key = messageKey(m, tailStart + idx);
       if (stubCache.has(key)) return stubCache.get(key);
-      const callId = m.source?.callId ?? m.toolCallId;
-      const stubbed = archiveSingleToolMessage(sid, m, callMap.get(callId), 3200, 1200);
+      const stubbed = archiveSingleToolMessage(sid, m, callMap.get(m.source?.callId ?? m.toolCallId), 3200, 1200);
       if (stubbed !== m) stubCache.set(key, stubbed);
       return stubbed;
     });
 
-    const currentTail = applyCachedOrOversizedStubs(body.slice(tailStart), tailStart);
     const checkpointTokens = epoch ? estimateMessage(epoch.checkpointMsg) : 0;
     const activeEstTokens = sysTokens + toolTokens + checkpointTokens + currentTail.reduce((s, m) => s + estimateMessage(m), 0);
     const density = Number.isFinite(options.density) && options.density > 1 ? Math.min(3.5, options.density) : 1;
@@ -853,42 +895,15 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
     if (effectiveActiveTokens <= maxActiveTokens) {
       if (!epoch && stubCache.size === 0) return { messages, changed: false, rolledOver: false };
       if (!epoch && stubCache.size > 0) {
-        // Persist stub cache even before first rollover so oversized tool stubs stay byte-identical
         epochs.set(sid, { cutKey: messageKey(body[0], 0), cutIndex: 0, checkpointMsg: null, stubbedTools: stubCache, archivedTokens: 0 });
       }
-      const out = epoch?.checkpointMsg
-        ? [...systemMsgs, epoch.checkpointMsg, ...currentTail]
-        : [...systemMsgs, ...currentTail];
+      const out = epoch?.checkpointMsg ? [...systemMsgs, epoch.checkpointMsg, ...currentTail] : [...systemMsgs, ...currentTail];
       return { messages: out, changed: true, rolledOver: false, activeTokens: effectiveActiveTokens };
     }
 
-    // Active prompt exceeded fast working window -> roll over a new RAM-RAG epoch in <15 ms (0 LLM calls)!
-    const balanced = balancedBoundaries(body);
-    const tailBudget = Math.min(DEFAULT_RETAIN_TAIL_TOKENS, Math.floor(maxActiveTokens * 0.2));
-    let cut = body.length - 1;
-    let tailAcc = estimateMessage(body[body.length - 1]);
-    for (let i = body.length - 2; i >= 1; i--) {
-      const cost = estimateMessage(body[i]);
-      if (tailAcc + cost > tailBudget && balanced[i + 1]) {
-        cut = i + 1;
-        break;
-      }
-      tailAcc += cost;
-      cut = i;
-    }
-    // Ensure `cut` lands on a balanced tool boundary (never orphan a tool result).
-    while (cut > 1 && !balanced[cut]) cut--;
-    if (!balanced[cut] || cut <= tailStart) {
-      // Try moving forward to the next balanced boundary before the final message.
-      let fwd = Math.max(cut + 1, tailStart + 1);
-      while (fwd < body.length && !balanced[fwd]) fwd++;
-      if (fwd < body.length && balanced[fwd]) cut = fwd;
-    }
+    const cut = findRolloverCut(body, tailStart, maxActiveTokens);
     if (cut <= tailStart || cut >= body.length) {
-      // Nothing balanced to archive; return current projection.
-      const out = epoch?.checkpointMsg
-        ? [...systemMsgs, epoch.checkpointMsg, ...currentTail]
-        : [...systemMsgs, ...currentTail];
+      const out = epoch?.checkpointMsg ? [...systemMsgs, epoch.checkpointMsg, ...currentTail] : [...systemMsgs, ...currentTail];
       return { messages: out, changed: Boolean(epoch?.checkpointMsg || stubCache.size), rolledOver: false };
     }
 
@@ -903,20 +918,18 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
 
     const toArchive = body.slice(tailStart, cut);
     const archivedSliceTokens = toArchive.reduce((s, m) => s + estimateMessage(m), 0);
-    const syntheticCompactionMsgs = [
-      ...systemMsgs,
-      ...toArchive,
-      { role: 'user', content: [{ type: 'text', text: 'Archive earlier context into RAM-RAG.' }] },
-    ];
     const compacted = compactToRamRag(sid, {
-      messages: syntheticCompactionMsgs,
+      messages: [
+        ...systemMsgs,
+        ...toArchive,
+        { role: 'user', content: [{ type: 'text', text: 'Archive earlier context into RAM-RAG.' }] },
+      ],
       maxTokens: 1600,
       currentUserRequest,
+      callMap,
     });
     if (!compacted.text) {
-      const out = epoch?.checkpointMsg
-        ? [...systemMsgs, epoch.checkpointMsg, ...currentTail]
-        : [...systemMsgs, ...currentTail];
+      const out = epoch?.checkpointMsg ? [...systemMsgs, epoch.checkpointMsg, ...currentTail] : [...systemMsgs, ...currentTail];
       return { messages: out, changed: Boolean(epoch?.checkpointMsg || stubCache.size), rolledOver: false };
     }
 
@@ -927,7 +940,6 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
       content: [{ type: 'text', text: compacted.text }],
     };
 
-    // Stub any bulky non-final tool outputs inside the newly kept tail once at rollover (stays stable afterwards).
     const nextStubs = new Map();
     const rawNewTail = body.slice(cut);
     const newTail = rawNewTail.map((m, idx) => {
@@ -939,10 +951,10 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
         return cached;
       }
       const isLast = idx === rawNewTail.length - 1;
-      const callId = m.source?.callId ?? m.toolCallId;
+      const callMeta = callMap.get(m.source?.callId ?? m.toolCallId);
       const stubbed = isLast
-        ? archiveSingleToolMessage(sid, m, callMap.get(callId), 3200, 1200)
-        : archiveSingleToolMessage(sid, m, callMap.get(callId), 0, 0);
+        ? archiveSingleToolMessage(sid, m, callMeta, 3200, 1200)
+        : archiveSingleToolMessage(sid, m, callMeta, 0, 0);
       if (stubbed !== m) nextStubs.set(key, stubbed);
       return stubbed;
     });
@@ -970,12 +982,9 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
     };
   }
 
-  /** Format archived context recall results for the `context_recall` Harness tool. */
   function recall(sessionId, { query = '', chunk_id: chunkIdRaw = null, limit = 5 } = {}) {
     const sid = String(sessionId || '');
-    if (!hasArchive(sid)) {
-      return 'No archived context in RAM for this chat yet.';
-    }
+    if (!hasArchive(sid)) return 'No archived context in RAM for this chat yet.';
 
     const parsedId = chunkIdRaw !== null && chunkIdRaw !== undefined && String(chunkIdRaw).trim() !== ''
       ? Number(String(chunkIdRaw).replace(/^#?c?/i, ''))
@@ -1002,8 +1011,8 @@ export function createRamRagContextStore({ maxBytes = DEFAULT_MAX_RAM_BYTES } = 
     let out = '';
     for (const h of hits) {
       const header = `[#c${h.id} · ${h.title} · ${formatBytes(h.byte_len)}]`;
-      const body = q ? clipMultiline(h.content, 1600) : clip(h.content, 160);
-      const entryText = `${header}\n${body}`;
+      const bodyText = q ? clipMultiline(h.content, 1600) : clip(h.content, 160);
+      const entryText = `${header}\n${bodyText}`;
       const next = out ? `${out}\n\n${entryText}` : entryText;
       if (next.length + note.length > MAX_RECALL_CHARS) {
         return out ? out + note : entryText.slice(0, MAX_RECALL_CHARS - note.length) + note;

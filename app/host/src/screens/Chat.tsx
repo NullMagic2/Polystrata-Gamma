@@ -54,7 +54,7 @@ import { Btn, Dialog, Icon, IconBtn, ErrorNotice, type IconName } from '../compo
 import { composerCap, scrollBehavior } from '../lib/responsive';
 import { relTime, cx, duration, tokens, tps } from '../lib/format';
 import { chosenRemote, hasModelToChat, showNoModelHint } from '../lib/composer-model';
-import { addQuote, clearQuotes, removeQuote, createSubagentExample, getState, go, newSession, parkMessage, takeParked, pushToast, setPreviewTabClosed, setPreviewPanelClosed, branchFrom, markRead, retryLast, selectSession, rewindTo, sendMessage, steerMessage, stopStreaming, useStore, } from '../lib/store';
+import { addQuote, clearQuotes, removeQuote, createSubagentExample, deleteInteraction, getState, go, newSession, parkMessage, takeParked, pushToast, setPreviewTabClosed, setPreviewPanelClosed, branchFrom, markRead, retryLast, selectSession, rewindTo, sendMessage, steerMessage, stopStreaming, useStore, } from '../lib/store';
 import { CopyBtn } from '../components/CopyBtn';
 import { KEYS_UP, PILL_DISTANCE, distanceFromBottom, followAfterScroll, wheelLeavesBottom } from '../lib/follow-scroll';
 import { getSlashCommands } from '../lib/commands';
@@ -1180,6 +1180,7 @@ function MessageView({ message: m, isLast, onEditPrompt, onPreview, onClosePrevi
             }}/>
             <IconBtn name="quote" title={tr("Quote")} onClick={() => activeSession && addQuote(activeSession, m.content, m.id, 'user')}/>
             <IconBtn name="branch" title={tr("Branch from here")} onClick={() => onRequestBranch(m.id)}/>
+            <IconBtn name="trash" title={tr("Delete interaction")} disabled={streaming} onClick={() => deleteInteraction(m.id)}/>
           </span>
         </div>
       </div>);
@@ -1223,6 +1224,7 @@ function MessageView({ message: m, isLast, onEditPrompt, onPreview, onClosePrevi
             <IconBtn name="refresh" title={tr("Ask again")} size={16} onClick={() => void retryLast(m.id)}/>
             <IconBtn name="quote" title={tr("Quote")} size={16} onClick={() => activeSession && addQuote(activeSession, m.content, m.id, 'assistant')}/>
             <IconBtn name="branch" title={tr("Branch from here")} size={16} onClick={() => onRequestBranch(m.id)}/>
+            <IconBtn name="trash" title={tr("Delete interaction")} size={16} disabled={streaming} onClick={() => deleteInteraction(m.id)}/>
           </span>
           {tr(m.tokens || m.tps || m.durationMs ? <span className="xs muted response-stats">{tr(m.tokens ? `${tokens(m.tokens)} tokens` : '')}{tr(m.tps ? ` · ${tps(m.tps)} tok/s` : '')}{tr(m.durationMs ? ` · ${duration(m.durationMs)}` : '')}{tr(m.demo ? ' · Example' : '')}</span> : null)}
         </div>) : null)}
