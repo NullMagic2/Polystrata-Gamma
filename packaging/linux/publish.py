@@ -29,8 +29,8 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 ## What’s new in revision {revision}
 
 - **NemoChonk Native Tool-Calling Reliability Fixes (`frontend.py` & `tool-loading.mjs`)**:
-  - Repairs unbracketed comma-separated array items inside `[TOOL_CALLS]name[ARGS]{...}` (e.g. `{"queries": "q1", "q2"}` → `{"queries": ["q1", "q2"]}`) and trailing commas before `}` via a `JSONDecoder(strict=False).raw_decode` fallback (`_nemo_repair_object_json`), preventing raw tool calls from leaking into chat replies while leaving valid JSON untouched.
-  - Repairs stray closing quotes immediately after JSON scalar literals (e.g. `{"chunk_id": 290"}` → `{"chunk_id": 290}`) before `,`/`]`/`}` so a single stray quote no longer flips the scanner into string mode and swallows subsequent parallel `[TOOL_CALLS]` invocations.
+  - Repairs unbracketed comma-separated array items inside `[TOOL_CALLS]name[ARGS]{{...}}` (e.g. `{{"queries": "q1", "q2"}}` → `{{"queries": ["q1", "q2"]}}`) and trailing commas before `}}` via a `JSONDecoder(strict=False).raw_decode` fallback (`_nemo_repair_object_json`), preventing raw tool calls from leaking into chat replies while leaving valid JSON untouched.
+  - Repairs stray closing quotes immediately after JSON scalar literals (e.g. `{{"chunk_id": 290"}}` → `{{"chunk_id": 290}}`) before `,`/`]`/`}}` so a single stray quote no longer flips the scanner into string mode and swallows subsequent parallel `[TOOL_CALLS]` invocations.
   - Strips optional `[CALL_ID]...` suffixes before `[ARGS]` (Mistral v15 token 33) and preserves `[THINK]...[/THINK]` reasoning in the text-only GGUF `_nemo_tool_prompt` fallback.
   - Prevents `projectTools()` in `app/host/server/agent/tool-loading.mjs` from reverting to `light` mode after RAM-RAG compaction checkpoints (`ram-rag-checkpoint` / `compaction`) and keeps previously used tool groups exposed so tools like `read` do not vanish mid-session.
 - **Delete Any User–AI Interaction in Chat (`trash` button)**:
