@@ -1055,7 +1055,7 @@
   "fx02": "Transferido, mas não carregado. Abra Modelos para carregá-lo.",
   "fx04": "{0} ficheiros editados",
   "fx05": "Solte os ficheiros para adicioná-los",
-  "fx06": "Imagens e ficheiros de texto",
+  "fx06": "Imagens, documentos e outros ficheiros",
   "fx09": "O assistente deixa de trabalhar nela. Seu chat e seus ficheiros continuam como estão.",
   "fx10": "Este modelo consegue ler imagens, mas o motor instalado aqui ainda não inclui o leitor de imagens, então Ler imagens está desligado. Atualize o motor em Definições → Sobre para ligar.",
   "fx16": "Definições extras do programa",

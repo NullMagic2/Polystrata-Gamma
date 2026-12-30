@@ -28,6 +28,9 @@ notes = f"""Choose **one** installer for your amd64 desktop.
 
 ## What’s new in revision {revision}
 
+- **Accept Any File Type in Chat Attachments (DOCX, SDLPPX, XLSX, PPTX, PSD, Archives & Binaries up to 100 MB)**:
+  - Removes the restrictive file-dialog `accept` filter in `ComposerControls.tsx` and routes non-vision, non-inline files (Office `.docx`/`.xlsx`/`.pptx`, Trados `.sdlppx`/`.sdlxliff`/`.tmx`/`.tbx`, Photoshop `.psd`/`.psb`, archives, large text files, and arbitrary binaries) through `/api/chat/upload?asFile=1` into `<chatFolder>/.strata/attachments/` via `@path`, including deferred upload when attached on the welcome screen and server unstaging when a chip is removed.
+  - Raises upload and native drag-and-drop limits to **100 MB** (`chat-uploads.mjs`, `native-drop.mjs`, `index.mjs`), accepts Photoshop and non-vision raster MIME types cleanly as file attachments, and updates the drop-zone subtitle across all 11 locale files.
 - **NemoChonk Native Tool-Calling Reliability Fixes (`frontend.py` & `tool-loading.mjs`)**:
   - Repairs unbracketed comma-separated array items inside `[TOOL_CALLS]name[ARGS]{{...}}` (e.g. `{{"queries": "q1", "q2"}}` → `{{"queries": ["q1", "q2"]}}`) and trailing commas before `}}` via a `JSONDecoder(strict=False).raw_decode` fallback (`_nemo_repair_object_json`), preventing raw tool calls from leaking into chat replies while leaving valid JSON untouched.
   - Repairs stray closing quotes immediately after JSON scalar literals (e.g. `{{"chunk_id": 290"}}` → `{{"chunk_id": 290}}`) before `,`/`]`/`}}` so a single stray quote no longer flips the scanner into string mode and swallows subsequent parallel `[TOOL_CALLS]` invocations.

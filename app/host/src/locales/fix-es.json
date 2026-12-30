@@ -4,7 +4,7 @@
  "fx03": "{0} líneas añadidas, {1} eliminadas",
  "fx04": "{0} archivos editados",
  "fx05": "Suelta los archivos para añadirlos",
- "fx06": "Imágenes y archivos de texto",
+ "fx06": "Imágenes, documentos y otros archivos",
  "fx07": "Mantener el objetivo",
  "fx08": "Quitar el objetivo",
  "fx09": "El asistente deja de trabajar en ello. Tu chat y tus archivos se quedan como están.",
@@ -72,5 +72,5 @@
  "fx85": "Abre «Detalles» para ver el motivo.",
  "fxec1": "Hay un motor más nuevo para este ordenador. Sus modelos y ajustes se conservan.",
  "fxec2": "Descargue primero los modelos en ejecución.",
-  "fx86": "Resume los mensajes anteriores para que la conversación vaya más rápido y vuelva a tener espacio"
+ "fx86": "Resume los mensajes anteriores para que la conversación vaya más rápido y vuelva a tener espacio"
 }

@@ -4,7 +4,7 @@
  "fx03": "{0} lines added, {1} removed",
  "fx04": "Edited {0} files",
  "fx05": "Drop files to add them",
- "fx06": "Pictures and text files",
+ "fx06": "Pictures, documents, and other files",
  "fx07": "Keep goal",
  "fx08": "Remove goal",
  "fx09": "The assistant stops working towards it. Your chat and files stay as they are.",
@@ -72,5 +72,5 @@
  "fx85": "Open Details to see why.",
  "fxec1": "A newer engine is available for this computer. Your models and settings stay as they are.",
  "fxec2": "Unload your running models first.",
-  "fx86": "Summarize the older messages so the chat is faster and has room again"
+ "fx86": "Summarize the older messages so the chat is faster and has room again"
 }

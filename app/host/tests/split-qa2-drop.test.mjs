@@ -33,9 +33,15 @@ test('the host keeps only regular files it can read, each for one fetch, for a s
     assert.deepEqual(await drops.add('not a list'), []);
     const many = await drops.add(Array.from({ length: 30 }, () => join(dir, 'notes.md')));
     assert.equal(many.length, MAX_FILES);
-    const big = createNativeDrops({ info: async () => ({ isFile: () => true, size: 26 * 1024 * 1024 }) });
-    assert.deepEqual(await big.add([join(dir, 'notes.md')]), [], 'a file over 25 MB is left out');
+    const big = createNativeDrops({ info: async () => ({ isFile: () => true, size: 101 * 1024 * 1024 }) });
+    assert.deepEqual(await big.add([join(dir, 'notes.md')]), [], 'a file over 100 MB is left out');
     assert.equal(typeOfName('x.JPG'), 'image/jpeg');
+    assert.equal(typeOfName('doc.docx'), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    assert.equal(typeOfName('pkg.sdlppx'), 'application/zip');
+    assert.equal(typeOfName('art.psd'), 'image/vnd.adobe.photoshop');
+    assert.equal(typeOfName('sheet.xlsx'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    assert.equal(typeOfName('deck.pptx'), 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    assert.equal(typeOfName('raw.bin'), 'application/octet-stream');
   } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); }
 });
 

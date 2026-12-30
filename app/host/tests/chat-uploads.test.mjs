@@ -38,7 +38,23 @@ test('pictures and files arrive as multipart, a data address or raw bytes; pictu
     assert.throws(() => up.accept('c1', { body: Buffer.from('GIF89a....'), contentType: 'image/gif', name: 'a.gif' }), /PNG, JPEG or WebP/);
     const bigPng = Buffer.concat([PNG, Buffer.alloc(7 * 1024 * 1024)]);
     assert.throws(() => up.accept('c1', { body: bigPng, contentType: 'image/png', name: 'big.png' }), /bigger than 6 MB/);
-    assert.throws(() => up.accept('c1', { body: Buffer.alloc(13 * 1024 * 1024), contentType: 'application/pdf', name: 'huge.pdf' }), /bigger than 12 MB/);
+    assert.throws(() => up.accept('c1', { body: Buffer.alloc(101 * 1024 * 1024), contentType: 'application/pdf', name: 'huge.pdf' }), /bigger than 100 MB/);
+    // Office, CAT (SDLPPX), design (PSD), and arbitrary binaries land cleanly in `.strata/attachments`.
+    const psd = up.accept('c1', { body: Buffer.from('8BPS\x00\x01\x00\x00'), contentType: 'image/vnd.adobe.photoshop', name: 'banner.psd' })[0];
+    assert.equal(psd.kind, 'file'); assert.equal(psd.attached, true); assert.ok(existsSync(psd.path));
+    for (const [name, type, bytes] of [
+      ['report.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00])],
+      ['pkg.sdlppx', 'application/zip', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14])],
+      ['sheet.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x0a])],
+      ['slides.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x0b])],
+      ['firmware.bin', 'application/octet-stream', Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x00])],
+      ['anim.gif', 'image/gif', Buffer.from('GIF89a....')],
+    ]) {
+      const saved = up.accept('c1', { body: bytes, contentType: type, name, asFile: true })[0];
+      assert.equal(saved.kind, 'file', name);
+      assert.equal(saved.attached, true, name);
+      assert.ok(readFileSync(saved.path).equals(bytes), `${name} bytes are preserved verbatim`);
+    }
     const evil = up.accept('c1', { body: Buffer.from('x'), contentType: 'text/plain', name: '..' + String.fromCharCode(92) + '..' + String.fromCharCode(92) + 'evil.txt' });
     assert.ok(evil[0].path.startsWith(join(proj, '.strata', 'attachments')), 'a file name cannot climb out of the attachments folder');
   } finally { rmSync(dir, { recursive: true, force: true }); }

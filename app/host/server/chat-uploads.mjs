@@ -12,9 +12,13 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync,
 import { basename, extname, join } from 'node:path';
 
 export const IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
-export const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 export const MAX_IMAGES = 4;
+
+// Design/raster formats whose MIME starts with `image/` (e.g. Adobe Photoshop PSD) are stored as
+// regular file attachments in `.strata/attachments` rather than rejected as unsupported vision photos.
+const FILE_IMAGE_TYPES = /^image\/(vnd\.adobe\.photoshop|x-photoshop|psd|x-psd)\b/i;
 
 const safeName = name => String(name ?? 'file').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^\.+/, '').slice(0, 120) || 'file';
 
@@ -56,10 +60,10 @@ export function createUploads({ dir, folderOf, attachments }) {
   };
 
   /** Store one file; returns what the page needs to show it. */
-  function saveOne(chatId, f) {
+  function saveOne(chatId, f, { asFile = false } = {}) {
     if (f.bytes.length > MAX_UPLOAD_BYTES) throw Object.assign(new Error(`"${safeName(f.name)}" is bigger than ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.`), { code: 'too-big' });
     // A picture is recognised by its first bytes, not by the name or the type the sender claimed.
-    const real = typeFromBytes(f.bytes);
+    const real = asFile ? null : typeFromBytes(f.bytes);
     if (real) {
       if (f.bytes.length > MAX_IMAGE_BYTES) throw Object.assign(new Error(`The picture "${safeName(f.name)}" is bigger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB. Choose a smaller one.`), { code: 'too-big' });
       const id = randomUUID();
@@ -69,7 +73,9 @@ export function createUploads({ dir, folderOf, attachments }) {
       writeFileSync(metaFile(id), JSON.stringify(meta)); index.set(id, meta);
       return { id, kind: 'image', name: meta.name, type: real, size: meta.size, url: `/api/chat/upload/${id}` };
     }
-    if (/^image\//i.test(f.type)) throw Object.assign(new Error(`"${safeName(f.name)}" is a picture type the model cannot read. Use PNG, JPEG or WebP.`), { code: 'bad-image' });
+    if (!asFile && /^image\//i.test(f.type) && !FILE_IMAGE_TYPES.test(f.type)) {
+      throw Object.assign(new Error(`"${safeName(f.name)}" is a picture type the model cannot read. Use PNG, JPEG or WebP.`), { code: 'bad-image' });
+    }
     const root = folderOf(chatId);
     const target = join(root, '.strata', 'attachments');
     mkdirSync(target, { recursive: true });
@@ -83,7 +89,7 @@ export function createUploads({ dir, folderOf, attachments }) {
 
   return {
     /** Accept a request body in any of the three forms. */
-    accept(chatId, { body, contentType, name }) {
+    accept(chatId, { body, contentType, name, asFile = false }) {
       const ct = String(contentType ?? '');
       let files;
       if (/^multipart\/form-data/i.test(ct)) files = parseMultipart(body, ct);
@@ -97,7 +103,7 @@ export function createUploads({ dir, folderOf, attachments }) {
         });
       } else files = [{ name: name ?? 'file', type: ct || 'application/octet-stream', bytes: body }];
       if (files.length > 10) throw new Error('Drop up to ten files at a time.');
-      return files.map(f => saveOne(chatId, f));
+      return files.map(f => saveOne(chatId, f, { asFile }));
     },
     /** The picture of an upload as { bytes, type, name }, for the page and for the model. */
     image(id) {

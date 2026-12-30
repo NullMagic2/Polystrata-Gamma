@@ -11,7 +11,7 @@ import { pushToast, setChatDefaults, setChatPreferences, useStore } from '../lib
 import { artifactFromUrl, type PreviewArtifact } from '../lib/artifacts';
 import type { ChatMode, Session } from '../lib/types';
 import { attachChatPhoto } from '../lib/chat-photos';
-import { uploadChatFile, FILE_ACCEPT } from '../lib/chat-attach-file';
+import { uploadChatFile, MAX_ATTACH_FILE_BYTES } from '../lib/chat-attach-file';
 import { useNative } from '../lib/native';
 import { isMuseGlimmer, MUSE_EFFORT_MENU, museEffortLabel } from '../../server/muse-glimmer-effort.mjs';
 import { isNemoChonk, NEMO_EFFORT_MENU, nemoEffortLabel } from '../../server/nemochonk-effort.mjs';
@@ -46,7 +46,7 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
     onPreview: (a: PreviewArtifact) => void;
     streaming: boolean;
     onAttach: (name: string, text: string) => void;
-    onAttachFile?: (file: { name: string; kind: 'pdf' }) => void;
+    onAttachFile?: (file: { name: string; kind: 'pdf' | 'file'; path?: string; file?: File }) => void;
     onError: (error: string) => void;
     onSlash: () => void;
 }) {
@@ -130,6 +130,8 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
         setReading(true);
         onError('');
         const texts: string[] = [];
+        const textNames: string[] = [];
+        const errors: string[] = [];
         let bytes = 0;
         let skipped = 0;
         try {
@@ -144,41 +146,51 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
                     if (!pictures.ok) pushToast('info', tr(pictures.message));
                     continue;
                 }
-                if (!directory && session?.id && /\.pdf$/i.test(file.name) && file.size <= 12 * 1024 * 1024) {
-                    // A PDF goes to the chat's folder and is named in the next message; "Open a file" still previews it.
+                // Small plain-text files still inline cleanly into the message; everything else
+                // (PDF, DOCX, XLSX, PPTX, SDLPPX, PSD, archives, binaries, large text files) is
+                // saved into `.strata/attachments` and passed to the assistant via `@path`.
+                if (textTypes.test(file.name) && bytes + file.size <= 256 * 1024) {
+                    const text = await file.text();
+                    if (!text.includes('\u0000')) {
+                        bytes += file.size;
+                        textNames.push(file.name);
+                        texts.push(`File: ${path}\n\n${text}`);
+                        continue;
+                    }
+                }
+                if (directory) {
+                    skipped++;
+                    continue;
+                }
+                if (file.size > MAX_ATTACH_FILE_BYTES) {
+                    errors.push(`"${file.name}" is bigger than ${MAX_ATTACH_FILE_BYTES / 1024 / 1024} MB.`);
+                    continue;
+                }
+                const kind: 'pdf' | 'file' = /\.pdf$/i.test(file.name) ? 'pdf' : 'file';
+                if (session?.id) {
                     const saved = await uploadChatFile(file, session.id);
                     if (onAttachFile)
-                        onAttachFile({ name: saved.name, kind: 'pdf' });
+                        onAttachFile({ name: saved.name, path: saved.path, kind });
                     else
-                        pushToast('success', 'PDF added', `${saved.name} is in this chat. Ask about it in your next message.`);
-                    continue;
-                }
-                if (!directory && (photoTypes.test(file.name) || /\.pdf$/i.test(file.name))) {
-                    await openFile(file);
-                    if (photoTypes.test(file.name))
-                        onError(tr('It is open in preview.'));
-                    continue;
-                }
-                if (!textTypes.test(file.name) || bytes + file.size > 256 * 1024) {
+                        pushToast('success', kind === 'pdf' ? 'PDF added' : 'File added', `${saved.name} is in this chat. Ask about it in your next message.`);
+                } else if (onAttachFile) {
+                    onAttachFile({ name: file.name, kind, file });
+                } else {
                     skipped++;
-                    continue;
                 }
-                const text = await file.text();
-                if (text.includes('\u0000')) {
-                    skipped++;
-                    continue;
-                }
-                bytes += file.size;
-                texts.push(`File: ${path}\n\n${text}`);
             }
             if (texts.length)
-                attachLatest.current(directory ? (selected[0].webkitRelativePath.split('/')[0] || 'Folder') : selected.filter(f => textTypes.test(f.name)).map(f => f.name).join(', '), texts.join('\n\n'));
+                attachLatest.current(directory ? (selected[0].webkitRelativePath.split('/')[0] || 'Folder') : textNames.join(', '), texts.join('\n\n'));
             skipped += Math.max(0, selected.length - 64);
-            if (skipped)
-                onError(`${skipped} file${skipped === 1 ? ' was' : 's were'} skipped. Add up to 64 text files, with 256 KB of text in total. Photos and PDFs can be opened separately.`);
+            if (errors.length)
+                onError(errors.join(' '));
+            else if (skipped)
+                onError(directory
+                    ? `${skipped} file${skipped === 1 ? ' was' : 's were'} skipped. Add up to 64 text files, with 256 KB of text in total.`
+                    : `${skipped} file${skipped === 1 ? ' was' : 's were'} skipped (up to 64 files at a time).`);
         }
-        catch {
-            onError('Some files could not be read. Try adding them separately.');
+        catch (err) {
+            onError(err instanceof Error && err.message ? err.message : 'Some files could not be read. Try adding them separately.');
         }
         finally {
             setReading(false);
@@ -211,7 +223,7 @@ export function ComposerControls({ session, onPreview, onAttach, onAttachFile, o
     }, [reading]);
     return <>
     <Dialog open={toolsOpen} compact title={tr("Enable connected tools?")} onClose={() => setToolsOpen(false)} actions={<><Btn onClick={() => setToolsOpen(false)}>{tr("Keep tools off")}</Btn><Btn variant="primary" onClick={() => { setChatPreferences(session?.id, mode.value === 'chat' || mode.value === 'plan' ? { useTools: true, mode: 'manual' } : { useTools: true }); setToolsOpen(false); }}>{tr("Enable tools")}</Btn></>}><p>{tr("Connected servers can act on the resources you configured. Calls run automatically when the model chooses them, and their results appear in chat.")}</p><p className="small muted">{tr(mode.value === 'chat' || mode.value === 'plan' ? "This switches this conversation to Ask first mode. Servers:" : "Uses your current conversation mode. Servers:")}{' '}{tr((nativeModel?.metrics?.mcp?.servers ?? []).map((s: any) => s.name).join(', '))}.</p></Dialog>
-    <input ref={files} type="file" multiple hidden accept={FILE_ACCEPT} onChange={e => { void addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }}/>
+    <input ref={files} type="file" multiple hidden onChange={e => { void addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }}/>
     <input ref={folder} type="file" multiple hidden onChange={e => { void addFiles(Array.from(e.target.files ?? []), true); e.target.value = ''; }}/>
     <input ref={previewFile} type="file" hidden onChange={e => { void openFile(e.target.files?.[0]); e.target.value = ''; }}/>
     <button ref={trigger} className="composer-add" aria-label={tr("Add or open")} title={tr("Add or open")} disabled={reading} aria-haspopup="menu" aria-expanded={menu} onClick={() => { setPreferences(null); setMenu(v => !v); }}><Icon name="plus" size={20}/></button>

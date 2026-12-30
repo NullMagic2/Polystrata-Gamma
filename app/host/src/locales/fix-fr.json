@@ -4,7 +4,7 @@
  "fx03": "{0} lignes ajoutées, {1} supprimées",
  "fx04": "{0} fichiers modifiés",
  "fx05": "Déposez des fichiers pour les ajouter",
- "fx06": "Images et fichiers texte",
+ "fx06": "Images, documents et autres fichiers",
  "fx07": "Garder l’objectif",
  "fx08": "Supprimer l’objectif",
  "fx09": "L’assistant cesse de travailler à l’atteindre. Votre conversation et vos fichiers restent comme ils sont.",
@@ -72,5 +72,5 @@
  "fx85": "Ouvrez « Détails » pour voir la raison.",
  "fxec1": "Un moteur plus récent est disponible pour cet ordinateur. Vos modèles et vos réglages ne changent pas.",
  "fxec2": "Déchargez d’abord vos modèles en cours d’exécution.",
-  "fx86": "Résumer les anciens messages pour que la conversation soit plus rapide et retrouve de la place"
+ "fx86": "Résumer les anciens messages pour que la conversation soit plus rapide et retrouve de la place"
 }

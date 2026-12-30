@@ -25,6 +25,7 @@ import { ComposerControls } from '../components/ComposerControls';
 import { ChatPhotos } from '../components/ChatPhotos';
 import { pictureStatus } from '../lib/pictures';
 import { useChatPhotos, removeChatPhoto } from '../lib/chat-photos';
+import { uploadChatFile, removeChatAttachment } from '../lib/chat-attach-file';
 import { nativeState, useNative } from '../lib/native';
 import { COMPACT_FILES_FROM, fileAction, mainResult, previewOf } from '../lib/deliverables';
 import { noModelNotice } from '../lib/no-model';
@@ -604,16 +605,19 @@ export function ChatScreen() {
         if (scroller.current?.querySelector('.usage-home'))
             textarea.current?.focus({ preventScroll: true });
     }, [setupVisible, readyForChat, session?.id, messageCount]);
-    const submit = useCallback((rawDraft: string, actions: { setDraft: (v: string) => void; clearAttachments: () => void; getDraft: () => string }, attachments?: { id: string; name: string; kind: 'text' | 'pdf'; content?: string }[], force = false) => {
+    const submit = useCallback((rawDraft: string, actions: { setDraft: (v: string) => void; clearAttachments: () => void; getDraft: () => string }, attachments?: ComposerAttachment[], force = false) => {
         // While a QuestionCard is waiting above the composer, direct keyboard input to the question card instead of refusing with "still answering" (#6668).
         if (session && getState().agentAsks[session.id]?.length) {
             const askInput = document.querySelector<HTMLInputElement>('.askq .askq__own:not(:disabled)');
             askInput?.focus();
             return;
         }
-        const pdfNote = (attachments ?? []).filter(a => a.kind === 'pdf').map(a => `Attached PDF: ${a.name}`).join('\n');
+        const fileNote = (attachments ?? [])
+            .filter(a => a.kind === 'pdf' || a.kind === 'file')
+            .map(a => `${a.kind === 'pdf' ? 'Attached PDF' : 'Attached file'}: ${a.name}`)
+            .join('\n');
         const extraText = (attachments ?? []).filter(a => a.kind === 'text' && a.content).map(a => a.content).join('\n\n');
-        const text = [pdfNote, extraText, rawDraft.trim()].filter(Boolean).join('\n\n');
+        const text = [fileNote, extraText, rawDraft.trim()].filter(Boolean).join('\n\n');
         if (streaming && (queuedPhotos.length || attachments?.length)) return;
         if (queuedPhotos.length) {
             const { remoteModel, providers } = getState();
@@ -667,10 +671,26 @@ export function ChatScreen() {
             const why = noModelNotice(nativeState(), { libraryLoaded: !!loaded });
             if (why) { pushToast('info', tr(why.title), tr(why.message)); return; }
         }
+        const pendingUploads = (attachments ?? []).filter(a => (a.kind === 'pdf' || a.kind === 'file') && a.file);
         actions.setDraft('');
         actions.clearAttachments();
         if (session) clearQuotes(session.id);
-        void sendMessage(session ? quotedMessage(quotes, text, numberQuotes) : text);
+        const outgoing = session ? quotedMessage(quotes, text, numberQuotes) : text;
+        if (pendingUploads.length) {
+            const targetSessionId = session?.id ?? newSession().id;
+            void (async () => {
+                try {
+                    for (const item of pendingUploads) {
+                        if (item.file) await uploadChatFile(item.file, targetSessionId);
+                    }
+                    await sendMessage(outgoing);
+                } catch (e) {
+                    pushToast('error', tr('The file could not be added. Try again.'), e instanceof Error ? e.message : String(e));
+                }
+            })();
+            return;
+        }
+        void sendMessage(outgoing);
     }, [session, queuedPhotos.length, streaming, whileBusy, quotes, numberQuotes, loaded]);
     const onComposerKey = useCallback((_e: React.KeyboardEvent) => { }, []);
     if (!session) {
@@ -843,8 +863,10 @@ interface ComposerHandle {
 interface ComposerAttachment {
     id: string;
     name: string;
-    kind: 'text' | 'pdf';
+    kind: 'text' | 'pdf' | 'file';
     content?: string;
+    path?: string;
+    file?: File;
 }
 function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, onPreview, textareaRef, }: {
     composerRef: React.RefObject<ComposerHandle | null>;
@@ -1047,7 +1069,7 @@ function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, on
           {tr(quoteList.length ? <div className="quotes">{tr(quoteList.map(q => <div className="quote" key={q.id}><button type="button" className="quote__body" title={tr("Go to the quoted message")} onClick={() => document.querySelector(`[data-message-id="${CSS.escape(q.messageId)}"]`)?.scrollIntoView({ block: 'center', behavior: scrollBehavior() })}><span className="xs muted">{tr(q.role === 'user' ? "Quoting you" : "Quoting the assistant")}</span><span className="quote__text">{cleanQuotePreview(q.text) || q.text}</span></button><IconBtn name="x" size={14} title={tr("Remove this quote")} onClick={() => removeQuote(session!.id, q.id)}/></div>))}</div> : null)}
           {tr(parkedList.length ? <div className="parked" role="status">{tr(parkedList.map((text, i) => <div className="parked__item" key={`${i}-${text}`}><span className="xs muted">{tr("Waiting to send")}</span><span className="parked__text" title={text}>{text}</span><IconBtn name="x" size={14} title={tr("Take back")} onClick={() => { const back = takeParked(session!.id, i); if (back !== undefined && !draftRef.current.trim()) setDraft(back); }}/></div>))}</div> : null)}
           <div className="st-composer" data-awaiting-answer={awaitingQuestion || undefined}>
-          {tr(attachedFiles.length ? <div className="composer-attachments">{tr(attachedFiles.map(a => <div key={a.id} className="composer-att">{a.content ? <button type="button" className="composer-att__btn" onClick={() => onPreview({ id: a.id, kind: 'markdown', title: a.name, content: a.content! })}><Icon name="file" size={14}/><span>{a.name}</span></button> : <span className="composer-att__btn"><Icon name="file" size={14}/><span>{a.name}</span></span>}<IconBtn name="x" size={12} title={tr("Remove {0}", [a.name])} onClick={() => setAttachedFiles(prev => prev.filter(x => x.id !== a.id))}/></div>))}</div> : null)}
+          {tr(attachedFiles.length ? <div className="composer-attachments">{tr(attachedFiles.map(a => <div key={a.id} className="composer-att">{a.content ? <button type="button" className="composer-att__btn" onClick={() => onPreview({ id: a.id, kind: 'markdown', title: a.name, content: a.content! })}><Icon name="file" size={14}/><span>{a.name}</span></button> : <span className="composer-att__btn"><Icon name="file" size={14}/><span>{a.name}</span></span>}<IconBtn name="x" size={12} title={tr("Remove {0}", [a.name])} onClick={() => { setAttachedFiles(prev => prev.filter(x => x.id !== a.id)); if (a.path && session?.id) void removeChatAttachment(session.id, a.path); }}/></div>))}</div> : null)}
           {tr(photos.length ? <ChatPhotos photos={photos} onRemove={id => removeChatPhoto(id, session?.id)}/> : null)}
           <textarea ref={textareaRef} rows={1} value={draft} disabled={awaitingQuestion} aria-label={productText("Message PolyStrata")} placeholder={productText(awaitingQuestion ? 'Answer the question above to continue…' : canChat ? 'Message PolyStrata…' : 'Load a model to start chatting…')} onFocus={() => setSlashDismissed(false)} onBlur={() => { ime.current.reset(); if (draftRef.current && !draftRef.current.trim()) setDraft(''); }} onCompositionStart={() => ime.current.compositionStart()} onCompositionEnd={(e) => ime.current.compositionEnd(e.timeStamp)} onChange={(e) => {
             const value = e.target.value;

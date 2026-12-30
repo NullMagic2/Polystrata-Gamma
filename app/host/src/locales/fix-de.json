@@ -4,7 +4,7 @@
  "fx03": "{0} Zeilen hinzugefügt, {1} entfernt",
  "fx04": "{0} Dateien bearbeitet",
  "fx05": "Dateien hier ablegen, um sie hinzuzufügen",
- "fx06": "Bilder und Textdateien",
+ "fx06": "Bilder, Dokumente und andere Dateien",
  "fx07": "Ziel behalten",
  "fx08": "Ziel entfernen",
  "fx09": "Der Assistent arbeitet nicht mehr darauf hin. Ihr Chat und Ihre Dateien bleiben unverändert.",
@@ -72,5 +72,5 @@
  "fx85": "Unter „Details“ steht der Grund.",
  "fxec1": "Für diesen Computer gibt es eine neuere Engine. Ihre Modelle und Einstellungen bleiben unverändert.",
  "fxec2": "Beenden Sie zuerst Ihre laufenden Modelle.",
-  "fx86": "Ältere Nachrichten zusammenfassen, damit die Unterhaltung wieder schneller ist und Platz hat"
+ "fx86": "Ältere Nachrichten zusammenfassen, damit die Unterhaltung wieder schneller ist und Platz hat"
 }
