@@ -90,5 +90,12 @@
  "ui89": "Layer sharing (CLSA)",
  "ui90": "2-layer pairs (Recommended)",
  "ui91": "4-layer groups (Experimental)",
- "ui92": "Delete interaction"
+ "ui92": "Delete interaction",
+ "ui93": "Show in folder",
+ "ui94": "Load local image model…",
+ "ui95": "Image runner",
+ "ui96": "Load image model",
+ "ui97": "Add image model",
+ "ui98": "Generate",
+ "ui99": "Generating…"
 }

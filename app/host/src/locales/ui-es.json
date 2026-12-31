@@ -90,5 +90,12 @@
  "ui89": "Compartición de capas (CLSA)",
  "ui90": "Pares de 2 capas (Recomendado)",
  "ui91": "Grupos de 4 capas (Experimental)",
- "ui92": "Eliminar interacción"
+ "ui92": "Eliminar interacción",
+ "ui93": "Mostrar en la carpeta",
+ "ui94": "Cargar modelo de imagen local…",
+ "ui95": "Motor de imagen",
+ "ui96": "Cargar modelo de imagen",
+ "ui97": "Añadir modelo de imagen",
+ "ui98": "Generar",
+ "ui99": "Generando…"
 }

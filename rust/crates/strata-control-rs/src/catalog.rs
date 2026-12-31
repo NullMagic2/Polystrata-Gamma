@@ -200,7 +200,7 @@ pub fn nemochonk_cards(hw: &HardwareReport) -> Vec<usize> {
         .filter(|g| {
             g.usable
                 && g.vendor.eq_ignore_ascii_case("amd")
-                && g.arch.split(':').next().unwrap_or("") == "gfx1100"
+                && strata_core::hardware::is_supported_hip_arch(&g.arch)
         })
         .map(|g| g.index)
         .collect()
@@ -217,7 +217,7 @@ pub fn nemochonk_cards_from_value(hw: &Value) -> Vec<usize> {
         let arch = g.get("arch").and_then(|v| v.as_str()).unwrap_or("");
         if usable
             && vendor.eq_ignore_ascii_case("amd")
-            && arch.split(':').next().unwrap_or("") == "gfx1100"
+            && strata_core::hardware::is_supported_hip_arch(arch)
         {
             if let Some(idx) = g.get("index").and_then(|v| v.as_u64()) {
                 out.push(idx as usize);
@@ -228,11 +228,42 @@ pub fn nemochonk_cards_from_value(hw: &Value) -> Vec<usize> {
 }
 
 pub fn nemochonk_engine(root: &Path, family: &str) -> PathBuf {
+    let exe_name = if cfg!(windows) {
+        "maya-nemochonk.exe"
+    } else {
+        "maya-nemochonk"
+    };
+    if let Ok(explicit) = std::env::var("STRATA_NEMOCHONK_ENGINE") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return p;
+        }
+    }
     let mut dir = root.join("engine-poly");
     if family == "nemochonk-maya" {
         dir = dir.join("maya-l");
     }
-    dir.join("maya-nemochonk")
+    let direct = dir.join(exe_name);
+    if direct.is_file() {
+        return direct;
+    }
+    let comp_engine = strata_core::paths::components_dir().join("engine");
+    if let Ok(entries) = fs::read_dir(&comp_engine) {
+        for entry in entries.flatten() {
+            let mut cdir = entry.path();
+            if family == "nemochonk-maya" {
+                let maya = cdir.join("maya-l").join(exe_name);
+                if maya.is_file() {
+                    return maya;
+                }
+            }
+            cdir = cdir.join(exe_name);
+            if cdir.is_file() {
+                return cdir;
+            }
+        }
+    }
+    direct
 }
 
 /// Exact port of `nemochonk.py::catalog(root, install, hw)`.

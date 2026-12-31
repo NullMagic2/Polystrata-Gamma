@@ -24,7 +24,7 @@ use strata_control_rs::{doctor, PolyBridge};
 use strata_core::gguf::{collect_gguf_files, inspect_poly_gguf, read_gguf_header};
 use strata_core::hardware::host_memory_mib;
 
-use crate::files::open_chat_file;
+use crate::files::{open_chat_file, reveal_path_in_explorer};
 use crate::hub::EventHub;
 use crate::hub_downloads::{HubReceipts, HubTransferManager, HubTransferRecord};
 use crate::monitor::MonitorService;
@@ -2616,6 +2616,90 @@ impl NativeControl {
             let _ = open_chat_file(&root, Some(p), how).map_err(|e| anyhow::anyhow!(e.message))?;
         }
         Ok(info)
+    }
+
+    /// Resolve the best on-disk weight file or directory for an installed model so the user
+    /// can reveal it directly in their system file explorer.
+    pub fn resolve_model_explorer_target(&self, model: &str) -> Result<PathBuf> {
+        let cfg_path = self.config_path_for(model)?;
+        let raw = fs::read_to_string(&cfg_path).unwrap_or_default();
+        let cfg: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for key in [
+            "custom_source",
+            "own_gguf_dir",
+            "gguf_dir",
+            "model_path",
+            "weights",
+            "model_dir",
+            "pack_dir",
+            "run_data_dir",
+            "data_dir",
+        ] {
+            if let Some(s) = cfg.get(key).and_then(|v| v.as_str()).map(str::trim) {
+                if !s.is_empty() {
+                    candidates.push(PathBuf::from(s));
+                }
+            }
+        }
+        if let Some(args) = cfg.get("args").and_then(|v| v.as_array()) {
+            let strs: Vec<&str> = args.iter().filter_map(|v| v.as_str()).collect();
+            for (i, tok) in strs.iter().enumerate() {
+                if matches!(*tok, "--model" | "-m" | "--weights" | "--pack" | "--dir" | "--gguf") {
+                    if let Some(next) = strs.get(i + 1) {
+                        if !next.trim().is_empty() {
+                            candidates.push(PathBuf::from(next.trim()));
+                        }
+                    }
+                } else if let Some(val) = tok
+                    .strip_prefix("--model=")
+                    .or_else(|| tok.strip_prefix("--weights="))
+                    .or_else(|| tok.strip_prefix("--pack="))
+                    .or_else(|| tok.strip_prefix("--dir="))
+                {
+                    if !val.trim().is_empty() {
+                        candidates.push(PathBuf::from(val.trim()));
+                    }
+                }
+            }
+        }
+        // Check installed state metadata (`runDataFolder` / `dataFolder`).
+        if let Some(models) = self
+            .state()
+            .pointer("/installed/models")
+            .and_then(|v| v.as_array())
+        {
+            if let Some(m) = models
+                .iter()
+                .find(|x| x.get("model").and_then(|v| v.as_str()) == Some(model))
+            {
+                for k in ["runDataFolder", "dataFolder"] {
+                    if let Some(s) = m.get(k).and_then(|v| v.as_str()).map(str::trim) {
+                        if !s.is_empty() {
+                            candidates.push(PathBuf::from(s));
+                        }
+                    }
+                }
+            }
+        }
+
+        for cand in candidates {
+            if cand.exists() {
+                return Ok(cand);
+            }
+            if let Some(parent) = cand.parent() {
+                if parent.exists() {
+                    return Ok(parent.to_path_buf());
+                }
+            }
+        }
+        Ok(cfg_path)
+    }
+
+    pub fn reveal_model_in_explorer(&self, model: &str) -> Result<Value> {
+        let target = self.resolve_model_explorer_target(model)?;
+        reveal_path_in_explorer(&target)
     }
 
     // ------------------------------------------------------------------------

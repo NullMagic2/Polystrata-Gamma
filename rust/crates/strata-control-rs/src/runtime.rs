@@ -552,6 +552,7 @@ fn tail_lines(path: &Path, max_lines: usize) -> Vec<String> {
     lines[start..].to_vec()
 }
 
+#[allow(dead_code)]
 fn signal_process_group(pid: u32, sig: i32) {
     #[cfg(unix)]
     unsafe {

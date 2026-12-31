@@ -9,6 +9,7 @@ pub mod files;
 pub mod guard;
 pub mod hub;
 pub mod hub_downloads;
+pub mod image_models;
 pub mod monitor;
 pub mod native_control;
 pub mod providers;
@@ -25,7 +26,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,7 @@ use crate::files::{
 use crate::guard::{bad_host_response, refusal_response, serve_static_asset, RequestGuard};
 use crate::hub::EventHub;
 use crate::hub_downloads::{hub_files, inspect_hub, search_hub};
+use crate::image_models::ImageModelManager;
 use crate::monitor::{save_monitor_snapshot, spawn_monitor_loop, MonitorService};
 use crate::native_control::{spawn_native_poll_loop, NativeControl};
 use crate::providers::ModelProviders;
@@ -217,6 +219,7 @@ pub struct HostState {
     pub guard: RequestGuard,
     pub hub: EventHub,
     pub store: Arc<HostStore>,
+    pub image_models: Arc<ImageModelManager>,
     pub monitor: Arc<MonitorService>,
     pub chats: Arc<ChatStore>,
     pub helper_records: Arc<HelperRecords>,
@@ -304,6 +307,7 @@ fn build_host_router_inner(
     isolated_data_dir: bool,
 ) -> Result<(axum::Router, Arc<HostState>)> {
     let data_dir = store.data_dir.clone();
+    let image_models = Arc::new(ImageModelManager::new(&data_dir, &store.models_dir()));
     let guard = RequestGuard::new(opts.port, &opts.host);
     let monitor = Arc::new(MonitorService::new());
     let chats = Arc::new(ChatStore::new(&data_dir));
@@ -340,6 +344,7 @@ fn build_host_router_inner(
         guard,
         hub: hub.clone(),
         store: store.clone(),
+        image_models,
         monitor: monitor.clone(),
         chats,
         helper_records,
@@ -597,6 +602,34 @@ async fn dispatch_v1(
     };
     if path == "/v1/models" && *method == Method::GET {
         return handle_v1_models(&ctx, &headers).await;
+    }
+    if path == "/v1/images/generations" && *method == Method::POST {
+        let body = match read_json_body(req, MAX_DEFAULT_JSON_BYTES).await {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let simulated = !state.store.is_real_mode();
+        return match state.image_models.generate(&body, simulated).await {
+            Ok(res) => {
+                let b64 = res
+                    .get("b64_json")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let url = res.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let created = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                json_resp(
+                    StatusCode::OK,
+                    json!({
+                        "created": created,
+                        "data": [{ "b64_json": b64, "url": url }],
+                    }),
+                )
+            }
+            Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+        };
     }
     if *method == Method::POST
         && matches!(
@@ -1096,6 +1129,8 @@ async fn dispatch_api(
             }
             let _ = state.native.set_download_directory(&canon.to_string_lossy());
         }
+        state.image_models.set_models_dir(&canon);
+        let simulated = !state.store.is_real_mode();
         let hw = state.monitor.detect_hardware(&canon, true);
         let total_gb = hw
             .pointer("/memory/totalGb")
@@ -1105,7 +1140,7 @@ async fn dispatch_api(
             StatusCode::OK,
             json!({
                 "library": state.store.legacy_models_library(),
-                "imageModels": state.store.image_models_library(),
+                "imageModels": state.image_models.library(simulated),
                 "runtime": state.store.legacy_runtime_state(total_gb),
                 "hardware": hw,
                 "setup": state.store.setup_state(),
@@ -1113,23 +1148,131 @@ async fn dispatch_api(
         );
     }
     if path == "/api/image-models" && *method == Method::GET {
-        return json_resp(StatusCode::OK, state.store.image_models_library());
+        let simulated = !state.store.is_real_mode();
+        return json_resp(StatusCode::OK, state.image_models.library(simulated));
     }
     if path == "/api/image-models" && *method == Method::PATCH {
         let body = match read_json_body(req, 65_536).await {
             Ok(b) => b,
             Err(r) => return r,
         };
+        let simulated = !state.store.is_real_mode();
+        if body.get("enginePath").is_some() || body.get("apiUrl").is_some() {
+            match state.image_models.configure_engine(
+                body.get("enginePath").and_then(|v| v.as_str()),
+                body.get("apiUrl").and_then(|v| v.as_str()),
+                &state.hub,
+                simulated,
+            ) {
+                Ok(res) => return json_resp(StatusCode::OK, res),
+                Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+            }
+        }
         let sel = body.get("selected").and_then(|v| v.as_str()).unwrap_or("off");
-        match state.store.image_models_select(sel, &state.hub) {
+        match state.image_models.select(sel, &state.hub, simulated) {
             Ok(res) => return json_resp(StatusCode::OK, res),
             Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
         }
     }
     if path == "/api/image-models/apply" && *method == Method::POST {
-        match state.store.image_models_apply(&state.hub) {
+        let simulated = !state.store.is_real_mode();
+        match state.image_models.apply(&state.hub, simulated) {
             Ok(res) => return json_resp(StatusCode::OK, res),
             Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+        }
+    }
+    if path == "/api/image-models/import" && *method == Method::POST {
+        let body = match read_json_body(req, 65_536).await {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let simulated = !state.store.is_real_mode();
+        match state.image_models.import_local(&body, &state.hub, simulated) {
+            Ok(res) => return json_resp(StatusCode::OK, res),
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+        }
+    }
+    if path == "/api/image-models/generate" && *method == Method::POST {
+        let body = match read_json_body(req, 65_536).await {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let simulated = !state.store.is_real_mode();
+        match state.image_models.generate(&body, simulated).await {
+            Ok(res) => return json_resp(StatusCode::OK, res),
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+        }
+    }
+    if let Some(fname) = path.strip_prefix("/api/image-models/output/") {
+        if *method == Method::GET {
+            let safe = PathBuf::from(fname)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if safe.is_empty() || safe != fname {
+                return err_resp(StatusCode::BAD_REQUEST, "Invalid image filename.");
+            }
+            let file_path = state.image_models.output_dir().join(&safe);
+            if let Ok(bytes) = fs::read(&file_path) {
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "image/png")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(Body::from(bytes))
+                    .unwrap();
+            }
+            return err_resp(StatusCode::NOT_FOUND, "Generated image not found.");
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/api/image-models/") {
+        let simulated = !state.store.is_real_mode();
+        if let Some(raw_id) = rest.strip_suffix("/install") {
+            if *method == Method::POST {
+                let id = urlencoding::decode(raw_id)
+                    .map(|c| c.into_owned())
+                    .unwrap_or_else(|_| raw_id.to_string());
+                match state
+                    .image_models
+                    .start_install(&id, Arc::new(state.hub.clone()), simulated)
+                {
+                    Ok(res) => return json_resp(StatusCode::OK, res),
+                    Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+                }
+            }
+        }
+        if let Some(raw_id) = rest.strip_suffix("/cancel") {
+            if *method == Method::POST {
+                let id = urlencoding::decode(raw_id)
+                    .map(|c| c.into_owned())
+                    .unwrap_or_else(|_| raw_id.to_string());
+                return json_resp(
+                    StatusCode::OK,
+                    state.image_models.cancel_install(&id, &state.hub, simulated),
+                );
+            }
+        }
+        if let Some(raw_id) = rest.strip_suffix("/reveal") {
+            if *method == Method::POST {
+                let id = urlencoding::decode(raw_id)
+                    .map(|c| c.into_owned())
+                    .unwrap_or_else(|_| raw_id.to_string());
+                match state.image_models.reveal_variant(&id) {
+                    Ok(res) => return json_resp(StatusCode::OK, res),
+                    Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+                }
+            }
+        }
+        if !rest.contains('/') && *method == Method::DELETE {
+            let id = urlencoding::decode(rest)
+                .map(|c| c.into_owned())
+                .unwrap_or_else(|_| rest.to_string());
+            match state
+                .image_models
+                .delete_variant(&id, &state.hub, simulated)
+            {
+                Ok(res) => return json_resp(StatusCode::OK, res),
+                Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+            }
         }
     }
     if path == "/api/models" && *method == Method::GET {
@@ -1176,32 +1319,133 @@ async fn dispatch_api(
     }
     if path == "/api/local-models/browse" && *method == Method::GET {
         let default_dir = state.store.models_dir();
-        let dir = query
+        let home = strata_core::paths::home_dir();
+        let raw_dir = query
             .get("directory")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| default_dir.clone());
-        let mut entries = Vec::new();
-        if let Ok(rd) = fs::read_dir(&dir) {
-            for ent in rd.flatten().take(200) {
-                let p = ent.path();
-                let name = ent.file_name().to_string_lossy().into_owned();
-                if p.is_dir() && !name.starts_with('.') {
-                    entries.push(json!({ "name": name, "path": p.to_string_lossy(), "kind": "dir" }));
-                } else if name.to_ascii_lowercase().ends_with(".gguf") {
+            .map(|s| s.trim().trim_matches('"').trim_matches('\''))
+            .filter(|s| !s.is_empty());
+
+        let mut dir = match raw_dir {
+            Some("~") => home.clone(),
+            Some(s) if s.starts_with("~/") || s.starts_with("~\\") => home.join(&s[2..]),
+            Some(s) => PathBuf::from(s),
+            None => {
+                if default_dir.is_dir() {
+                    default_dir.clone()
+                } else {
+                    home.clone()
+                }
+            }
+        };
+        if dir.is_file() {
+            if let Some(p) = dir.parent() {
+                dir = p.to_path_buf();
+            }
+        }
+        if !dir.is_dir() {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                format!("Folder not found: {}", dir.display()),
+            );
+        }
+        let canon = fs::canonicalize(&dir).unwrap_or(dir);
+        let display_path = |p: &Path| -> String {
+            let s = p.to_string_lossy().into_owned();
+            #[cfg(windows)]
+            {
+                if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                    return stripped.to_string();
+                }
+            }
+            s
+        };
+
+        let mut folders: Vec<(String, Value)> = Vec::new();
+        let mut models: Vec<(String, Value)> = Vec::new();
+        let mut truncated = false;
+        const MAX_BROWSE_ENTRIES: usize = 300;
+        let rd = match fs::read_dir(&canon) {
+            Ok(rd) => rd,
+            Err(e) => {
+                return err_resp(
+                    StatusCode::BAD_REQUEST,
+                    format!("Could not open folder {}: {e}", display_path(&canon)),
+                );
+            }
+        };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            if p.is_dir() {
+                folders.push((
+                    name.to_ascii_lowercase(),
+                    json!({ "name": name, "path": display_path(&p), "kind": "folder" }),
+                ));
+            } else {
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".gguf") || lower.ends_with(".safetensors") {
                     let sz = ent.metadata().map(|m| m.len()).unwrap_or(0);
-                    entries.push(json!({ "name": name, "path": p.to_string_lossy(), "kind": "model", "bytes": sz }));
+                    models.push((
+                        lower,
+                        json!({
+                            "name": name,
+                            "path": display_path(&p),
+                            "kind": "model",
+                            "bytes": sz,
+                        }),
+                    ));
                 }
             }
         }
+        folders.sort_by(|a, b| a.0.cmp(&b.0));
+        models.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut entries: Vec<Value> = folders
+            .into_iter()
+            .map(|(_, v)| v)
+            .chain(models.into_iter().map(|(_, v)| v))
+            .collect();
+        if entries.len() > MAX_BROWSE_ENTRIES {
+            entries.truncate(MAX_BROWSE_ENTRIES);
+            truncated = true;
+        }
+
+        let parent = canon
+            .parent()
+            .filter(|p| *p != canon.as_path())
+            .map(display_path);
+
+        let mut shortcuts = Vec::new();
+        if default_dir.is_dir() {
+            shortcuts.push(json!({ "name": "Model directory", "path": display_path(&default_dir) }));
+        }
+        shortcuts.push(json!({ "name": "Home", "path": display_path(&home) }));
+        for (label, sub) in [("Downloads", "Downloads"), ("Documents", "Documents")] {
+            let cand = home.join(sub);
+            if cand.is_dir() {
+                shortcuts.push(json!({ "name": label, "path": display_path(&cand) }));
+            }
+        }
+        #[cfg(windows)]
+        {
+            for letter in b'C'..=b'Z' {
+                let drive = format!("{}:\\", letter as char);
+                if Path::new(&drive).is_dir() {
+                    shortcuts.push(json!({ "name": format!("{}:", letter as char), "path": drive }));
+                }
+            }
+        }
+
         return json_resp(
             StatusCode::OK,
             json!({
-                "directory": dir.to_string_lossy(),
+                "directory": display_path(&canon),
+                "parent": parent,
                 "entries": entries,
-                "shortcuts": [
-                    { "name": "Model directory", "path": default_dir.to_string_lossy() },
-                    { "name": "Home", "path": strata_core::paths::home_dir().to_string_lossy() },
-                ]
+                "truncated": truncated,
+                "shortcuts": shortcuts,
             }),
         );
     }
@@ -2904,6 +3148,17 @@ async fn dispatch_native_api(
             }
             if *method == Method::POST {
                 return match state.native.open_model_settings_file(model_id, false) {
+                    Ok(info) => json_resp(StatusCode::OK, info),
+                    Err(e) => map_native_err(e),
+                };
+            }
+        }
+        if let Some(model_id) = rest.strip_suffix("/reveal") {
+            let model_id = urlencoding::decode(model_id)
+                .map(|c| c.into_owned())
+                .unwrap_or_else(|_| model_id.to_string());
+            if *method == Method::POST {
+                return match state.native.reveal_model_in_explorer(&model_id) {
                     Ok(info) => json_resp(StatusCode::OK, info),
                     Err(e) => map_native_err(e),
                 };

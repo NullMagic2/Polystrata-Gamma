@@ -714,8 +714,8 @@ impl ChatTemplate {
 
 impl ParserDialect {
     fn from_meta(arch: &str, family: &str, model_name: &str, template_src: &str) -> Self {
-        let combined_family = if family.is_empty() { model_name } else { family };
-        crate::parser::ParserConfig::detect_dialect(arch, combined_family, template_src)
+        let combined = format!("{family} {model_name}");
+        crate::parser::ParserConfig::detect_dialect(arch, combined.trim(), template_src)
     }
 }
 

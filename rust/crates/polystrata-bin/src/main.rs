@@ -12,6 +12,8 @@
 //! - `packaging/linux/polystrata-preview` (`preview` / `/usr/bin/polystrata-preview`)
 //! - `integrations/polystrata-dock.py` (`dock-pin` GNOME dock integration)
 
+mod engine_builder;
+#[cfg_attr(not(unix), allow(dead_code))]
 mod linux_desktop;
 mod packager;
 
@@ -38,6 +40,7 @@ Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-m
   polystrata chat [options]      Chat or list installed models (--list-models)
   polystrata benchmark [options] Benchmark an installed model
   polystrata server [options]    Run the local API and web monitor
+  polystrata engine [info|build] Inspect or build a generic/native engine (HIP/CUDA/Metal/CPU)
   polystrata <command>           Other Control / CLI commands
   polystrata --version           Print the package version
 
@@ -517,6 +520,7 @@ fn dispatch() -> Result<i32> {
         }
         "tokenizer" => run_tokenizer_cli(&slice[1..]),
         "dflash2-pack" => run_dflash2_pack_cli(&slice[1..]),
+        "engine" => engine_builder::run_engine_cli(&slice[1..]),
         "check" => {
             let hw = strata_core::hardware::probe_hardware();
             println!("{}", serde_json::to_string_pretty(&hw)?);

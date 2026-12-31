@@ -18,6 +18,7 @@ use crate::util::{disk_space_bytes, now_iso, now_ms, round_f64};
 
 const HISTORY_CAP: usize = 60;
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 struct CpuTickSample {
     total: u64,
@@ -776,6 +777,7 @@ fn detect_cpu_ghz() -> f64 {
     0.0
 }
 
+#[allow(dead_code)]
 fn parse_proc_stat_line(line: &str) -> Option<CpuTickSample> {
     let mut parts = line.split_whitespace();
     let _name = parts.next()?;
@@ -876,6 +878,7 @@ fn read_linux_cpu_temp_c() -> Option<f64> {
 }
 
 fn sample_gpu_readings(hw_gpus: &[Value]) -> Vec<Value> {
+    #[allow(unused_mut)]
     let mut drm_cards: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "linux")]
     {

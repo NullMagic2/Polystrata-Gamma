@@ -1263,14 +1263,45 @@ export async function selectImageModel(selected: ImageModelChoice) {
   try { set({ imageModels: await api.patch<ImageModelLibrary>('/api/image-models', { selected }) }); }
   finally { set(s => ({ busy: { ...s.busy, 'image:select': false } })); }
 }
-export async function installImageModel(id: Exclude<ImageModelChoice, 'off'>) {
-  set({ imageModels: await api.post<ImageModelLibrary>(`/api/image-models/${id}/install`) });
+export async function installImageModel(id: string) {
+  set({ imageModels: await api.post<ImageModelLibrary>(`/api/image-models/${encodeURIComponent(id)}/install`) });
 }
-export async function cancelImageModel(id: Exclude<ImageModelChoice, 'off'>) {
-  set({ imageModels: await api.post<ImageModelLibrary>(`/api/image-models/${id}/cancel`) });
+export async function cancelImageModel(id: string) {
+  set({ imageModels: await api.post<ImageModelLibrary>(`/api/image-models/${encodeURIComponent(id)}/cancel`) });
 }
 export async function applyImageModel() {
   set({ imageModels: await api.post<ImageModelLibrary>('/api/image-models/apply') });
+}
+export async function importImageModel(payload: {
+  path: string;
+  familyId?: string;
+  label?: string;
+  vae?: string;
+  textEncoder?: string;
+  clipL?: string;
+}) {
+  set({ imageModels: await api.post<ImageModelLibrary>('/api/image-models/import', payload) });
+}
+export async function deleteImageModel(id: string) {
+  set({ imageModels: await api.del<ImageModelLibrary>(`/api/image-models/${encodeURIComponent(id)}`) });
+}
+export async function revealImageModel(id: string) {
+  await api.post(`/api/image-models/${encodeURIComponent(id)}/reveal`);
+}
+export async function configureImageEngine(payload: { enginePath?: string; apiUrl?: string }) {
+  set({ imageModels: await api.patch<ImageModelLibrary>('/api/image-models', payload) });
+}
+export async function generateImage(payload: {
+  prompt: string;
+  model?: string;
+  width?: number;
+  height?: number;
+  steps?: number;
+}) {
+  return await api.post<{ ok: boolean; model: string; url: string; path: string; width: number; height: number }>(
+    '/api/image-models/generate',
+    payload,
+  );
 }
 
 export async function installVariant(id: string) {

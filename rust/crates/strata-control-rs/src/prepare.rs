@@ -45,20 +45,80 @@ pub const POLY_GGUF_FAMILIES: &[&str] = &[
 ];
 
 pub fn poly_engine_path(root: &Path) -> PathBuf {
-    let direct = root.join("engine-poly").join("strata-poly");
+    let exe_name = if cfg!(windows) {
+        "strata-poly.exe"
+    } else {
+        "strata-poly"
+    };
+    for var in ["STRATA_POLY_ENGINE", "STRATA_ENGINE_BIN"] {
+        if let Ok(raw) = env::var(var) {
+            let cand = PathBuf::from(raw.trim());
+            if cand.is_file() {
+                return cand;
+            }
+        }
+    }
+    let direct = root.join("engine-poly").join(exe_name);
     if direct.is_file() {
         return direct;
     }
-    let nested = root.join("terminal").join("engine-poly").join("strata-poly");
+    let nested = root.join("terminal").join("engine-poly").join(exe_name);
     if nested.is_file() {
         return nested;
     }
     let bundled = root
         .join("engines")
         .join("qwen4-dflash2")
-        .join("strata-poly");
+        .join(exe_name);
     if bundled.is_file() {
         return bundled;
+    }
+    let comp_engine = strata_core::paths::components_dir().join("engine");
+    if let Ok(raw) = fs::read_to_string(comp_engine.join("active.json")) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            for key in ["version", "active", "current", "primary", "folder"] {
+                if let Some(sub) = val.get(key).and_then(|v| v.as_str()) {
+                    let cand = comp_engine.join(sub.trim()).join(exe_name);
+                    if cand.is_file() {
+                        return cand;
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(&comp_engine) {
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        dirs.reverse();
+        for dir in dirs {
+            let cand = dir.join(exe_name);
+            if cand.is_file() {
+                return cand;
+            }
+        }
+    }
+    let pkg_bundled = strata_core::paths::package_root()
+        .join("engines")
+        .join("qwen4-dflash2")
+        .join(exe_name);
+    if pkg_bundled.is_file() {
+        return pkg_bundled;
+    }
+    if let Ok(path_env) = env::var("PATH") {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        for dir in path_env.split(sep) {
+            if dir.is_empty() {
+                continue;
+            }
+            let cand = Path::new(dir).join(exe_name);
+            if cand.is_file() {
+                return cand;
+            }
+        }
     }
     direct
 }
@@ -239,7 +299,7 @@ pub fn prepare_nemochonk(
     let gpus = nemochonk_cards_from_value(hw);
     let backend_opt = args.get("backend").and_then(|v| v.as_str());
     if gpus.is_empty() || !matches!(backend_opt, None | Some("hip") | Some("auto")) {
-        bail!("NemoChonk requires an AMD gfx1100 GPU.");
+        bail!("NemoChonk requires a supported AMD RDNA GPU (gfx1030–gfx1250). Build a matching engine with `polystrata engine build --auto --install`.");
     }
     let gpu = args
         .get("gpu")
@@ -247,7 +307,7 @@ pub fn prepare_nemochonk(
         .map(|v| v as usize)
         .unwrap_or(gpus[0]);
     if !gpus.contains(&gpu) {
-        bail!("Select one gfx1100 GPU for NemoChonk.");
+        bail!("Select a supported AMD GPU for NemoChonk.");
     }
 
     let context = args
@@ -647,22 +707,26 @@ pub fn prepare_poly_gguf(
 
     let exe = poly_engine_path(root);
     if !exe.is_file() {
-        bail!("Bundled strata-poly engine is not installed.");
+        bail!("strata-poly engine is not installed for this platform/GPU. Run `polystrata engine build --auto --install` (or set STRATA_POLY_ENGINE).");
     }
 
     let (gpus, backend) =
         usable_gpus_for_poly(hw, args.get("backend").and_then(|v| v.as_str()));
-    if gpus.is_empty() {
-        bail!("This model requires a supported GPU.");
-    }
-    let gpu = args
-        .get("gpu")
-        .and_then(|v| v.as_u64())
-        .map(|v| v as usize)
-        .unwrap_or(gpus[0]);
-    if !gpus.contains(&gpu) {
-        bail!("Select a detected GPU.");
-    }
+    let gpu = if backend == "cpu" {
+        0usize
+    } else if gpus.is_empty() {
+        bail!("This model requires a supported GPU (or pass --backend cpu with a CPU engine).");
+    } else {
+        let g = args
+            .get("gpu")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize)
+            .unwrap_or(gpus[0]);
+        if !gpus.contains(&g) {
+            bail!("Select a detected GPU.");
+        }
+        g
+    };
 
     let base_spec = poly_arch_spec(allowed_archs[0]).expect("valid base arch");
     let context = args

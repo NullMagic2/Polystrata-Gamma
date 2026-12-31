@@ -90,5 +90,12 @@
  "ui89": "Partage de couches (CLSA)",
  "ui90": "Paires de 2 couches (Recommandé)",
  "ui91": "Groupes de 4 couches (Expérimental)",
- "ui92": "Supprimer l’échange"
+ "ui92": "Supprimer l’échange",
+ "ui93": "Afficher dans le dossier",
+ "ui94": "Charger un modèle d’image local…",
+ "ui95": "Moteur d’image",
+ "ui96": "Charger le modèle d’image",
+ "ui97": "Ajouter le modèle d’image",
+ "ui98": "Générer",
+ "ui99": "Génération…"
 }

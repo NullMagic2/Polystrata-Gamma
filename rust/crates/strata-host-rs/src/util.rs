@@ -302,7 +302,7 @@ pub fn current_parent_pid() -> Option<u32> {
 
 #[cfg(not(unix))]
 pub fn current_parent_pid() -> Option<u32> {
-    env::var("STRATA_PARENT_PID")
+    std::env::var("STRATA_PARENT_PID")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
 }

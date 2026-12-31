@@ -2248,7 +2248,7 @@ impl HubTransferManager {
                 };
                 let resp = match resp_res {
                     Ok(r) => r,
-                    Err(e) if attempt < 4 => {
+                    Err(_e) if attempt < 4 => {
                         tokio::time::sleep(Duration::from_secs(attempt as u64)).await;
                         continue;
                     }

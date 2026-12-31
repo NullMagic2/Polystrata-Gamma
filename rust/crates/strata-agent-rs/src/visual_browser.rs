@@ -291,6 +291,7 @@ fn read_devtools_port_file(profile_dir: &Path) -> Option<String> {
 fn prepare_persistent_profile(profile_dir: &Path) -> bool {
     let _ = fs::create_dir_all(profile_dir);
     let _ = fs::remove_file(profile_dir.join("DevToolsActivePort"));
+    #[allow(unused_variables)]
     let lock_path = profile_dir.join("SingletonLock");
 
     #[cfg(unix)]

@@ -104,18 +104,46 @@ export interface ModelLibrary {
   disk: { modelsDir: string; usedGb: number; freeGb: number };
 }
 
-export type ImageModelChoice = 'off' | 'q4' | 'q5' | 'q6' | 'q8';
+export type ImageModelChoice = string;
+export interface ImageModelFamily {
+  id: string;
+  name: string;
+  architecture: string;
+  repo: string;
+  revision: string;
+  sourceUrl: string;
+  defaultSteps?: number;
+  defaultCfg?: number;
+}
 export interface ImageModelVariant {
-  id: Exclude<ImageModelChoice, 'off'>;
+  id: string;
+  familyId?: string;
+  family?: string;
+  architecture?: string;
   label: string;
   quant: string;
   file: string;
   bytes: number;
   downloadGb: number;
   downloadUrl: string;
+  sourceUrl?: string;
+  localPath?: string;
+  vae?: string | null;
+  textEncoder?: string | null;
+  clipL?: string | null;
+  custom?: boolean;
+  defaultSteps?: number;
+  defaultCfg?: number;
   state: 'available' | 'downloading' | 'installed' | 'error';
   progress?: { pct: number; stage: string };
   error?: string;
+}
+export interface ImageModelEngineInfo {
+  kind: 'sd-cli' | 'openai-api' | 'none';
+  path?: string | null;
+  apiUrl?: string | null;
+  configuredPath?: string;
+  configuredApiUrl?: string;
 }
 export interface ImageModelLibrary {
   mode: 'real' | 'simulated';
@@ -125,6 +153,8 @@ export interface ImageModelLibrary {
   selected: ImageModelChoice;
   applied: ImageModelChoice;
   generationAvailable: boolean;
+  engine?: ImageModelEngineInfo;
+  families?: ImageModelFamily[];
   variants: ImageModelVariant[];
 }
 

@@ -150,8 +150,10 @@ impl ParserConfig {
         if a.contains("muse")
             || f.contains("muse-glimmer")
             || f.contains("muse_glimmer")
+            || f.contains("glimmer")
             || template_src.contains("atem:function_calls")
             || template_src.contains("<|thought|>")
+            || (template_src.contains("<|start|>") && template_src.contains("<|message|>"))
         {
             return ParserDialect::MuseGlimmer;
         }
@@ -1984,6 +1986,25 @@ pub struct MuseGlimmerOutputParser {
     mode: MuseMode,
     channel_recipient: String,
     buf: String,
+    emitted_any: bool,
+}
+
+fn looks_like_bare_muse_header(buf: &str) -> bool {
+    let trimmed = buf.trim_start_matches([' ', '\t', '\r', '\n']);
+    trimmed.starts_with("to=")
+        || trimmed.starts_with("assistant ")
+        || trimmed.starts_with("assistant\t")
+        || trimmed.starts_with(MUSE_START)
+}
+
+fn is_partial_bare_muse_header(buf: &str) -> bool {
+    let trimmed = buf.trim_start_matches([' ', '\t', '\r', '\n']);
+    if trimmed.is_empty() {
+        return true;
+    }
+    ["to=", "assistant ", MUSE_START]
+        .iter()
+        .any(|prefix| prefix.starts_with(trimmed))
 }
 
 impl MuseGlimmerOutputParser {
@@ -1998,6 +2019,7 @@ impl MuseGlimmerOutputParser {
             mode,
             channel_recipient: String::new(),
             buf: String::new(),
+            emitted_any: false,
         }
     }
 
@@ -2009,37 +2031,86 @@ impl MuseGlimmerOutputParser {
             }
             match self.mode {
                 MuseMode::TagThought => {
-                    let close_match = [MUSE_THOUGHT_CLOSE, THINK_CLOSE]
-                        .iter()
-                        .filter_map(|t| self.buf.find(t).map(|p| (p, t.len())))
-                        .min_by_key(|(p, _)| *p);
-                    if let Some((idx, tlen)) = close_match {
+                    // When the prompt ends with `<|start|>assistant` (or `<|start|>assistant `),
+                    // Muse Glimmer 1.5 starts generating `to=self<|message|>...` or `<|start|>...`
+                    // even though `start_in_thinking` was set. Detect that header before emitting
+                    // anything as TagThought so channel tags never leak into reasoning.
+                    if !self.emitted_any {
+                        let trimmed = self.buf.trim_start_matches([' ', '\t', '\r', '\n']);
+                        if trimmed.starts_with(MUSE_START) {
+                            let lead = self.buf.len() - trimmed.len();
+                            self.buf.drain(..lead + MUSE_START.len());
+                            self.mode = MuseMode::ChannelHeader;
+                            continue;
+                        }
+                        if looks_like_bare_muse_header(&self.buf) {
+                            if self.buf.contains(MUSE_MSG) {
+                                self.mode = MuseMode::ChannelHeader;
+                                continue;
+                            } else if !final_chunk && self.buf.len() < 96 {
+                                break;
+                            }
+                        } else if !final_chunk
+                            && self.buf.len() < 32
+                            && is_partial_bare_muse_header(&self.buf)
+                        {
+                            break;
+                        }
+                    }
+
+                    let close_match = [
+                        MUSE_THOUGHT_CLOSE,
+                        THINK_CLOSE,
+                        MUSE_EOM,
+                        MUSE_EOT,
+                        MUSE_START,
+                    ]
+                    .iter()
+                    .filter_map(|t| self.buf.find(t).map(|p| (p, *t)))
+                    .min_by_key(|(p, _)| *p);
+                    if let Some((idx, tag)) = close_match {
                         let thought = self.buf[..idx].to_string();
                         if !thought.is_empty() {
+                            self.emitted_any = true;
                             out.push(ParseEvent::Reasoning(thought));
                         }
-                        self.buf.drain(..idx + tlen);
-                        let trimmed_len = self.buf.len() - self.buf.trim_start_matches(['\r', '\n']).len();
-                        if trimmed_len > 0 {
-                            self.buf.drain(..trimmed_len);
+                        self.buf.drain(..idx + tag.len());
+                        if tag == MUSE_START {
+                            self.mode = MuseMode::ChannelHeader;
+                        } else {
+                            let trimmed_len =
+                                self.buf.len() - self.buf.trim_start_matches(['\r', '\n']).len();
+                            if trimmed_len > 0 {
+                                self.buf.drain(..trimmed_len);
+                            }
+                            self.mode = MuseMode::Idle;
                         }
-                        self.mode = MuseMode::Idle;
                         continue;
                     }
                     if final_chunk {
                         let rest = std::mem::take(&mut self.buf);
                         if !rest.is_empty() {
+                            self.emitted_any = true;
                             out.push(ParseEvent::Reasoning(rest));
                         }
                         break;
                     }
-                    let safe =
-                        split_partial_tag_tail(&self.buf, &[MUSE_THOUGHT_CLOSE, THINK_CLOSE]);
+                    let safe = split_partial_tag_tail(
+                        &self.buf,
+                        &[
+                            MUSE_THOUGHT_CLOSE,
+                            THINK_CLOSE,
+                            MUSE_EOM,
+                            MUSE_EOT,
+                            MUSE_START,
+                        ],
+                    );
                     if safe == 0 {
                         break;
                     }
                     let chunk = self.buf[..safe].to_string();
                     self.buf.drain(..safe);
+                    self.emitted_any = true;
                     out.push(ParseEvent::Reasoning(chunk));
                     break;
                 }
@@ -2048,6 +2119,7 @@ impl MuseGlimmerOutputParser {
                         let body = self.buf[..idx].to_string();
                         self.buf.drain(..idx + close_tag.len());
                         self.mode = MuseMode::Idle;
+                        self.emitted_any = true;
                         if let Some((name, args)) =
                             parse_tool_call_body(&body, self.cfg.tool_schemas.as_ref())
                         {
@@ -2069,6 +2141,7 @@ impl MuseGlimmerOutputParser {
                     if final_chunk {
                         let body = std::mem::take(&mut self.buf);
                         self.mode = MuseMode::Idle;
+                        self.emitted_any = true;
                         if let Some((name, args)) =
                             parse_tool_call_body(&body, self.cfg.tool_schemas.as_ref())
                         {
@@ -2083,15 +2156,16 @@ impl MuseGlimmerOutputParser {
                     if let Some(idx) = self.buf.find(MUSE_MSG) {
                         let hdr = self.buf[..idx].trim().to_string();
                         self.buf.drain(..idx + MUSE_MSG.len());
+                        self.emitted_any = true;
                         let to = hdr
                             .split_whitespace()
                             .find_map(|tok| tok.strip_prefix("to="))
                             .unwrap_or("user")
-                            .to_string();
+                            .to_ascii_lowercase();
                         self.channel_recipient = to.clone();
-                        self.mode = if to == "self" {
+                        self.mode = if matches!(to.as_str(), "self" | "thought") {
                             MuseMode::ChannelSelf
-                        } else if to == "user" {
+                        } else if matches!(to.as_str(), "user" | "commentary" | "final") {
                             MuseMode::ChannelUser
                         } else {
                             MuseMode::ChannelTool
@@ -2102,6 +2176,7 @@ impl MuseGlimmerOutputParser {
                         let rest = std::mem::take(&mut self.buf);
                         self.mode = MuseMode::Idle;
                         if !rest.is_empty() {
+                            self.emitted_any = true;
                             out.push(ParseEvent::Content(rest));
                         }
                     }
@@ -2115,6 +2190,7 @@ impl MuseGlimmerOutputParser {
                     if let Some((idx, tag)) = close_match {
                         let thought = self.buf[..idx].to_string();
                         if !thought.is_empty() {
+                            self.emitted_any = true;
                             out.push(ParseEvent::Reasoning(thought));
                         }
                         if tag == MUSE_START {
@@ -2129,6 +2205,7 @@ impl MuseGlimmerOutputParser {
                     if final_chunk {
                         let rest = std::mem::take(&mut self.buf);
                         if !rest.is_empty() {
+                            self.emitted_any = true;
                             out.push(ParseEvent::Reasoning(rest));
                         }
                         break;
@@ -2140,24 +2217,31 @@ impl MuseGlimmerOutputParser {
                     }
                     let chunk = self.buf[..safe].to_string();
                     self.buf.drain(..safe);
+                    self.emitted_any = true;
                     out.push(ParseEvent::Reasoning(chunk));
                     break;
                 }
                 MuseMode::ChannelTool => {
-                    let close_match = [MUSE_EOT, MUSE_EOM]
+                    let close_match = [MUSE_EOT, MUSE_EOM, MUSE_START]
                         .iter()
-                        .filter_map(|t| self.buf.find(t).map(|p| (p, t.len())))
+                        .filter_map(|t| self.buf.find(t).map(|p| (p, *t)))
                         .min_by_key(|(p, _)| *p);
-                    if let Some((idx, tlen)) = close_match {
+                    if let Some((idx, tag)) = close_match {
                         let body = self.buf[..idx].to_string();
-                        self.buf.drain(..idx + tlen);
-                        self.mode = MuseMode::Idle;
+                        self.buf.drain(..idx + tag.len());
+                        self.mode = if tag == MUSE_START {
+                            MuseMode::ChannelHeader
+                        } else {
+                            MuseMode::Idle
+                        };
+                        self.emitted_any = true;
                         self.parse_muse_tool_channel(&body, &mut out);
                         continue;
                     }
                     if final_chunk {
                         let body = std::mem::take(&mut self.buf);
                         self.mode = MuseMode::Idle;
+                        self.emitted_any = true;
                         self.parse_muse_tool_channel(&body, &mut out);
                     }
                     break;
@@ -2190,6 +2274,7 @@ impl MuseGlimmerOutputParser {
                     if let Some((np, nlen)) = noise_pos {
                         if open_pos.map(|(op, _, _)| np < op).unwrap_or(true) {
                             if np > 0 {
+                                self.emitted_any = true;
                                 out.push(ParseEvent::Content(self.buf[..np].to_string()));
                             }
                             self.buf.drain(..np + nlen);
@@ -2200,6 +2285,7 @@ impl MuseGlimmerOutputParser {
 
                     if let Some((op, olen, next_mode)) = open_pos {
                         if op > 0 {
+                            self.emitted_any = true;
                             out.push(ParseEvent::Content(self.buf[..op].to_string()));
                         }
                         self.buf.drain(..op + olen);
@@ -2207,14 +2293,20 @@ impl MuseGlimmerOutputParser {
                         continue;
                     }
 
-                    // Also detect bare `assistant to=...<|message|>` when prompt already emitted `<|start|>`
-                    if self.mode == MuseMode::Idle
-                        && (self.buf.starts_with("assistant ") || self.buf.starts_with(" to="))
-                    {
-                        if self.buf.contains(MUSE_MSG) {
-                            self.mode = MuseMode::ChannelHeader;
-                            continue;
-                        } else if !final_chunk && self.buf.len() < 96 {
+                    // Also detect bare `to=...<|message|>` or `assistant to=...<|message|>`
+                    // when the prompt already emitted `<|start|>assistant` / `<|start|>assistant `.
+                    if self.mode == MuseMode::Idle {
+                        if looks_like_bare_muse_header(&self.buf) {
+                            if self.buf.contains(MUSE_MSG) {
+                                self.mode = MuseMode::ChannelHeader;
+                                continue;
+                            } else if !final_chunk && self.buf.len() < 96 {
+                                break;
+                            }
+                        } else if !final_chunk
+                            && self.buf.len() < 32
+                            && is_partial_bare_muse_header(&self.buf)
+                        {
                             break;
                         }
                     }
@@ -2222,6 +2314,7 @@ impl MuseGlimmerOutputParser {
                     if final_chunk {
                         let rest = std::mem::take(&mut self.buf);
                         if !rest.is_empty() {
+                            self.emitted_any = true;
                             out.push(ParseEvent::Content(rest));
                         }
                         break;
@@ -2244,6 +2337,7 @@ impl MuseGlimmerOutputParser {
                     }
                     let chunk = self.buf[..safe].to_string();
                     self.buf.drain(..safe);
+                    self.emitted_any = true;
                     out.push(ParseEvent::Content(chunk));
                     break;
                 }
@@ -2311,6 +2405,7 @@ impl OutputParser for MuseGlimmerOutputParser {
 
     fn start_reply(&mut self) {
         self.mode = MuseMode::Idle;
+        self.emitted_any = false;
     }
 
     fn can_wrap_reasoning(&self) -> bool {
@@ -3345,6 +3440,52 @@ mod tests {
             ParseEvent::ToolCall { name, arguments, .. }
             if name == "web_search" && arguments == &json!({"queries": ["muse"]})
         )));
+
+        // 3. Compressed/uncensored Muse Glimmer 1.5 with `start_in_thinking: true`
+        // emitting bare `to=self<|message|>...<|eom|><|start|>assistant to=commentary<|message|>...<|eom|><|start|>assistant to=glob<|message|><atem:function_calls>...<|eot|>`
+        let mut p3 = create_parser(ParserConfig {
+            dialect: ParserDialect::MuseGlimmer,
+            start_in_thinking: true,
+            allow_tools: true,
+            ..Default::default()
+        });
+        let stream = concat!(
+            "to=self<|message|>Hello. What's up? We should explore workspace.<|eom|>",
+            "<|start|>assistant to=commentary<|message|>Hello — checking what's in the workspace.\n<|eom|>",
+            "<|start|>assistant to=glob<|message|><atem:function_calls>\n",
+            "<atem:invoke name=\"glob\">\n",
+            "<atem:parameter name=\"pattern\">**/*</atem:parameter>\n",
+            "</atem:invoke>\n",
+            "</atem:function_calls><|eot|>"
+        );
+        // Feed token-by-token (3 bytes at a time) to verify chunk boundary handling
+        let mut evs3 = Vec::new();
+        let mut pos = 0;
+        while pos < stream.len() {
+            let mut next = (pos + 3).min(stream.len());
+            while !stream.is_char_boundary(next) {
+                next += 1;
+            }
+            evs3.extend(p3.feed(&stream[pos..next]));
+            pos = next;
+        }
+        evs3.extend(p3.finish());
+        let mut r3 = String::new();
+        let mut c3 = String::new();
+        let mut t3 = Vec::new();
+        for e in evs3 {
+            match e {
+                ParseEvent::Reasoning(s) => r3.push_str(&s),
+                ParseEvent::Content(s) => c3.push_str(&s),
+                ParseEvent::ToolCall { name, arguments, .. } => t3.push((name, arguments)),
+                _ => {}
+            }
+        }
+        assert_eq!(r3, "Hello. What's up? We should explore workspace.");
+        assert_eq!(c3, "Hello — checking what's in the workspace.\n");
+        assert_eq!(t3.len(), 1);
+        assert_eq!(t3[0].0, "glob");
+        assert_eq!(t3[0].1, json!({"pattern": "**/*"}));
     }
 
     #[test]

@@ -983,6 +983,108 @@ async fn test_native_settings_persistence_across_reload() {
     assert_eq!(samp_after["dry_multiplier"], json!(0.8));
     assert_eq!(samp_after["dry_allowed_length"], json!(3));
     assert_eq!(samp_after["dry_penalty_last_n"], json!(1024));
+
+    // Verify `POST /api/native/models/q2_0/reveal` resolves the model folder/config and triggers the OS opener
+    std::env::set_var("STRATA_OPENER", "record");
+    crate::files::clear_recorded_opens();
+    let rev = client
+        .post(format!("{base2}/api/native/models/q2_0/reveal"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rev.status(), reqwest::StatusCode::OK);
+    let rev_json: Value = rev.json().await.unwrap();
+    assert_eq!(rev_json["ok"], json!(true));
+    assert!(!crate::files::recorded_opens().is_empty());
+
+    // Verify Image Models API (FLUX.3 + Qwen-Image 2.1 catalog, local import, apply, reveal, delete)
+    let img_lib: Value = client
+        .get(format!("{base2}/api/image-models"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let variants = img_lib["variants"].as_array().unwrap();
+    assert!(variants.iter().any(|v| v["id"] == "q4"));
+    assert!(variants.iter().any(|v| v["id"] == "flux-3-dev-q4"));
+
+    let fake_flux3 = temp.path().join("FLUX.3-dev-Q4_K_M.gguf");
+    fs::write(&fake_flux3, b"GGUF").unwrap();
+    let imp = client
+        .post(format!("{base2}/api/image-models/import"))
+        .json(&json!({
+            "path": fake_flux3.to_string_lossy(),
+            "familyId": "flux-3",
+            "label": "FLUX.3 Local Test",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(imp.status(), reqwest::StatusCode::OK);
+    let imp_json: Value = imp.json().await.unwrap();
+    let custom_id = imp_json["selected"].as_str().unwrap().to_string();
+    assert!(custom_id.starts_with("local-"));
+
+    let app = client
+        .post(format!("{base2}/api/image-models/apply"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(app.status(), reqwest::StatusCode::OK);
+    let app_json: Value = app.json().await.unwrap();
+    assert_eq!(app_json["applied"], json!(custom_id));
+
+    let rev_img = client
+        .post(format!("{base2}/api/image-models/{custom_id}/reveal"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rev_img.status(), reqwest::StatusCode::OK);
+
+    let del_img = client
+        .delete(format!("{base2}/api/image-models/{custom_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_img.status(), reqwest::StatusCode::OK);
+    let del_json: Value = del_img.json().await.unwrap();
+    assert_eq!(del_json["selected"], json!("off"));
+    assert_eq!(del_json["applied"], json!("off"));
+
+    // Verify `/api/local-models/browse` returns `kind: "folder"`, `parent`, `truncated`, and 400 for missing dirs
+    let browse_root = temp.path().join("browse-test");
+    fs::create_dir_all(browse_root.join("SubFolder")).unwrap();
+    fs::write(browse_root.join("demo.gguf"), b"GGUF").unwrap();
+    let br = client
+        .get(format!(
+            "{base2}/api/local-models/browse?directory={}",
+            urlencoding::encode(&browse_root.to_string_lossy())
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(br.status(), reqwest::StatusCode::OK);
+    let br_json: Value = br.json().await.unwrap();
+    assert!(br_json["parent"].as_str().is_some());
+    assert_eq!(br_json["truncated"], json!(false));
+    let b_entries = br_json["entries"].as_array().unwrap();
+    assert!(b_entries
+        .iter()
+        .any(|e| e["name"] == "SubFolder" && e["kind"] == "folder"));
+    assert!(b_entries
+        .iter()
+        .any(|e| e["name"] == "demo.gguf" && e["kind"] == "model"));
+    let br_missing = client
+        .get(format!(
+            "{base2}/api/local-models/browse?directory={}",
+            urlencoding::encode(&temp.path().join("does-not-exist-xyz").to_string_lossy())
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(br_missing.status(), reqwest::StatusCode::BAD_REQUEST);
 }
 
 // ============================================================================

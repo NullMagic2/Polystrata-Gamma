@@ -23,6 +23,20 @@
       "cacheVariables": { "STRATA_NATIVE_EXPERTS": "ON" }
     },
     {
+      "name": "cpu-generic",
+      "displayName": "Generic portable CPU engine (Linux / Windows / macOS)",
+      "description": "Portable CPU-only build with native quantized experts enabled and no GPU SDK required.",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "STRATA_BUILD_TESTS": "OFF",
+        "STRATA_NATIVE_EXPERTS": "ON",
+        "STRATA_PORTABLE": "ON",
+        "STRATA_ENABLE_CUDA": "OFF",
+        "STRATA_ENABLE_HIP": "OFF"
+      }
+    },
+    {
       "name": "cuda-compile",
       "displayName": "CUDA compile-only (the release flags of packaging/build_cuda_linux.sh, no tests)",
       "description": "Builds the strata target for the given CUDA architectures. No GPU is needed to compile; nothing is run. ggml is the vendored third_party/strata-ggml; -DSTRATA_GGML_DIR=<llama.cpp checkout> overrides it.",
@@ -40,6 +54,24 @@
       }
     },
     {
+      "name": "cuda-generic",
+      "displayName": "Generic multi-arch CUDA engine (Turing / Ampere / Ada / Hopper, strata + strata-poly)",
+      "description": "Builds both strata and strata-poly for NVIDIA GPUs from RTX 20-series (sm_75) through RTX 40/50 and Hopper (sm_90).",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "STRATA_ENABLE_CUDA": "ON",
+        "STRATA_ENABLE_HIP": "OFF",
+        "STRATA_BUILD_POLY": "ON",
+        "STRATA_BUILD_TESTS": "OFF",
+        "STRATA_NATIVE_EXPERTS": "ON",
+        "STRATA_PORTABLE": "ON",
+        "STRATA_Q6K_EXPERTS": "ON",
+        "STRATA_EXPERIMENTAL_SM60": "OFF",
+        "CMAKE_CUDA_ARCHITECTURES": "75-real;80-real;86-real;89-real;90-real;89-virtual"
+      }
+    },
+    {
       "name": "hip-compile",
       "displayName": "HIP compile-only (the release flags of packaging/build_hip_linux.sh, no tests)",
       "description": "Builds the strata target for gfx1100 and gfx1201 with ROCm's hipcc. ggml is the vendored third_party/strata-ggml (-DSTRATA_GGML_DIR=<llama.cpp checkout> overrides it); if hipcc is not on PATH pass -DCMAKE_HIP_COMPILER=<rocm>/llvm/bin/clang++.",
@@ -53,13 +85,67 @@
         "STRATA_PORTABLE": "ON",
         "CMAKE_HIP_ARCHITECTURES": "gfx1100;gfx1201"
       }
+    },
+    {
+      "name": "hip-generic",
+      "displayName": "Generic multi-arch AMD HIP engine (RDNA2 + RDNA3 + RDNA4, strata + strata-poly)",
+      "description": "Builds both strata and strata-poly for AMD RDNA2 (RX 6600/6700/6800/6900: gfx1030/1031/1032), RDNA3 (RX 7600/7700/7800/7900 & Strix: gfx1100..gfx1151), and RDNA4 (RX 9060/9070: gfx1200/1201).",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "STRATA_ENABLE_HIP": "ON",
+        "STRATA_ENABLE_CUDA": "OFF",
+        "STRATA_BUILD_POLY": "ON",
+        "STRATA_NATIVE_EXPERTS": "ON",
+        "STRATA_BUILD_TESTS": "OFF",
+        "STRATA_PORTABLE": "ON",
+        "CMAKE_HIP_ARCHITECTURES": "gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201"
+      }
+    },
+    {
+      "name": "hip-rdna2",
+      "displayName": "AMD RDNA2 HIP engine (RX 6600 / 6700 / 6800 / 6900 — gfx1030/1031/1032)",
+      "description": "Fast targeted HIP build for AMD RDNA2 GPUs including Radeon RX 6600 (gfx1032), RX 6700 (gfx1031), and RX 6800/6900 (gfx1030).",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "STRATA_ENABLE_HIP": "ON",
+        "STRATA_ENABLE_CUDA": "OFF",
+        "STRATA_BUILD_POLY": "ON",
+        "STRATA_NATIVE_EXPERTS": "ON",
+        "STRATA_BUILD_TESTS": "OFF",
+        "STRATA_PORTABLE": "ON",
+        "CMAKE_HIP_ARCHITECTURES": "gfx1030;gfx1031;gfx1032"
+      }
+    },
+    {
+      "name": "hip-windows-generic",
+      "displayName": "Windows AMD HIP generic engine (ROCm HIP SDK + Ninja, RDNA2/3/4)",
+      "description": "Builds strata and strata-poly on Windows with the AMD HIP SDK for RDNA2 (including RX 6600 gfx1032), RDNA3, and RDNA4.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "STRATA_ENABLE_HIP": "ON",
+        "STRATA_ENABLE_CUDA": "OFF",
+        "STRATA_BUILD_POLY": "ON",
+        "STRATA_NATIVE_EXPERTS": "ON",
+        "STRATA_BUILD_TESTS": "OFF",
+        "STRATA_PORTABLE": "ON",
+        "CMAKE_HIP_ARCHITECTURES": "gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201"
+      }
     }
   ],
   "buildPresets": [
     { "name": "cpu-check", "configurePreset": "cpu-check", "jobs": 0 },
     { "name": "cpu-check-native", "configurePreset": "cpu-check-native", "jobs": 0 },
+    { "name": "cpu-generic", "configurePreset": "cpu-generic", "targets": ["strata"], "jobs": 0 },
     { "name": "cuda-compile", "configurePreset": "cuda-compile", "targets": ["strata"], "jobs": 0 },
-    { "name": "hip-compile", "configurePreset": "hip-compile", "targets": ["strata"], "jobs": 0 }
+    { "name": "cuda-generic", "configurePreset": "cuda-generic", "targets": ["strata", "strata-poly"], "jobs": 0 },
+    { "name": "hip-compile", "configurePreset": "hip-compile", "targets": ["strata"], "jobs": 0 },
+    { "name": "hip-generic", "configurePreset": "hip-generic", "targets": ["strata", "strata-poly"], "jobs": 0 },
+    { "name": "hip-rdna2", "configurePreset": "hip-rdna2", "targets": ["strata", "strata-poly"], "jobs": 0 },
+    { "name": "hip-windows-generic", "configurePreset": "hip-windows-generic", "targets": ["strata", "strata-poly"], "jobs": 0 }
   ],
   "testPresets": [
     {

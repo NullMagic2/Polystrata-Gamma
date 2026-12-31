@@ -90,5 +90,12 @@
  "ui89": "Compartilhamento de camadas (CLSA)",
  "ui90": "Pares de 2 camadas (Recomendado)",
  "ui91": "Grupos de 4 camadas (Experimental)",
- "ui92": "Apagar interação"
+ "ui92": "Apagar interação",
+ "ui93": "Mostrar na pasta",
+ "ui94": "Carregar modelo de imagem local…",
+ "ui95": "Motor de imagem",
+ "ui96": "Carregar modelo de imagem",
+ "ui97": "Adicionar modelo de imagem",
+ "ui98": "Gerar",
+ "ui99": "Gerando…"
 }

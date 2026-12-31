@@ -511,6 +511,11 @@ impl HostStore {
 
     // ---- Image Models ----
 
+    pub fn is_real_mode(&self) -> bool {
+        env::var("STRATA_REAL_ENGINE").ok().as_deref() == Some("1")
+            || env::var("STRATA_PACKAGED").ok().as_deref() == Some("1")
+    }
+
     pub fn image_models_library(&self) -> Value {
         let catalog: Value = serde_json::from_str(IMAGE_CATALOG_JSON).unwrap_or_else(|_| json!({}));
         let saved = self.image_models.read().clone();

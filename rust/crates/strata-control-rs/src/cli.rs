@@ -1897,7 +1897,9 @@ fn handle_repair_access() -> Value {
         roots.push(r);
     }
 
+    #[allow(unused_mut)]
     let mut checked = 0u64;
+    #[allow(unused_mut)]
     let mut repaired = 0u64;
     #[cfg(unix)]
     {

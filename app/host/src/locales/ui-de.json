@@ -90,5 +90,12 @@
  "ui89": "Schichtteilung (CLSA)",
  "ui90": "2-Schicht-Paare (Empfohlen)",
  "ui91": "4-Schicht-Gruppen (Experimentell)",
- "ui92": "Interaktion löschen"
+ "ui92": "Interaktion löschen",
+ "ui93": "Im Ordner anzeigen",
+ "ui94": "Lokales Bildmodell laden…",
+ "ui95": "Bild-Engine",
+ "ui96": "Bildmodell laden",
+ "ui97": "Bildmodell hinzufügen",
+ "ui98": "Erzeugen",
+ "ui99": "Wird erzeugt…"
 }

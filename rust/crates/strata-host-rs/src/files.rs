@@ -1228,6 +1228,82 @@ pub fn open_chat_file(root: &Path, raw_path: Option<&str>, how: &str) -> Result<
     }))
 }
 
+/// Reveal any existing local file or directory in the OS file explorer (Explorer / Finder / Nautilus / Dolphin / Thunar).
+pub fn reveal_path_in_explorer(target: &Path) -> Result<Value> {
+    let resolved = target.canonicalize().unwrap_or_else(|_| target.to_path_buf());
+    if !resolved.exists() {
+        bail!("Path does not exist on disk: {}", resolved.display());
+    }
+    let is_dir = resolved.is_dir();
+    let path_str = resolved.to_string_lossy().into_owned();
+    let record_mode = env::var("STRATA_OPENER").ok().as_deref() == Some("record");
+
+    if cfg!(windows) {
+        if is_dir {
+            launch_detached_opener("explorer.exe", &[path_str.clone()]);
+        } else {
+            launch_detached_opener("explorer.exe", &[format!("/select,{path_str}")]);
+        }
+    } else if cfg!(target_os = "macos") {
+        if is_dir {
+            launch_detached_opener("open", &[path_str.clone()]);
+        } else {
+            launch_detached_opener("open", &["-R".to_string(), path_str.clone()]);
+        }
+    } else if !record_mode {
+        let uri = path_to_file_url(&resolved).replace(',', "%2C");
+        let method = if is_dir {
+            "org.freedesktop.FileManager1.ShowFolders"
+        } else {
+            "org.freedesktop.FileManager1.ShowItems"
+        };
+        let status = Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply",
+                "--dest=org.freedesktop.FileManager1",
+                "/org/freedesktop/FileManager1",
+                method,
+                &format!("array:string:{uri}"),
+                "string:",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !status.map(|s| s.success()).unwrap_or(false) {
+            let fallback_dir = if is_dir {
+                path_str.clone()
+            } else {
+                resolved
+                    .parent()
+                    .unwrap_or(&resolved)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            launch_detached_opener("xdg-open", &[fallback_dir]);
+        }
+    } else {
+        let arg = if is_dir {
+            path_str.clone()
+        } else {
+            resolved
+                .parent()
+                .unwrap_or(&resolved)
+                .to_string_lossy()
+                .into_owned()
+        };
+        launch_detached_opener("xdg-open", &[arg]);
+    }
+
+    Ok(json!({
+        "ok": true,
+        "started": true,
+        "path": path_str,
+        "isDir": is_dir,
+    }))
+}
+
 pub fn download_chat_file(root: &Path, raw_path: Option<&str>) -> Result<Value, FileOpError> {
     let source = resolve_chat_file(root, raw_path)?;
     let meta = fs::metadata(&source)

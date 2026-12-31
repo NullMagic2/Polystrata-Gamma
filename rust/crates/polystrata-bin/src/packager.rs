@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
-pub const DEFAULT_VERSION: &str = "0.2.28+poly.14-110";
+pub const DEFAULT_VERSION: &str = "0.2.28+poly.14-111";
 pub const POLY_COMMIT: &str = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d";
 pub const LLAMA_CPP_COMMIT: &str = "3cf03257f219afbe7334045ff7c6a06ac68c627d";
 pub const DESKTOP_SHA: &str = "239428dfc98d725902470ff1d7403c9c975661521b597648235f5885be250f6b";
@@ -110,12 +110,12 @@ fn symlink_rel(link: &Path, target: &str) -> Result<()> {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(target, link)?;
+        Ok(())
     }
     #[cfg(not(unix))]
     {
         bail!("Linux .deb symlink assembly requires a Unix host ({} -> {target})", link.display());
     }
-    Ok(())
 }
 
 fn copy_tree_filtered(src: &Path, dst: &Path) -> Result<()> {
