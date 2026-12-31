@@ -369,10 +369,24 @@ fn pick_stable_port() -> Result<u16, String> {
 /// development they are not copied, so the repository layout is the fallback. Both are tried so
 /// `tauri dev` and the packaged bundle behave the same way.
 #[cfg(not(target_os = "linux"))]
+fn has_ui_dist(dir: &Path) -> bool {
+    dir.join("host").join("dist").exists() || dir.join("app").join("host").join("dist").exists()
+}
+
+#[cfg(not(target_os = "linux"))]
 fn resource_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if let Ok(dir) = app.path().resource_dir() {
-        if host_binary(&dir).is_ok() && dir.join("host").join("dist").exists() {
-            return Ok(plain_path(dir));
+        let dir = plain_path(dir);
+        if host_binary(&dir).is_ok() && has_ui_dist(&dir) {
+            return Ok(dir);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let parent = plain_path(parent.to_path_buf());
+            if host_binary(&parent).is_ok() && has_ui_dist(&parent) {
+                return Ok(parent);
+            }
         }
     }
     // development: app/desktop/src-tauri -> ../../host/dist and ../../../rust/target/release/polystrata-rs
@@ -397,13 +411,16 @@ fn plain_path(p: PathBuf) -> PathBuf {
 
 /// File name of the unified native Rust host/control executable.
 const HOST_EXE: &str = if cfg!(windows) { "polystrata-rs.exe" } else { "polystrata-rs" };
+const HOST_ALT_EXE: &str = if cfg!(windows) { "polystrata.exe" } else { "polystrata" };
 
-/// Locate `polystrata-rs` inside a packaged bundle or development checkout.
+/// Locate `polystrata-rs` (or `polystrata`) inside a packaged bundle or development checkout.
 fn host_binary(res: &Path) -> Result<PathBuf, String> {
     let candidates = [
         res.join("bin").join(HOST_EXE),
+        res.join("bin").join(HOST_ALT_EXE),
         res.join("control").join(HOST_EXE),
         res.join(HOST_EXE),
+        res.join(HOST_ALT_EXE),
         res.join("..").join("..").join("..").join("rust").join("target").join("release").join(HOST_EXE),
         res.join("..").join("..").join("..").join("rust").join("target").join("debug").join(HOST_EXE),
     ];
@@ -559,6 +576,8 @@ fn ureq_get(url: &str) -> Result<(String, String), String> {
 fn host_command(res: &Path, port: u16, shutdown_token: &str) -> Result<Command, String> {
     let host_dir = if res.join("host").join("dist").exists() {
         res.join("host")
+    } else if res.join("app").join("host").join("dist").exists() {
+        res.join("app").join("host")
     } else {
         res.join("..").join("..").join("host")
     };
@@ -576,6 +595,8 @@ fn host_command(res: &Path, port: u16, shutdown_token: &str) -> Result<Command, 
         .arg("--dist")
         .arg(&dist)
         .current_dir(&host_dir)
+        .env("POLYSTRATA_LOCAL_PACKAGE", "1")
+        .env("POLYSTRATA_CATALOG", "1")
         .env("STRATA_PORT", port.to_string())
         .env("STRATA_DIST", &dist)
         .env("STRATA_PACKAGED", "1")
