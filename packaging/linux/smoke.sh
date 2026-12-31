@@ -14,6 +14,7 @@ version=$(dpkg-deb -f "${files[0]}" Version)
 apt-get -y --no-install-recommends install "${files[0]}"
 test "$(dpkg-query -W -f='${Version}' polystrata-gamma)" = "$version"
 test "$(polystrata --version | head -1)" = "PolyStrata $version"
+test -x /usr/lib/polystrata/bin/polystrata-rs
 test -x /usr/lib/polystrata/terminal/engine-poly/maya-nemochonk
 test -x /usr/lib/polystrata/terminal/engine-poly/maya-l/maya-nemochonk
 test "$(/usr/lib/polystrata/tools/bin/yt-dlp --version)" = "2026.12.12"
@@ -27,14 +28,14 @@ test ! -e /usr/lib/polystrata/terminal/engine-poly/rocm
 test ! -e "$engine/mtp-20261207"
 test ! -e "$engine/qwen4-dflash2.pack"
 test ! -e "$engine/Qwen4-35B-A3B-Loop.safetensors"
-test -L /usr/lib/polystrata/control/python
+test ! -e /usr/lib/polystrata/terminal/python
+test ! -e /usr/lib/polystrata/terminal/serve
+test ! -e /usr/lib/polystrata/control/serve
+test ! -e /usr/lib/polystrata/harness
+test -L /usr/lib/polystrata/node/node
+test -s /usr/lib/polystrata/host/dist/index.html
+test -s /usr/lib/polystrata/integrations/libpolystrata-memory-guard.so
+grep -qa "hipMemGetInfo" /usr/lib/polystrata/integrations/libpolystrata-memory-guard.so
 useradd --create-home gamma-test
-runuser -u gamma-test -- python3 - <<'PYTEST'
-from pathlib import Path
-import ctypes
-lib = Path("/usr/lib/polystrata")
-assert (lib / "host/dist/index.html").read_bytes()
-ctypes.CDLL(str(lib / "integrations/libpolystrata-memory-guard.so")).hipMemGetInfo
-PYTEST
 runuser -u gamma-test -- polystrata gui --self-test=/tmp/gamma-desktop.json
-python3 -c 'import json; assert json.load(open("/tmp/gamma-desktop.json"))["ok"]'
+grep -q '"ok": true' /tmp/gamma-desktop.json

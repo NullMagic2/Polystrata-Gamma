@@ -275,12 +275,11 @@ fn random_token() -> String {
         .collect()
 }
 
-/// The Control component that ships beside the host (`<resources>/control`): the bundled CPython, the locked
-/// wheels, strata_control and the API server. None in a development checkout.
+/// The native Rust Control component (`<resources>/control/polystrata-rs[.exe]` or `<resources>/bin/polystrata-rs[.exe]`).
 fn control_dir(res: &Path) -> Option<PathBuf> {
     let dir = res.join("control");
-    let python = if cfg!(windows) { dir.join("python").join("python.exe") } else { dir.join("python").join("bin").join("python3") };
-    if python.exists() && dir.join("strata.py").exists() {
+    let exe = if cfg!(windows) { "polystrata-rs.exe" } else { "polystrata-rs" };
+    if dir.join(exe).exists() || res.join("bin").join(exe).exists() {
         Some(dir)
     } else {
         None
@@ -372,11 +371,11 @@ fn pick_stable_port() -> Result<u16, String> {
 #[cfg(not(target_os = "linux"))]
 fn resource_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if let Ok(dir) = app.path().resource_dir() {
-        if dir.join("host").join("server").join("index.mjs").exists() {
+        if host_binary(&dir).is_ok() && dir.join("host").join("dist").exists() {
             return Ok(plain_path(dir));
         }
     }
-    // development: app/desktop/src-tauri -> ../../host  and  ./resources
+    // development: app/desktop/src-tauri -> ../../host/dist and ../../../rust/target/release/polystrata-rs
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     Ok(manifest)
 }
@@ -396,35 +395,26 @@ fn plain_path(p: PathBuf) -> PathBuf {
     }
 }
 
-/// File name of the bundled Node runtime: `node.exe` on Windows, `node` elsewhere.
-const NODE_EXE: &str = if cfg!(windows) { "node.exe" } else { "node" };
+/// File name of the unified native Rust host/control executable.
+const HOST_EXE: &str = if cfg!(windows) { "polystrata-rs.exe" } else { "polystrata-rs" };
 
-/// Where `tauri dev` finds a Node sidecar prepared next to the checkout (`toolchain/node`).
-fn dev_node_candidate(res: &Path) -> PathBuf {
-    let root = res.join("..").join("..").join("..").join("toolchain").join("node");
-    if cfg!(windows) {
-        // the Windows zip has node.exe at the top of the folder, not under bin/
-        root.join("node-v24.12.0-win-x64").join("node.exe")
-    } else {
-        root.join("node-v24.12.0-darwin-arm64").join("bin").join("node")
-    }
-}
-
-/// The private Node runtime that ships with the bundle.
-fn node_binary(res: &Path) -> Result<PathBuf, String> {
-    let bundled = res.join("node").join(NODE_EXE);
-    if bundled.exists() {
-        return Ok(bundled);
-    }
-    // development fallback: the sidecar prepared alongside the checkout
-    let dev = dev_node_candidate(res);
-    if dev.exists() {
-        return Ok(dev);
+/// Locate `polystrata-rs` inside a packaged bundle or development checkout.
+fn host_binary(res: &Path) -> Result<PathBuf, String> {
+    let candidates = [
+        res.join("bin").join(HOST_EXE),
+        res.join("control").join(HOST_EXE),
+        res.join(HOST_EXE),
+        res.join("..").join("..").join("..").join("rust").join("target").join("release").join(HOST_EXE),
+        res.join("..").join("..").join("..").join("rust").join("target").join("debug").join(HOST_EXE),
+    ];
+    for cand in &candidates {
+        if cand.exists() {
+            return Ok(cand.clone());
+        }
     }
     Err(format!(
-        "the bundled Node runtime is missing (looked for {} and {})",
-        bundled.display(),
-        dev.display()
+        "the native Rust host binary ({HOST_EXE}) is missing under {}",
+        res.display()
     ))
 }
 
@@ -564,41 +554,33 @@ fn ureq_get(url: &str) -> Result<(String, String), String> {
     Ok((status, body))
 }
 
-/// The App Host's command, ready to start: the bundled Node runs the host on `port`, serving the built UI, on 127.0.0.1 only.
+/// The App Host's command, ready to start: `polystrata-rs host` serves the built UI and local API on `127.0.0.1:port`.
 /// `shutdown_token` is the secret that lets the shell (and nothing else) ask the host for a clean stop.
 fn host_command(res: &Path, port: u16, shutdown_token: &str) -> Result<Command, String> {
-    let host_dir = if res.join("host").join("server").join("index.mjs").exists() {
+    let host_dir = if res.join("host").join("dist").exists() {
         res.join("host")
     } else {
-        res.join("..").join("host")
+        res.join("..").join("..").join("host")
     };
-    let entry = host_dir.join("server").join("index.mjs");
-    if !entry.exists() {
-        return Err(format!("the App Host entry is missing at {}", entry.display()));
-    }
     let dist = host_dir.join("dist");
     if !dist.exists() {
         return Err(format!(
-            "the built UI is missing at {}; run \"npm --prefix host run build\"",
+            "the built UI is missing at {}; run \"npm --prefix app/host run build\"",
             dist.display()
         ));
     }
-    let node = node_binary(res)?;
+    let host_bin = host_binary(res)?;
 
-    let mut cmd = Command::new(&node);
-    cmd.arg(&entry)
+    let mut cmd = Command::new(&host_bin);
+    cmd.arg("host")
+        .arg("--dist")
+        .arg(&dist)
         .current_dir(&host_dir)
         .env("STRATA_PORT", port.to_string())
         .env("STRATA_DIST", &dist)
-        .env("NODE_ENV", "production")
-        // U12: a packaged build must have no success path that uses demo responses or demo
-        // metrics. `STRATA_PACKAGED` makes the host refuse to simulate; `STRATA_REAL_ENGINE` is set
-        // for the same reason, so the monitor reports `none` instead of fabricated numbers.
         .env("STRATA_PACKAGED", "1")
         .env("STRATA_REAL_ENGINE", "1")
-        // the host leaves, after stopping what this app started, when this shell is gone (killed, crashed)
         .env("STRATA_EXIT_WITH_PARENT", "1")
-        // the host listens on the loopback address only, whatever the caller's environment says
         .env("STRATA_BIND", "127.0.0.1")
         .env("STRATA_SHUTDOWN_TOKEN", shutdown_token)
         .stdin(Stdio::null())
@@ -609,8 +591,6 @@ fn host_command(res: &Path, port: u16, shutdown_token: &str) -> Result<Command, 
     if let Some(notice) = PORT_NOTICE.lock().unwrap().clone() {
         cmd.env("STRATA_PORT_NOTICE", notice);
     }
-    // A user with the PolyStrata API worker on a different port sets this; unset means the worker's
-    // documented loopback default.
     if let Ok(url) = std::env::var("STRATA_SERVER_URL") {
         cmd.env("STRATA_SERVER_URL", url);
     }
@@ -633,7 +613,7 @@ fn start_host(app: &tauri::AppHandle) -> Result<u16, String> {
     desktop_bridge::apply_env(&mut cmd, app, bridge.as_ref());
     *app.state::<ShutdownToken>().0.lock().unwrap() = Some(token);
 
-    let node = node_binary(&res)?;
+    let host_bin = host_binary(&res)?;
     // The host's lines go to the run log (a packaged Windows app has no console, so they were lost before).
     let log = desktoplog::run_log();
     if log.is_some() {
@@ -641,7 +621,7 @@ fn start_host(app: &tauri::AppHandle) -> Result<u16, String> {
     }
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("could not start the App Host on {}: {e}", node.display()))?;
+        .map_err(|e| format!("could not start the App Host on {}: {e}", host_bin.display()))?;
     let ready_rx = if let Some(log) = log {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         if let Some(out) = child.stdout.take() {
@@ -742,7 +722,7 @@ fn packaged_resource_dir(exe: &Path) -> Option<PathBuf> {
     }
     candidates
         .into_iter()
-        .find(|p| p.join("host").join("server").join("index.mjs").exists())
+        .find(|p| p.join("host").join("dist").join("index.html").exists() && host_binary(p).is_ok())
 }
 
 /// Parse `--self-test[=path]`; returns the report path when the flag is present.
@@ -763,35 +743,40 @@ fn self_test_path(args: &[String]) -> Option<String> {
     None
 }
 
-/// Run `strata.py --version` on the bundle's own interpreter with a scrubbed environment.
+/// Run `polystrata-rs --version` from the bundled native Control component.
 fn control_runs(dir: &Path) -> (bool, String) {
-    let python = if cfg!(windows) { dir.join("python").join("python.exe") } else { dir.join("python").join("bin").join("python3") };
-    let mut cmd = Command::new(&python);
-    cmd.arg(dir.join("strata.py")).arg("--version").current_dir(dir)
-        .env_remove("PYTHONHOME").env_remove("PYTHONPATH").env_remove("VIRTUAL_ENV")
-        .env("PYTHONNOUSERSITE", "1").env("PYTHONDONTWRITEBYTECODE", "1").env("STRATA_NO_ACQUIRE", "1");
+    let bin = if dir.join(HOST_EXE).exists() {
+        dir.join(HOST_EXE)
+    } else {
+        dir.parent().unwrap_or(dir).join("bin").join(HOST_EXE)
+    };
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--version").current_dir(dir).env("STRATA_NO_ACQUIRE", "1");
     hide_console(&mut cmd);
     match cmd.output() {
         Ok(out) => {
             let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let ok = out.status.success() && text.contains("python 3.12") && text.contains(&dir.display().to_string());
+            let ok = out.status.success() && text.contains("PolyStrata");
             (ok, if text.is_empty() { String::from_utf8_lossy(&out.stderr).trim().to_string() } else { text })
         }
-        Err(e) => (false, format!("could not start {}: {e}", python.display())),
+        Err(e) => (false, format!("could not start {}: {e}", bin.display())),
     }
 }
 
 /// With an empty component folder Control must say there is no engine and name the explicit command, exit 5,
 /// and must not create or fetch anything.
 fn control_engine_notice(dir: &Path) -> (bool, String) {
-    let python = if cfg!(windows) { dir.join("python").join("python.exe") } else { dir.join("python").join("bin").join("python3") };
+    let bin = if dir.join(HOST_EXE).exists() {
+        dir.join(HOST_EXE)
+    } else {
+        dir.parent().unwrap_or(dir).join("bin").join(HOST_EXE)
+    };
     let empty = std::env::temp_dir().join(format!("strata-self-test-components-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&empty);
-    let mut cmd = Command::new(&python);
-    cmd.arg(dir.join("strata.py")).args(["components", "engine", "--backend", "cuda", "--output", "json"])
+    let mut cmd = Command::new(&bin);
+    cmd.args(["components", "engine", "--backend", "cuda", "--output", "json"])
         .arg("--components-dir").arg(&empty).current_dir(dir)
-        .env_remove("PYTHONHOME").env_remove("PYTHONPATH")
-        .env("PYTHONNOUSERSITE", "1").env("PYTHONDONTWRITEBYTECODE", "1").env("STRATA_NO_ACQUIRE", "1");
+        .env("STRATA_NO_ACQUIRE", "1");
     hide_console(&mut cmd);
     let result = match cmd.output() {
         Ok(out) => {
@@ -834,30 +819,28 @@ fn run_self_test(report_path: &str) -> i32 {
         }
     };
 
-    let host_dir = if res.join("host").join("server").join("index.mjs").exists() {
+    let host_dir = if res.join("host").join("dist").exists() {
         res.join("host")
     } else {
-        res.join("..").join("host")
+        res.join("..").join("..").join("host")
     };
-    let entry = host_dir.join("server").join("index.mjs");
     let dist = host_dir.join("dist");
-    record("host-entry-present", entry.exists(), entry.display().to_string());
     record("ui-dist-present", dist.join("index.html").exists(), dist.display().to_string());
 
-    let node = match node_binary(&res) {
-        Ok(n) => {
-            let mut probe = Command::new(&n);
+    let host_bin = match host_binary(&res) {
+        Ok(b) => {
+            let mut probe = Command::new(&b);
             probe.arg("--version");
             hide_console(&mut probe);
             let version_ok = probe
                 .output()
                 .map(|o| o.status.success())
                 .unwrap_or(false);
-            record("private-node-runtime", version_ok, n.display().to_string());
-            n
+            record("native-rust-host-runtime", version_ok, b.display().to_string());
+            b
         }
         Err(e) => {
-            record("private-node-runtime", false, e.clone());
+            record("native-rust-host-runtime", false, e.clone());
             return write_self_test_report(report_path, steps, &e);
         }
     };
@@ -872,8 +855,10 @@ fn run_self_test(report_path: &str) -> i32 {
         Err(e) => return write_self_test_report(report_path, steps, &e),
     };
 
-    let mut cmd = Command::new(&node);
-    cmd.arg(&entry)
+    let mut cmd = Command::new(&host_bin);
+    cmd.arg("host")
+        .arg("--dist")
+        .arg(&dist)
         .current_dir(&host_dir)
         .env("STRATA_PORT", port.to_string())
         .env("STRATA_DIST", &dist)

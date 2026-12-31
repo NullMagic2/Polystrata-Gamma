@@ -12,37 +12,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.12.0
-      - name: Build the packaged interface
+      - name: Build the packaged web interface
         working-directory: app/host
         run: npm ci && npm run typecheck && npm run build
-      - name: Test model downloads and language preferences
-        working-directory: app/host
-        run: node --test --test-isolation=none tests/hugging-face.test.mjs tests/language-preferences.test.mjs tests/languages-and-catalog.test.mjs
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Install the DFlash2 fixture dependency
-        run: "python3 -m pip install --only-binary=:all: numpy==2.2.6"
-      - name: Test LoRA, drafting, sampling and cancellation
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test and build unified native Rust stack (Control, Serve, Host, Agent, Packager)
         run: |
-          python3 packaging/linux/test-memory-guard.py
-          python3 packaging/linux/test-media-tools.py
-          python3 packaging/linux/test-model-resources.py
-          python3 packaging/linux/test-poly-verification.py
-          PYTHONPATH=terminal python3 -m unittest discover -s terminal/tests/terminal -p test_poly_profile.py
-          PYTHONPATH=terminal python3 -m unittest serve.test_slate_memory
-          node --test --test-isolation=none app/host/tests/driver-reserve.test.mjs app/host/tests/computer-use-reserve.test.mjs app/host/tests/poly-resources.test.mjs app/host/tests/qwen4-gguf-resources.test.mjs app/host/tests/hip-memory-guard.test.mjs
-          PYTHONPATH=terminal python3 terminal/serve/test_global_sampling.py
-          PYTHONPATH=terminal python3 terminal/serve/test_release_memory.py
-          (cd app/host && node --test tests/lora-adapters.test.mjs tests/drafting.test.mjs tests/native-offload.test.mjs tests/resource-rammode.test.mjs)
-          node --test --test-name-pattern="cancel waits for detached|cancel during profile save" app/host/tests/packaged-control.test.mjs
+          cargo test --manifest-path rust/Cargo.toml
+          cargo build --release --manifest-path rust/Cargo.toml
       - name: Assemble the shared desktop and engines
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
           sh "$GITHUB_WORKSPACE/packaging/linux/download-ubuntu.sh"
-          python3 "$GITHUB_WORKSPACE/packaging/linux/build.py" polystrata_*_amd64.deb desktop --unpacked
+          (cd "$GITHUB_WORKSPACE" && ./rust/target/release/polystrata-rs package build "$RUNNER_TEMP"/polystrata_*_amd64.deb "$RUNNER_TEMP/desktop" --unpacked)
           rm polystrata_*_amd64.deb
       - name: Build the memory guard and installer in each distribution
         shell: bash
@@ -52,18 +36,16 @@ jobs:
           build_package() {
             docker run --rm --user 0 --entrypoint /bin/bash \
               -v "$RUNNER_TEMP/desktop/app:/desktop:ro" -v "$RUNNER_TEMP/packages:/packages" \
-              -v "$PWD/packaging/linux:/build:ro" "$1" -ec '
+              -v "$PWD/rust/target/release/polystrata-rs:/usr/local/bin/polystrata-rs:ro" "$1" -ec '
                 export DEBIAN_FRONTEND=noninteractive SOURCE_DATE_EPOCH=1796755200
                 apt-get -o Acquire::Retries=3 update -qq
-                apt-get -y --no-install-recommends install gcc libc6-dev python3
-                python3 /build/distro_packages.py /desktop /packages "$1"
+                apt-get -y --no-install-recommends install gcc libc6-dev
+                polystrata-rs package distro /desktop /packages "$1"
               ' build "$2"
           }
           build_package ubuntu:24.04 ubuntu
           build_package linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369 linuxmint22.3
           build_package debian:13-slim debian13
-          cd "$RUNNER_TEMP/packages"
-          sha256sum *+ubuntu_amd64.deb *+linuxmint22.3_amd64.deb *+debian13_amd64.deb | tee SHA256SUMS
       - name: Install each matching package in a fresh container
         shell: bash
         run: |
@@ -79,4 +61,4 @@ jobs:
       - name: Publish one verified Linux release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 packaging/linux/publish.py "$RUNNER_TEMP/packages"
+        run: ./rust/target/release/polystrata-rs package publish "$RUNNER_TEMP/packages"

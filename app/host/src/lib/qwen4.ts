@@ -1,4 +1,4 @@
-import { EXTRA_QWEN4_GGUF } from '../../server/qwen4-work-policy.mjs';
+import { EXTRA_QWEN4_GGUF } from './model-efforts';
 /**
  * Qwen Qwen4-35B-A3B in the screens: the words and numbers of its fit rule and its thinking levels, in ONE place (the server's side is server/qwen4.mjs; the rule itself is
  * terminal/strata_control/qwen4_fit.py, and tests/qwen4-family.test.mjs reads that file and pins the numbers below to it).
@@ -74,7 +74,7 @@ export function orderQwen4Sizes<T extends { model: string; custom?: boolean }>(s
   return sizes.map((s, i) => ({ s, i })).sort((a, b) => rank(a.s) - rank(b.s) || a.i - b.i).map(x => x.s);
 }
 /** The chat's Effort menu for this model (the session preference "thinking"): four levels, never collapsed (qwen4_family.EFFORTS / EFFORT_WORDS). High is the default. */
-export { isQwen4Instance, QWEN4_EFFORT_MENU, qwen4EffortLabel } from '../../server/qwen4-effort.mjs';
+export { isQwen4Instance, QWEN4_EFFORT_MENU, qwen4EffortLabel } from './model-efforts';
 export const QWEN4_DEFAULT_EFFORT_MENU = 'High';   // the model's own default (qwen4_family.DEFAULT_EFFORT)
 /** The saved-setting words of the same four levels, as the settings screen shows them (run config key "effort"). */
 export const QWEN4_EFFORT_CHOICES: { value: string; label: string }[] = [{ value: 'off', label: 'Off' }, { value: 'low', label: 'Low' }, { value: 'high', label: 'High' }, { value: 'xhigh', label: 'X-High' }];

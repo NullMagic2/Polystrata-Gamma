@@ -1,0 +1,67 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/strata-core",
+    "crates/strata-control-rs",
+    "crates/strata-serve-rs",
+    "crates/strata-agent-rs",
+    "crates/strata-host-rs",
+    "crates/polystrata-bin",
+]
+
+[workspace.package]
+version = "0.2.28"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+aho-corasick = "1.1"
+anyhow = "1"
+axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
+base64 = "0.22"
+bytes = "1"
+clap = { version = "4.6", features = ["derive", "env"] }
+fancy-regex = "0.16"
+flate2 = "1.1"
+futures-util = "0.3"
+glob = "0.3"
+globset = "0.4"
+half = "2"
+hex = "0.4"
+http = "1"
+ignore = "0.4"
+libc = "0.2"
+lopdf = "0.42"
+minijinja = { version = "2", features = ["loader", "json", "builtins", "loop_controls"] }
+minijinja-contrib = { version = "2", features = ["pycompat"] }
+parking_lot = "0.12"
+pdf-extract = "0.12"
+quick-xml = "0.42"
+rand = "0.8"
+regex = "1.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "blocking"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+ruzstd = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+sha2 = "0.10"
+tar = "0.4"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1.53", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+tokio-util = { version = "0.7", features = ["io", "codec"] }
+tower-http = { version = "0.6", features = ["cors", "fs"] }
+url = "2.5"
+urlencoding = "2.1"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2.5"
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = true

@@ -1,7 +1,7 @@
-diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1245_clean/src/nemochonk/gpu/nc_gpu_backend.cu v1245_patched/src/nemochonk/gpu/nc_gpu_backend.cu
---- v1245_clean/src/nemochonk/gpu/nc_gpu_backend.cu	2026-12-28 01:44:33.000000000 -0300
-+++ v1245_patched/src/nemochonk/gpu/nc_gpu_backend.cu	2026-12-28 15:27:44.975943891 -0300
-@@ -22108,6 +22108,7 @@
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/gpu/nc_gpu_backend.cu v1248_patched/src/nemochonk/gpu/nc_gpu_backend.cu
+--- v1248_clean/src/nemochonk/gpu/nc_gpu_backend.cu	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/gpu/nc_gpu_backend.cu	2026-12-30 19:02:15.200963047 -0300
+@@ -22129,6 +22129,7 @@
      uint64_t up_stride = 0, dn_stride = 0;
      bool has_ssd = false;
      bool has_host_stage = false;
@@ -9,7 +9,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
      bool cpu_in_place = false;
      nc::PrefillStageCost prefill_stage_cost{};
  
-@@ -25185,6 +25186,42 @@
+@@ -25286,6 +25287,42 @@
                                  const size_t ub = (size_t) n_ram * l.up_stride;
                                  const size_t db = (size_t) n_ram * l.dn_stride;
                                  ensure_moe_cpu_pools();
@@ -52,7 +52,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                                  auto alloc_aligned64 = [](size_t bytes) -> uint8_t * {
                                      void * p = nullptr;
                                      const size_t sz = bytes ? bytes : 64u;
-@@ -25198,7 +25235,6 @@
+@@ -25299,7 +25336,6 @@
  #endif
                                      return reinterpret_cast<uint8_t *>(p);
                                  };
@@ -60,7 +60,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                                  const uint64_t up_ps = l.up_stride / (uint64_t) nh;
                                  const uint64_t dn_ps = l.dn_stride / (uint64_t) nh;
                                  bool alloc_ok = true;
-@@ -25363,6 +25399,7 @@
+@@ -25464,6 +25500,7 @@
  #endif
                                      }
                                  }
@@ -68,7 +68,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                              } else
                              {
                                  uint32_t got_ram = 0;
-@@ -25950,7 +25987,19 @@
+@@ -26068,7 +26105,19 @@
              }
  #if defined(MAYA_USE_HIP)
              const int sdma_env = env_flag("MAYA_NC_SDMA_STAGE");
@@ -89,7 +89,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                  devs_.size() == 1 && !devs_[0].integrated && !devs_[0].uma_direct &&
                  max_exp_pair_bytes > 0 && dev_exp_total[0] > vram_exp_rem[0]) {
                  const uint64_t pair_b = max_exp_pair_bytes;
-@@ -26014,6 +26063,11 @@
+@@ -26137,6 +26186,11 @@
              }
              ram_budget = apply_host_ram_caps(ram_budget, opt.ram_gb, ram_experts_unpinned,
                                               host_pin_limit_bytes(), host_commit_limit_bytes());
@@ -101,7 +101,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
              if (exp_ram_pct >= 0) {
                  const uint64_t pct_ram = mul_div_u64(total_exp_bytes, (uint64_t) exp_ram_pct, 100ull);
                  ram_budget = std::min(ram_budget, pct_ram);
-@@ -29112,7 +29166,9 @@
+@@ -29549,7 +29603,9 @@
                                  return;
                              }
                              for (int X = 0; X < l.ram_n_parts; ++X) {
@@ -112,17 +112,17 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                                      need_map = true;
                                      return;
                                  }
-@@ -31326,6 +31382,9 @@
-     uint64_t promote_tok_acc_ = 0;
-     uint64_t promote_step_ = 0;
-     size_t   promote_cursor_ = 0;
-+    uint64_t eprof_routed_toks_ = 0;
-+    uint64_t eprof_last_save_toks_ = 0;
-+    int      cpu_moe_cold_rebalance_stage_ = 0;
-     uint64_t host_vram_hits_ = 0;
-     uint64_t host_vram_lookups_ = 0;
-     uint64_t host_ram_hits_ = 0;
-@@ -35884,6 +35943,8 @@
+@@ -33718,6 +33774,9 @@
+                 if (token_embd_.type == T_Q8_0) {
+                     const uint8_t * row = token_embd_.d + (size_t) tok * token_embd_.rb;
+                     embed_q8_0_kernel<<<grid_for((int) (E_ / 32), 256), 256, 0, d0.stream>>>(row, dst, (int) E_, (int) S_);
++                } else if (token_embd_.type == T_Q4_K) {
++                    const uint8_t * row = token_embd_.d + (size_t) tok * token_embd_.rb;
++                    iq_gpu_launch_embed_q4_k(row, dst, (int) E_, (int) S_, d0.stream);
+                 } else if (token_embd_.type == T_Q6_K) {
+                     const uint8_t * row = token_embd_.d + (size_t) tok * token_embd_.rb;
+                     iq_gpu_launch_embed_q6_k(row, dst, (int) E_, (int) S_, d0.stream);
+@@ -36989,6 +37048,8 @@
              if (n_in % 32) { throw error("MXFP4 matrix with n_in not a multiple of 32"); }
              gemv_mxfp4_kernel<<<blocks, 256, 0, st>>>(p, x, y, n_out, n_in);
              if (relu2) { clamped_relu2_kernel<<<grid_for(n_out, 256), 256, 0, st>>>(y, n_out, 16.0f); }
@@ -131,7 +131,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
          } else if (iq_gpu_is_iq_or_k(w.type) && ws != nullptr && (n_in % 256) == 0) {
              if (!reuse_q || ws->q8_x_src != x || ws->q8_x_T != 1 || ws->q8_x_nin != n_in) {
                  quant_x_q8_kernel<<<dim3((unsigned) (n_in >> 5), 1u, 1u), 32, 0, st>>>(x, n_in, ws->xq, ws->xd, n_in);
-@@ -36007,6 +36068,22 @@
+@@ -37112,6 +37173,22 @@
              }
          };
  #if !defined(MAYA_USE_SYCL)
@@ -154,7 +154,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
          if (ws.has_wmma && (w.type == T_Q8_0 || w.type == T_BF16) && T > 8 && (n_in % 32) == 0) {
  #if defined(MAYA_USE_HIP)
              bool relu2_done = false;
-@@ -36706,6 +36783,8 @@
+@@ -37826,6 +37903,8 @@
                          }
                      }
                  }
@@ -163,7 +163,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
              } else if (iq_gpu_is_iq_or_k(w.type) && (n_in % 256) == 0) {
                  if (!reuse_q || T > 8 || t0 > 0 || ws.q8_x_src != xb || ws.q8_x_T != b || ws.q8_x_nin != n_in) {
                      quant_x_q8_kernel<<<dim3((unsigned) (n_in >> 5), (unsigned) b, 1u), 32, 0, st>>>(
-@@ -36722,11 +36801,33 @@
+@@ -37842,11 +37921,33 @@
          }
      }
  
@@ -198,7 +198,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
          Q8MultiBatch mb{};
          mb.n_proj = n_proj;
          int cur_blk = 0;
-@@ -38551,7 +38652,7 @@
+@@ -39671,7 +39772,7 @@
              p.cum_out[0] = 0; p.cum_out[1] = p.n_out[0]; p.cum_out[2] = p.n_out[0] + p.n_out[1];
              fused_rl = try_launch_bf16_fused(w, p, w.shortcut, (int) E_, (int) E_, T, st);
          }
@@ -207,7 +207,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
              const DevMat * mats[2] = {&l.ffn_gate_inp, &l.ffn_latent_down};
              float *        ys[2]   = {w.router_logits, w.ov_latent};
              const int      yst[2]  = {(int) n_exp_, (int) L_};
-@@ -39302,7 +39403,7 @@
+@@ -40423,7 +40524,7 @@
              p.cum_out[0] = 0; p.cum_out[1] = p.n_out[0]; p.cum_out[2] = p.n_out[0] + p.n_out[1];
              fused_rl = try_launch_bf16_fused(w, p, w.shortcut, (int) E_, (int) E_, T, st);
          }
@@ -216,7 +216,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
              const DevMat * mats[2] = {&l.ffn_gate_inp, &l.ffn_latent_down};
              float *        ys[2]   = {w.router_logits, w.latent};
              const int      yst[2]  = {(int) n_exp_, (int) L_};
-@@ -39945,7 +40046,7 @@
+@@ -41107,7 +41208,7 @@
              p.cum_out[0] = 0; p.cum_out[1] = p.n_out[0]; p.cum_out[2] = p.n_out[0] + p.n_out[1];
              fused_rl = try_launch_bf16_fused(w, p, w.shortcut, (int) E_, (int) E_, T, st);
          }
@@ -225,7 +225,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
              const DevMat * mats[2] = {&l.ffn_gate_inp, &l.ffn_latent_down};
              float *        ys[2]   = {w.router_logits, w.ov_latent};
              const int      yst[2]  = {(int) n_exp_, (int) L_};
-@@ -43422,6 +43523,8 @@
+@@ -44626,6 +44727,8 @@
              if (mtp_token_embd_.type == T_Q8_0) {
                  embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1u), 256, 0, st0>>>(
                      mtp_token_embd_.d, mtp_token_embd_.rb, w.d_tokens, w.x, (int) E_, 1);
@@ -234,7 +234,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
              } else if (mtp_token_embd_.type == T_Q6_K) {
                  iq_gpu_launch_embed_tokens_q6_k(mtp_token_embd_.d, mtp_token_embd_.rb, w.d_tokens, w.x, (int) E_, 1, T, st0);
              } else if (mtp_token_embd_.type == T_BF16) {
-@@ -43451,6 +43554,8 @@
+@@ -44655,6 +44758,8 @@
              if (mtp_token_embd_.type == T_Q8_0) {
                  embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1u), 256, 0, st0>>>(
                      w.embd_row_d, mtp_token_embd_.rb, w.d_iota, w.x, (int) E_, 1);
@@ -243,7 +243,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
              } else if (mtp_token_embd_.type == T_Q6_K) {
                  iq_gpu_launch_embed_tokens_q6_k(w.embd_row_d, mtp_token_embd_.rb, w.d_iota, w.x, (int) E_, 1, T, st0);
              } else if (mtp_token_embd_.type == T_BF16) {
-@@ -43489,6 +43594,8 @@
+@@ -44693,6 +44798,8 @@
                  }
                  if (mtp_token_embd_.type == T_Q8_0) {
                      embed_row_q8_0_kernel<<<grid_for((int) (E_ / 32), 256), 256, 0, st0>>>(row_d, w.x + (size_t) t * E_, (int) E_);
@@ -252,7 +252,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                  } else if (mtp_token_embd_.type == T_Q6_K) {
                      iq_gpu_launch_embed_q6_k(row_d, w.x + (size_t) t * E_, (int) E_, 1, st0);
                  } else if (mtp_token_embd_.type == T_BF16) {
-@@ -43644,6 +43751,8 @@
+@@ -44849,6 +44956,8 @@
              if (mtp_token_embd_.type == T_Q8_0) {
                  embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, sst>>>(
                      mtp_token_embd_.d, mtp_token_embd_.rb, w.d_tokens, w.x, (int) E_, 1);
@@ -261,7 +261,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
              } else if (mtp_token_embd_.type == T_Q6_K) {
                  iq_gpu_launch_embed_tokens_q6_k(mtp_token_embd_.d, mtp_token_embd_.rb, w.d_tokens, w.x, (int) E_, 1, T, sst);
              } else if (mtp_token_embd_.type == T_BF16) {
-@@ -45219,6 +45328,8 @@
+@@ -46425,6 +46534,8 @@
              if (token_embd_.type == T_Q8_0) {
                  embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) B, 1), 256, 0, d0.stream>>>(
                      token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.streams, (int) E_, (int) S_);
@@ -270,7 +270,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
              } else if (token_embd_.type == T_Q6_K) {
                  iq_gpu_launch_embed_tokens_q6_k(token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.streams, (int) E_, (int) S_, B, d0.stream);
              } else if (token_embd_.type == T_BF16) {
-@@ -45412,6 +45523,8 @@
+@@ -46618,6 +46729,8 @@
                  if (mtp_token_embd_.type == T_Q8_0) {
                      embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d0.stream>>>(
                          mtp_token_embd_.d, mtp_token_embd_.rb, d0.ws.d_tokens, d0.ws.x, (int) E_, 1);
@@ -279,7 +279,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                  } else if (mtp_token_embd_.type == T_Q6_K) {
                      iq_gpu_launch_embed_tokens_q6_k(mtp_token_embd_.d, mtp_token_embd_.rb, d0.ws.d_tokens, d0.ws.x, (int) E_, 1, T, d0.stream);
                  } else if (mtp_token_embd_.type == T_BF16) {
-@@ -45446,6 +45559,9 @@
+@@ -46652,6 +46765,9 @@
                      if (mtp_token_embd_.type == T_Q8_0) {
                          embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d0.stream>>>(
                              mtp_token_embd_.d, mtp_token_embd_.rb, d0.ws.d_tokens, d0.ws.x, (int) E_, 1);
@@ -289,20 +289,17 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                      } else if (mtp_token_embd_.type == T_Q6_K) {
                          iq_gpu_launch_embed_tokens_q6_k(mtp_token_embd_.d, mtp_token_embd_.rb, d0.ws.d_tokens,
                                                          d0.ws.x, (int) E_, 1, T, d0.stream);
-@@ -45464,6 +45580,12 @@
+@@ -46670,6 +46786,9 @@
                              const uint8_t * row = mtp_token_embd_.d + (size_t) tokens[t] * mtp_token_embd_.rb;
                              embed_row_q8_0_kernel<<<grid_for((int) (E_ / 32), 256), 256, 0, d0.stream>>>(
                                  row, d0.ws.x + (size_t) t * E_, (int) E_);
 +                        } else if (mtp_token_embd_.type == T_Q4_K) {
 +                            const uint8_t * row = mtp_token_embd_.d + (size_t) tokens[t] * mtp_token_embd_.rb;
 +                            iq_gpu_launch_embed_q4_k(row, d0.ws.x + (size_t) t * E_, (int) E_, 1, d0.stream);
-+                        } else if (mtp_token_embd_.type == T_Q6_K) {
-+                            const uint8_t * row = mtp_token_embd_.d + (size_t) tokens[t] * mtp_token_embd_.rb;
-+                            iq_gpu_launch_embed_q6_k(row, d0.ws.x + (size_t) t * E_, (int) E_, 1, d0.stream);
-                         } else if (mtp_token_embd_.type == T_BF16) {
-                             const uint16_t * row = reinterpret_cast<const uint16_t *>(mtp_token_embd_.d + (size_t) tokens[t] * mtp_token_embd_.rb);
-                             embed_row_bf16_kernel<<<grid_for((int) E_, 256), 256, 0, d0.stream>>>(
-@@ -46124,6 +46246,8 @@
+                         } else if (mtp_token_embd_.type == T_Q6_K) {
+                             const uint8_t * row = mtp_token_embd_.d + (size_t) tokens[t] * mtp_token_embd_.rb;
+                             iq_gpu_launch_embed_q6_k(row, d0.ws.x + (size_t) t * E_, (int) E_, 1, d0.stream);
+@@ -47334,6 +47453,8 @@
                  if (token_embd_.type == T_Q8_0) {
                      embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d0.stream>>>(
                          token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.x, (int) E_, 1);
@@ -311,7 +308,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                  } else if (token_embd_.type == T_Q6_K) {
                      iq_gpu_launch_embed_tokens_q6_k(token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.x, (int) E_, 1, T, d0.stream);
                  } else if (token_embd_.type == T_BF16) {
-@@ -46166,6 +46290,8 @@
+@@ -47376,6 +47497,8 @@
                      if (token_embd_.type == T_Q8_0) {
                          embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d0.stream>>>(
                              token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.streams, (int) E_, (int) S_);
@@ -320,20 +317,17 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                      } else if (token_embd_.type == T_Q6_K) {
                          iq_gpu_launch_embed_tokens_q6_k(token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.streams, (int) E_, (int) S_, T, d0.stream);
                      } else if (token_embd_.type == T_BF16) {
-@@ -46183,6 +46309,12 @@
+@@ -47393,6 +47516,9 @@
                          if (token_embd_.type == T_Q8_0) {
                              const uint8_t * row = token_embd_.d + (size_t) tokens[t] * token_embd_.rb;
                              embed_q8_0_kernel<<<grid_for((int) (E_ / 32), 256), 256, 0, d0.stream>>>(row, dst, (int) E_, (int) S_);
 +                        } else if (token_embd_.type == T_Q4_K) {
 +                            const uint8_t * row = token_embd_.d + (size_t) tokens[t] * token_embd_.rb;
 +                            iq_gpu_launch_embed_q4_k(row, dst, (int) E_, (int) S_, d0.stream);
-+                        } else if (token_embd_.type == T_Q6_K) {
-+                            const uint8_t * row = token_embd_.d + (size_t) tokens[t] * token_embd_.rb;
-+                            iq_gpu_launch_embed_q6_k(row, dst, (int) E_, (int) S_, d0.stream);
-                         } else if (token_embd_.type == T_BF16) {
-                             const uint16_t * row = reinterpret_cast<const uint16_t *>(token_embd_.d + (size_t) tokens[t] * token_embd_.rb);
-                             embed_bf16_kernel<<<grid_for((int) E_, 256), 256, 0, d0.stream>>>(row, dst, (int) E_, (int) S_);
-@@ -47621,6 +47753,9 @@
+                         } else if (token_embd_.type == T_Q6_K) {
+                             const uint8_t * row = token_embd_.d + (size_t) tokens[t] * token_embd_.rb;
+                             iq_gpu_launch_embed_q6_k(row, dst, (int) E_, (int) S_, d0.stream);
+@@ -48835,6 +48961,9 @@
                          if (token_embd_.type == T_Q8_0) {
                              embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d0.stream>>>(
                                  token_embd_.d, token_embd_.rb, d0.ws.d_tokens, d0.ws.streams, (int) E_, (int) S_);
@@ -343,7 +337,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                          } else if (token_embd_.type == T_Q6_K) {
                              iq_gpu_launch_embed_tokens_q6_k(token_embd_.d, token_embd_.rb, d0.ws.d_tokens,
                                                              d0.ws.streams, (int) E_, (int) S_, T, d0.stream);
-@@ -47712,6 +47847,8 @@
+@@ -48926,6 +49055,8 @@
                              if (token_embd_.type == T_Q8_0) {
                                  embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1), 256, 0, d.stream>>>(
                                      token_embd_.d, token_embd_.rb, d.ws.d_tokens, d.ws.streams, (int) E_, (int) S_);
@@ -352,7 +346,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                              } else if (token_embd_.type == T_Q6_K) {
                                  iq_gpu_launch_embed_tokens_q6_k(token_embd_.d, token_embd_.rb, d.ws.d_tokens, d.ws.streams, (int) E_, (int) S_, T, d.stream);
                              } else if (token_embd_.type == T_BF16) {
-@@ -47846,6 +47983,9 @@
+@@ -49060,6 +49191,9 @@
                      if (token_embd_.type == T_Q8_0) {
                          embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1u), 256, 0, st0>>>(
                              token_embd_.d, token_embd_.rb, d.ws.d_tokens, d.ws.streams, (int) E_, (int) S_);
@@ -362,7 +356,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                      } else if (token_embd_.type == T_Q6_K) {
                          iq_gpu_launch_embed_tokens_q6_k(token_embd_.d, token_embd_.rb, d.ws.d_tokens,
                                                          d.ws.streams, (int) E_, (int) S_, T, st0);
-@@ -47880,6 +48020,9 @@
+@@ -49094,6 +49228,9 @@
                      if (token_embd_.type == T_Q8_0) {
                          embed_tokens_q8_0_kernel<<<dim3((unsigned) grid_for((int) (E_ / 32), 256), (unsigned) T, 1u), 256, 0, st0>>>(
                              d.ws.embd_row_d, token_embd_.rb, d.ws.d_iota, d.ws.streams, (int) E_, (int) S_);
@@ -372,7 +366,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                      } else if (token_embd_.type == T_Q6_K) {
                          iq_gpu_launch_embed_tokens_q6_k(d.ws.embd_row_d, token_embd_.rb, d.ws.d_iota,
                                                          d.ws.streams, (int) E_, (int) S_, T, st0);
-@@ -47922,6 +48065,8 @@
+@@ -49136,6 +49273,8 @@
                          }
                          if (token_embd_.type == T_Q8_0) {
                              embed_q8_0_kernel<<<grid_for((int) (E_ / 32), 256), 256, 0, st0>>>(row_d, dst, (int) E_, (int) S_);
@@ -381,76 +375,18 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
                          } else if (token_embd_.type == T_Q6_K) {
                              iq_gpu_launch_embed_q6_k(row_d, dst, (int) E_, (int) S_, st0);
                          } else if (token_embd_.type == T_BF16) {
-@@ -48582,7 +48727,7 @@
+@@ -49796,7 +49935,7 @@
      }
  
-     void promote_layer(LayerGpu & l, int max_swaps) {
+     int promote_layer(LayerGpu & l, int max_swaps, bool is_prefill = false) {
 -        if (l.ffn != ffn_kind::moe || l.n_vram_slots == 0 || l.n_vram_slots >= n_exp_ || !l.exp_counts_d) {
 +        if (l.ffn != ffn_kind::moe || l.n_vram_slots == 0 || l.n_vram_slots >= n_exp_ || !l.exp_counts_d || l.ram_mmap) {
-             return;
+             return 0;
          }
          DevCtx & d = devs_[(size_t) l.di];
-@@ -49069,6 +49214,57 @@
- #if !defined(MAYA_USE_SYCL)
-         maybe_promote_rhelper(T);
- #endif
-+        if (T > 0 && !tp_ && !exp_counts_.empty()) {
-+            eprof_routed_toks_ += (uint64_t) T;
-+            // Cold first-session CPU-MoE warmup: when no .nc_eprof was available at startup, VRAM starts
-+            // holding file-order experts 0..N-1 (~24% hit rate). Perform two bounded one-shot batched
-+            // RAM<->VRAM hot-expert rebalances (at >=128 and >=640 tokens) so the very first session
-+            // jumps to warm VRAM hit rates immediately, then stop so captured decode graphs stay steady.
-+            if (!promote_enabled_ && cpu_moe_ && !repeatable_ && !use_vram_stage_ && !mixed_helper_ &&
-+                !rhelper_lead_ && hot_order_.empty() && loaded_profile_hits_.empty() &&
-+                cpu_moe_cold_rebalance_stage_ < 2 && env_flag("MAYA_NC_EXP_PROMOTE") != 0) {
-+                const uint64_t need_toks = (cpu_moe_cold_rebalance_stage_ == 0) ? 128ull : 640ull;
-+                if (eprof_routed_toks_ >= need_toks) {
-+                    ++cpu_moe_cold_rebalance_stage_;
-+                    ++promote_step_;
-+                    for (size_t di = 0; di < devs_.size(); ++di) {
-+                        cudaSetDevice(devs_[di].runtime);
-+                        if (devs_[di].stream) { NCCK(cudaStreamSynchronize(devs_[di].stream)); }
-+                        if (devs_[di].copy_d2h_stream) { NCCK(cudaStreamSynchronize(devs_[di].copy_d2h_stream)); }
-+                        if (devs_[di].copy_h2d_stream) { NCCK(cudaStreamSynchronize(devs_[di].copy_h2d_stream)); }
-+                        NCCK(cudaStreamSynchronize(0));
-+                    }
-+                    const uint64_t swaps_before = exp_swaps_;
-+                    const int max_swaps = 64;
-+                    for (auto & l : layers_) { promote_layer(l, max_swaps); }
-+                    if (mtp_) { promote_layer(mtp_layer_, max_swaps); }
-+                    if (exp_swaps_ > swaps_before) {
-+                        for (auto & kv : cpu_moe_layer_graphs_) {
-+                            if (kv.second.exec) {
-+                                cudaSetDevice(devs_[(size_t) kv.second.di].runtime);
-+                                cudaGraphExecDestroy(kv.second.exec);
-+                            }
-+                        }
-+                        cpu_moe_layer_graphs_.clear();
-+                        for (auto & kv : cpu_moe_full_graphs_) {
-+                            if (kv.second.exec) {
-+                                cudaSetDevice(devs_[0].runtime);
-+                                cudaGraphExecDestroy(kv.second.exec);
-+                            }
-+                        }
-+                        cpu_moe_full_graphs_.clear();
-+                        cudaSetDevice(devs_[0].runtime);
-+                    }
-+                    save_expert_profile();
-+                    eprof_last_save_toks_ = eprof_routed_toks_;
-+                }
-+            }
-+            // Persist .nc_eprof periodically so expert heat survives without waiting for clean QUIT.
-+            if (!profile_path_.empty() && eprof_routed_toks_ >= eprof_last_save_toks_ + 2048ull) {
-+                save_expert_profile();
-+                eprof_last_save_toks_ = eprof_routed_toks_;
-+            }
-+        }
-         if (!promote_enabled_ || tp_) { return; }
-         // Prefill chunks (T >= 16): warm all layers immediately so decode begins with hot experts in VRAM.
-         if (T >= 16) {
-diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1245_clean/src/nemochonk/gpu/nc_iq_gpu.cu v1245_patched/src/nemochonk/gpu/nc_iq_gpu.cu
---- v1245_clean/src/nemochonk/gpu/nc_iq_gpu.cu	2026-12-28 01:44:33.000000000 -0300
-+++ v1245_patched/src/nemochonk/gpu/nc_iq_gpu.cu	2026-12-28 15:21:50.518662977 -0300
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/gpu/nc_iq_gpu.cu v1248_patched/src/nemochonk/gpu/nc_iq_gpu.cu
+--- v1248_clean/src/nemochonk/gpu/nc_iq_gpu.cu	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/gpu/nc_iq_gpu.cu	2026-12-30 19:01:48.828688175 -0300
 @@ -52,6 +52,7 @@
  #include <cstdint>
  #include <cstring>
@@ -990,7 +926,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
  __global__ void embed_q6_k_kernel(const uint8_t * __restrict__ row, float * __restrict__ dst, int E, int S) {
      const int nb256 = E >> 8;
      const int tid   = (int) blockIdx.x * (int) blockDim.x + (int) threadIdx.x;
-@@ -2047,6 +2502,21 @@
+@@ -2401,6 +2856,21 @@
          wts, nullptr, x_bf16, nullptr, slot_out);
      NC_IQ_CK(cudaGetLastError());
  }
@@ -1012,8 +948,8 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
  #endif
  
  #if !defined(MAYA_USE_HIP) && !defined(MAYA_USE_SYCL)
-@@ -2339,6 +2809,89 @@
-     NC_IQ_DISPATCH(type, launch_dense_dp4a_impl, W, reinterpret_cast<const int8_t *>(xq), xd, y, y_stride, n_out, n_in, T, relu2, st);
+@@ -2743,6 +3213,89 @@
+ #endif
  }
  
 +void iq_gpu_launch_dense_wmma(uint32_t type, const uint8_t * W, const short * x_bf16,
@@ -1102,12 +1038,12 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
  void iq_gpu_launch_embed_q6_k(const uint8_t * row_d, float * dst, int E, int S, void * stream) {
      if (E <= 0 || S <= 0) { return; }
      if ((E & 255) != 0) { throw nc::error("nc_iq_gpu: E must be a multiple of 256 for Q6_K embedding"); }
-diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1245_clean/src/nemochonk/gpu/nc_iq_gpu.h v1245_patched/src/nemochonk/gpu/nc_iq_gpu.h
---- v1245_clean/src/nemochonk/gpu/nc_iq_gpu.h	2026-12-28 01:44:33.000000000 -0300
-+++ v1245_patched/src/nemochonk/gpu/nc_iq_gpu.h	2026-12-28 15:21:50.521215023 -0300
-@@ -94,7 +94,34 @@
-                               float * y, int y_stride, int n_out, int n_in, int T,
-                               bool relu2, void * stream);
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/gpu/nc_iq_gpu.h v1248_patched/src/nemochonk/gpu/nc_iq_gpu.h
+--- v1248_clean/src/nemochonk/gpu/nc_iq_gpu.h	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/gpu/nc_iq_gpu.h	2026-12-30 19:01:48.829687395 -0300
+@@ -102,7 +102,34 @@
+                                     float * y, int y_stride, int n_out, int n_in, int T,
+                                     bool relu2, void * stream);
  
 -// Token embedding lookup for Q6_K (replicated across S streams, matching embed_q8_0_kernel / embed_tokens_q8_0_kernel).
 +// HIP RDNA3/3.5/4 BF16 WMMA dense GEMM for T > 8 (all IQ/K types; x_bf16 is [T, n_in] BF16).
@@ -1141,9 +1077,9 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
  void iq_gpu_launch_embed_q6_k(const uint8_t * row_d, float * dst, int E, int S, void * stream);
  void iq_gpu_launch_embed_tokens_q6_k(const uint8_t * table_d, uint64_t rb, const int32_t * d_tokens,
                                       float * dst, int E, int S, int T, void * stream);
-diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1245_clean/src/nemochonk/gpu/nc_tiers.h v1245_patched/src/nemochonk/gpu/nc_tiers.h
---- v1245_clean/src/nemochonk/gpu/nc_tiers.h	2026-12-28 01:44:33.000000000 -0300
-+++ v1245_patched/src/nemochonk/gpu/nc_tiers.h	2026-12-28 15:27:44.931945198 -0300
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/gpu/nc_tiers.h v1248_patched/src/nemochonk/gpu/nc_tiers.h
+--- v1248_clean/src/nemochonk/gpu/nc_tiers.h	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/gpu/nc_tiers.h	2026-12-30 19:01:48.830312387 -0300
 @@ -32,6 +32,9 @@
  #include <malloc.h>
  #else
@@ -1192,9 +1128,9 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
          for (const auto & j : jobs) { run_one(j); }
          return;
      }
-diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1245_clean/src/nemochonk/gpu/nc_vision_gpu.cu v1245_patched/src/nemochonk/gpu/nc_vision_gpu.cu
---- v1245_clean/src/nemochonk/gpu/nc_vision_gpu.cu	2026-12-28 01:44:33.000000000 -0300
-+++ v1245_patched/src/nemochonk/gpu/nc_vision_gpu.cu	2026-12-28 15:21:50.525690083 -0300
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/gpu/nc_vision_gpu.cu v1248_patched/src/nemochonk/gpu/nc_vision_gpu.cu
+--- v1248_clean/src/nemochonk/gpu/nc_vision_gpu.cu	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/gpu/nc_vision_gpu.cu	2026-12-30 19:01:48.830878540 -0300
 @@ -18,6 +18,7 @@
  #include <cuda_runtime.h>
  
@@ -1203,7 +1139,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
  #include <cmath>
  #include <cstdint>
  #include <cstring>
-@@ -467,6 +468,22 @@
+@@ -486,6 +487,22 @@
      return (uint16_t) (u >> 16);
  }
  
@@ -1226,7 +1162,7 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
  bool upload_weight_bf16(const gguf_tensor & t, uint16_t * d_buf, std::vector<uint16_t> & h_tmp,
                          cudaStream_t st, std::string & err) {
      if (t.type == T_BF16) {
-@@ -474,9 +491,13 @@
+@@ -493,9 +510,13 @@
          if (e != cudaSuccess) { err = std::string("cudaMemcpyAsync(bf16): ") + cudaGetErrorString(e); return false; }
          return true;
      }
@@ -1243,10 +1179,30 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
      const cudaError_t e = cudaMemcpyAsync(d_buf, h_tmp.data(), h_tmp.size() * sizeof(uint16_t),
                                            cudaMemcpyHostToDevice, st);
      if (e != cudaSuccess) { err = std::string("cudaMemcpyAsync(conv->bf16): ") + cudaGetErrorString(e); return false; }
-diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1245_clean/src/nemochonk/nc_cpu_iq_moe.cpp v1245_patched/src/nemochonk/nc_cpu_iq_moe.cpp
---- v1245_clean/src/nemochonk/nc_cpu_iq_moe.cpp	2026-12-28 01:44:33.000000000 -0300
-+++ v1245_patched/src/nemochonk/nc_cpu_iq_moe.cpp	2026-12-28 15:21:50.528775014 -0300
-@@ -2463,6 +2463,11 @@
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/nc_convo.cpp v1248_patched/src/nemochonk/nc_convo.cpp
+--- v1248_clean/src/nemochonk/nc_convo.cpp	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/nc_convo.cpp	2026-12-31 01:09:52.901196460 -0300
+@@ -679,7 +679,7 @@
+         const bool keep_on = io && (o.keep_max > 0 || pinned);
+ 
+         // a kept conversation that this prompt would cut (it shares only its start)
+-        const bool partial = pool->shared && best != SIZE_MAX && (int64_t) kept[best].hist.size() - r_best >= o.keep_min;
++        const bool partial = (pool->shared || keep_on) && best != SIZE_MAX && (int64_t) kept[best].hist.size() - r_best >= o.keep_min;
+ 
+         // another conversation of the engine shares more of the prompt (the same system prompt and tools): its state
+         // there is copied, and it goes on undisturbed
+@@ -719,6 +719,7 @@
+             try {
+                 take_back(c);
+                 if (partial) {  // (only its start is used: it stays for its own next turn)
++                    c.used = ++tick;
+                     kept_b += c.bytes();
+                     kept.push_back(std::move(c));
+                 }
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/nc_cpu_iq_moe.cpp v1248_patched/src/nemochonk/nc_cpu_iq_moe.cpp
+--- v1248_clean/src/nemochonk/nc_cpu_iq_moe.cpp	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/nc_cpu_iq_moe.cpp	2026-12-30 19:01:48.831560030 -0300
+@@ -3136,6 +3136,11 @@
      if ((L & 255) != 0 || (Fx & 255) != 0) {
          throw nc::error("iq_moe_cpu_batch: L and Fx must be multiples of 256");
      }
@@ -1258,9 +1214,9 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
      const int n_pairs = exp_off[n_uniq];
      if (n_pairs <= 0) { return; }
  
-diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1245_clean/src/nemochonk/nc_cpu_moe.cpp v1245_patched/src/nemochonk/nc_cpu_moe.cpp
---- v1245_clean/src/nemochonk/nc_cpu_moe.cpp	2026-12-28 01:44:33.000000000 -0300
-+++ v1245_patched/src/nemochonk/nc_cpu_moe.cpp	2026-12-28 15:21:50.531430807 -0300
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/nc_cpu_moe.cpp v1248_patched/src/nemochonk/nc_cpu_moe.cpp
+--- v1248_clean/src/nemochonk/nc_cpu_moe.cpp	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/nc_cpu_moe.cpp	2026-12-30 19:01:48.832052255 -0300
 @@ -9,6 +9,9 @@
  //   from 1 CPU socket (NH=1) to multi-socket NUMA row-split (NH=2..4).
  
@@ -2134,9 +2090,9 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
 +}
 +
  }  // namespace nc
-diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1245_clean/src/nemochonk/nc_cpu_moe.h v1245_patched/src/nemochonk/nc_cpu_moe.h
---- v1245_clean/src/nemochonk/nc_cpu_moe.h	2026-12-28 01:44:33.000000000 -0300
-+++ v1245_patched/src/nemochonk/nc_cpu_moe.h	2026-12-28 15:21:50.533088589 -0300
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/nc_cpu_moe.h v1248_patched/src/nemochonk/nc_cpu_moe.h
+--- v1248_clean/src/nemochonk/nc_cpu_moe.h	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/nc_cpu_moe.h	2026-12-30 19:01:48.832778724 -0300
 @@ -158,4 +158,17 @@
                                const float * latent, float * out_routed,
                                int T, int L, int Fx);
@@ -2155,9 +2111,9 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
 +                     int T, int L, int Fx);
 +
  }  // namespace nc
-diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1245_clean/src/nemochonk/nc_main.cpp v1245_patched/src/nemochonk/nc_main.cpp
---- v1245_clean/src/nemochonk/nc_main.cpp	2026-12-28 01:44:33.000000000 -0300
-+++ v1245_patched/src/nemochonk/nc_main.cpp	2026-12-28 15:21:50.535200118 -0300
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/nc_main.cpp v1248_patched/src/nemochonk/nc_main.cpp
+--- v1248_clean/src/nemochonk/nc_main.cpp	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/nc_main.cpp	2026-12-30 19:01:48.833096954 -0300
 @@ -1047,7 +1047,8 @@
                  (vision_gpu >= 0 ? (" (on-demand GPU " + std::to_string(vision_gpu) + ", 0 MiB resident)") : " (CPU)"));
          } catch (const std::exception & e) {
@@ -2168,9 +2124,9 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
          }
      }
  
-diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1245_clean/src/nemochonk/nc_mmproj.cpp v1245_patched/src/nemochonk/nc_mmproj.cpp
---- v1245_clean/src/nemochonk/nc_mmproj.cpp	2026-12-28 01:44:33.000000000 -0300
-+++ v1245_patched/src/nemochonk/nc_mmproj.cpp	2026-12-28 15:21:50.537234489 -0300
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/nc_mmproj.cpp v1248_patched/src/nemochonk/nc_mmproj.cpp
+--- v1248_clean/src/nemochonk/nc_mmproj.cpp	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/nc_mmproj.cpp	2026-12-30 19:01:48.833608759 -0300
 @@ -58,8 +58,10 @@
      if (!f->get("clip.projector_type", proj)) {
          f->get("nemochonk.vision_encoder.mm_projector_id", proj);
@@ -2259,9 +2215,9 @@ diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v
      if (hp.n_out == 0) {
          if (w.adapter_w_out->n_dims != 2 || w.adapter_w_out->ne[1] <= 0 || w.adapter_w_out->ne[1] > 65536) {
              throw error("mmproj: adapter w_out has invalid output dimension");
-diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1245_clean/src/nemochonk/nc_threads.cpp v1245_patched/src/nemochonk/nc_threads.cpp
---- v1245_clean/src/nemochonk/nc_threads.cpp	2026-12-28 01:44:33.000000000 -0300
-+++ v1245_patched/src/nemochonk/nc_threads.cpp	2026-12-28 15:21:50.539282329 -0300
+diff -ruN '--exclude=sqrt-compat.cpp' '--exclude=__pycache__' '--exclude=.git' v1248_clean/src/nemochonk/nc_threads.cpp v1248_patched/src/nemochonk/nc_threads.cpp
+--- v1248_clean/src/nemochonk/nc_threads.cpp	2026-12-29 20:39:36.000000000 -0300
++++ v1248_patched/src/nemochonk/nc_threads.cpp	2026-12-30 19:01:48.834178912 -0300
 @@ -106,7 +106,7 @@
      const bool have_aff = (sched_getaffinity(0, sizeof(aff), &aff) == 0);
      std::set<std::pair<int, int>> seen_cores;

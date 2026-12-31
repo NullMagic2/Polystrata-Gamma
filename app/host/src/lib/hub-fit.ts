@@ -1,6 +1,6 @@
 import {fitOn, reserveFit, versionFit} from './native-fit';
 import type {CatalogModel} from './native-catalog';
-import {qwen4WorkReserve} from '../../server/qwen4-work-policy.mjs';
+import { qwen4WorkReserve } from './model-efforts';
 
 export type FileSet = {name:string;path:string;bytes:number;count:number};
 export type Check = {status:'verified'|'likely'|'unknown'|'unsupported'|'companion'|'error'; family?:string;model?:string;projectorBytes?:number;extra?:number};

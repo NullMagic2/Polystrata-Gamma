@@ -53,33 +53,51 @@ build_gamma() {
     esac
     [[ $(uname -sm) == "Linux x86_64" ]] || fail "Requires Linux x86-64."
     local tool
-    for tool in node python3 dpkg-deb cc zstd sha256sum; do
+    for tool in dpkg-deb cc zstd sha256sum; do
         command -v "$tool" >/dev/null || fail "Missing build tool: $tool"
     done
-    python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || fail "Requires Python 3.11 or later."
+    local packager_bin="$root/rust/target/release/polystrata-rs"
+    if [[ ! -x $packager_bin ]]; then
+        command -v cargo >/dev/null || fail "Missing cargo to build polystrata-rs."
+        cargo build --release --manifest-path "$root/rust/Cargo.toml"
+    fi
     stage=$(mktemp -d "$root/.gamma-stage.XXXXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
     touch "$stage/.gamma-stage"
-    (
-        cd "$root/app/host"
-        if [[ ! -e node_modules && ! -L node_modules ]]; then
-            command -v npm >/dev/null || fail "Install npm to set up the frontend dependencies."
-            npm ci --include=dev
-        fi
-        [[ -f node_modules/typescript/bin/tsc && -f node_modules/vite/bin/vite.js ]] ||
-            fail "Incomplete app/host/node_modules. Check the dependencies before rebuilding."
-        node node_modules/typescript/bin/tsc --noEmit
-        node node_modules/vite/bin/vite.js build --outDir "$stage/ui"
-    )
+    local ui_dir="$root/app/host/dist"
+    if command -v node >/dev/null; then
+        (
+            cd "$root/app/host"
+            if [[ ! -e node_modules && ! -L node_modules ]]; then
+                command -v npm >/dev/null || fail "Install npm to set up the frontend dependencies."
+                npm ci --include=dev
+            fi
+            [[ -f node_modules/typescript/bin/tsc && -f node_modules/vite/bin/vite.js ]] ||
+                fail "Incomplete app/host/node_modules. Check the dependencies before rebuilding."
+            node node_modules/typescript/bin/tsc --noEmit
+            node node_modules/vite/bin/vite.js build --outDir "$stage/ui"
+        )
+        ui_dir="$stage/ui"
+    else
+        [[ -f "$ui_dir/index.html" ]] || fail "Missing $ui_dir/index.html and node is not installed."
+    fi
     if [[ ! -f $seed ]]; then
         local cache="$root/.gamma-cache"
         [[ ! -L $cache ]] || fail "Refusing linked cache: $cache"
         mkdir -p -- "$cache"
-        seed="$cache/$seed_name"
-        if [[ ! -f $seed ]]; then
-            command -v curl >/dev/null || fail "Install curl or pass --seed PATH."
-            (cd "$cache" && sh "$linux/download-ubuntu.sh")
+        if [[ -f "$cache/$seed_name" ]]; then
+            seed="$cache/$seed_name"
+        else
+            local existing_deb
+            existing_deb=$(find "$packages" -maxdepth 2 -type f -name 'polystrata-gamma_*_amd64.deb' 2>/dev/null | head -n 1 || true)
+            if [[ -n $existing_deb && -f $existing_deb ]]; then
+                seed="$existing_deb"
+            else
+                seed="$cache/$seed_name"
+                command -v curl >/dev/null || fail "Install curl or pass --seed PATH."
+                (cd "$cache" && sh "$linux/download-ubuntu.sh")
+            fi
         fi
     fi
-    python3 -B "$linux/build.py" "$seed" "$stage/output" --ui-dist "$stage/ui" "${options[@]}"
+    "$packager_bin" package build "$seed" "$stage/output" --ui-dist "$ui_dir" "${options[@]}"
 }

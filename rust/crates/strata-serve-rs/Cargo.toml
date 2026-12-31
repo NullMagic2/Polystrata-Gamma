@@ -1,0 +1,32 @@
+[package]
+name = "strata-serve-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+bytes.workspace = true
+fancy-regex.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+http.workspace = true
+libc.workspace = true
+minijinja.workspace = true
+minijinja-contrib.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+strata-core = { path = "../strata-core" }
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tokio-util.workspace = true
+tower-http.workspace = true
+uuid.workspace = true

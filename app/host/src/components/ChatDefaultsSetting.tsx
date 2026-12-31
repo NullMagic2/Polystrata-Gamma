@@ -1,5 +1,4 @@
-import { isMuseGlimmer, MUSE_EFFORT_MENU, museEffortLabel } from '../../server/muse-glimmer-effort.mjs';
-import { isNemoChonk, NEMO_EFFORT_MENU, nemoEffortLabel } from '../../server/nemochonk-effort.mjs';
+import { isMuseGlimmer, MUSE_EFFORT_MENU, museEffortLabel, isNemoChonk, NEMO_EFFORT_MENU, nemoEffortLabel } from '../lib/model-efforts';
 import { useNative } from '../lib/native';
 import { isQwen4Instance, QWEN4_EFFORT_MENU, qwen4EffortLabel } from '../lib/qwen4';
 import { tr } from '../lib/i18n';

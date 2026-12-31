@@ -6,7 +6,7 @@ import { OffloadBudgetPicker } from "./OffloadBudgetPicker";
 import { GlobalSampling } from "./GlobalSampling";
 import { LoopPicker } from "./LoopPicker";
 import { LoraPicker, DEFAULT_LORA_SCALE } from "./LoraPicker";
-import {qwen4WorkReserve} from '../../server/qwen4-work-policy.mjs';
+import { qwen4WorkReserve } from '../lib/model-efforts';
 import { productText, tr } from '../lib/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { StudioSection } from './Studio';

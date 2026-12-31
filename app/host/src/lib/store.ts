@@ -28,9 +28,7 @@ import { photoData, uploadChatPhotos, photoHistorySlots, pendingChatPhotos, take
 import { localHistoryWindow } from './local-history';
 import { readHistoryPictures, lostPicturesNote } from './history-pictures';
 import { applyNativeEvent, nativeState } from './native';
-import { isMuseGlimmer, museEffortLabel } from '../../server/muse-glimmer-effort.mjs';
-import { isNemoChonk, nemoEffortLabel } from '../../server/nemochonk-effort.mjs';
-import { isQwen4Instance, qwen4EffortLabel } from '../../server/qwen4-effort.mjs';
+import { isMuseGlimmer, museEffortLabel, isNemoChonk, nemoEffortLabel, isQwen4Instance, qwen4EffortLabel } from './model-efforts';
 import { pictureStatus } from './pictures';
 import { removeInteraction } from './chat-interactions';
 import { noModelNotice } from './no-model';
