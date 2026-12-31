@@ -592,6 +592,54 @@ fn resolve_engine_executable(
         }
     }
 
+    // If the recorded engine binary path does not exist (e.g. model registered before installing
+    // the GPU engine or portable Windows folder moved), auto-resolve by executable basename.
+    if !resolved.is_file() {
+        let base_name = resolved
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !base_name.is_empty() {
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            for var in ["STRATA_POLY_ENGINE", "STRATA_ENGINE_BIN"] {
+                if let Ok(raw) = std::env::var(var) {
+                    let p = PathBuf::from(raw.trim());
+                    if p.is_file() {
+                        candidates.push(p);
+                    }
+                }
+            }
+            let pkg_root = strata_core::paths::package_root();
+            candidates.push(pkg_root.join("engines").join("qwen4-dflash2").join(&base_name));
+            candidates.push(pkg_root.join("terminal").join("engine-poly").join(&base_name));
+            candidates.push(pkg_root.join("engine-poly").join(&base_name));
+            if let Ok(cur_exe) = std::env::current_exe() {
+                if let Some(dir) = cur_exe.parent() {
+                    candidates.push(dir.join("engines").join("qwen4-dflash2").join(&base_name));
+                    candidates.push(dir.join("terminal").join("engine-poly").join(&base_name));
+                    candidates.push(dir.join("engine-poly").join(&base_name));
+                    candidates.push(dir.join(&base_name));
+                }
+            }
+            let comp_engine = strata_core::paths::components_dir().join("engine");
+            if let Ok(entries) = fs::read_dir(&comp_engine) {
+                let mut dirs: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                dirs.sort();
+                dirs.reverse();
+                for d in dirs {
+                    candidates.push(d.join(&base_name));
+                }
+            }
+            if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+                resolved = found;
+            }
+        }
+    }
+
     // Auto-select `maya-l/maya-nemochonk` for K-quant / Maya-L NemoChonk models (`configureNemoK`).
     if is_maya_nemochonk_exe(&resolved.to_string_lossy()) {
         let in_maya_l = resolved

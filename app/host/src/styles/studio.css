@@ -17,6 +17,17 @@
   --studio-soft: #1b2b29;
   --studio-mint: #193c35;
   --studio-green: #64ddbf;
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --studio-paper: #fff;
+  --studio-ink: #172c2b;
+  --studio-muted: #526968;
+  --studio-line: #dce6e4;
+  --studio-soft: #f3f7f6;
+  --studio-mint: #e7f3ef;
+  --studio-green: #087965;
+  color-scheme: light;
 }
 :root .app {
   --st-ink: var(--studio-ink);

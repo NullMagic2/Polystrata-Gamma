@@ -1053,10 +1053,11 @@ async fn test_native_settings_persistence_across_reload() {
     assert_eq!(del_json["selected"], json!("off"));
     assert_eq!(del_json["applied"], json!("off"));
 
-    // Verify `/api/local-models/browse` returns `kind: "folder"`, `parent`, `truncated`, and 400 for missing dirs
+    // Verify `/api/local-models/browse` returns `kind: "folder"`, `.strata` & `.gguf` models, `parent`, `truncated`, and 400 for missing dirs
     let browse_root = temp.path().join("browse-test");
     fs::create_dir_all(browse_root.join("SubFolder")).unwrap();
     fs::write(browse_root.join("demo.gguf"), b"GGUF").unwrap();
+    fs::write(browse_root.join("pack.strata"), b"STRATA").unwrap();
     let br = client
         .get(format!(
             "{base2}/api/local-models/browse?directory={}",
@@ -1076,6 +1077,9 @@ async fn test_native_settings_persistence_across_reload() {
     assert!(b_entries
         .iter()
         .any(|e| e["name"] == "demo.gguf" && e["kind"] == "model"));
+    assert!(b_entries
+        .iter()
+        .any(|e| e["name"] == "pack.strata" && e["kind"] == "model"));
     let br_missing = client
         .get(format!(
             "{base2}/api/local-models/browse?directory={}",
@@ -1085,6 +1089,42 @@ async fn test_native_settings_persistence_across_reload() {
         .await
         .unwrap();
     assert_eq!(br_missing.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // Verify `/api/native/files/scan` and `/api/native/files/verify` return structured ScanResult (no 404 unknown action)
+    let scan_dir = temp.path().join("scan-empty-test");
+    fs::create_dir_all(&scan_dir).unwrap();
+    let scan_resp = client
+        .post(format!("{base2}/api/native/files/scan"))
+        .json(&json!({ "path": scan_dir.to_string_lossy() }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(scan_resp.status(), reqwest::StatusCode::OK);
+    let scan_json: Value = scan_resp.json().await.unwrap();
+    assert_eq!(scan_json["scan"]["kind"], json!("folder"));
+    assert_eq!(scan_json["scan"]["writes_nothing"], json!(true));
+    assert!(scan_json["scan"]["builds"].is_array());
+
+    let ver_resp = client
+        .post(format!("{base2}/api/native/files/verify"))
+        .json(&json!({ "path": scan_dir.to_string_lossy() }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ver_resp.status(), reqwest::StatusCode::OK);
+    let ver_id = ver_resp.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ver_status = client
+        .get(format!("{base2}/api/native/files/verify/{ver_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ver_status.status(), reqwest::StatusCode::OK);
+    let ver_json: Value = ver_status.json().await.unwrap();
+    assert_eq!(ver_json["state"], json!("done"));
+    assert_eq!(ver_json["percent"], json!(100));
 }
 
 // ============================================================================

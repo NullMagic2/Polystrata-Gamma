@@ -9,6 +9,7 @@ import { nativeAction, useNative, type NativeJob } from '../lib/native';
 import { nativeCatalogModels, catalogVersionLabel } from '../lib/native-catalog';
 import { sizeGb } from '../lib/format';
 import { NativeProgress } from './NativeModels';
+import { LocalModelPathPicker } from './LocalModelPathPicker';
 import { ownFilesVision } from '../lib/own-files-vision';
 import { UseModelFiles } from './UseModelFiles';
 
@@ -39,6 +40,7 @@ export function problem(issues: string[]): { message: string; next: string } {
 export function CustomLocalModel({ onBack, initialPath = '' }: { onBack: () => void; initialPath?: string }) {
     const native = useNative(), ime = useImeKeys();
     const [typed, setTyped] = useState(''), [checked, setChecked] = useState<Preview | null>(null), [pending, setPending] = useState(false), [error, setError] = useState(''), [jobId, setJobId] = useState('');
+    const [pickerOpen, setPickerOpen] = useState(false);
     const job = native?.jobs.find(j => j.id === jobId);
     const active = native?.jobs.find(j => j.state === 'running');
     const [label, setLabel] = useState('');
@@ -94,8 +96,9 @@ export function CustomLocalModel({ onBack, initialPath = '' }: { onBack: () => v
     <section className="st-card native-choice"><h2 className="h3">{tr("Use local model files (.strata or .gguf)…")}</h2>
      <p className="small muted">{tr("Already have a supported model on this computer, such as a compatible fine-tune or quantization? Choose the folder that holds its files, or one of its .strata or .gguf files. PolyStrata checks them, prepares the model and loads it. Nothing is copied or downloaded, and your files are never changed.")}</p>
      <label className="input-field"><span>{tr("Folder with the model files, or one .strata or .gguf file")}</span><input className="st-input" value={typed} placeholder={tr("Full path to the folder or the file")} spellCheck={false} onChange={e => setTyped(e.target.value)} {...ime.events} onKeyDown={e => { if (ime.owns(e)) return; if (e.key === 'Enter' && typed.trim()) void check(typed); }}/></label>
-     <div className="native-settings-actions"><Btn icon="folder" disabled={pending || !!active} onClick={() => void check('')}>{tr("Choose folder")}</Btn><Btn disabled={pending || !typed.trim() || !!active} onClick={() => void check(typed)}>{tr(pending && !jobId ? 'Checking…' : 'Check files')}</Btn></div>
+     <div className="native-settings-actions"><Btn icon="folder" disabled={pending || !!active} onClick={() => setPickerOpen(true)}>{tr("Choose model")}</Btn><Btn disabled={pending || !typed.trim() || !!active} onClick={() => void check(typed)}>{tr(pending && !jobId ? 'Checking…' : 'Check files')}</Btn></div>
     </section>
+    <LocalModelPathPicker open={pickerOpen} initialDirectory={typed.trim()} onClose={() => setPickerOpen(false)} onSelect={chosen => { setTyped(chosen); void check(chosen); }}/>
     {tr(checked ? <section className="st-card native-choice">{tr(usable ? <>
       <h2 className="h3">{tr(selection?.family_title ?? family?.title ?? 'Model found')}{tr(isCustom ? <> <span className="version-tag">{tr("Custom")}</span></> : null)}</h2>
       <p><strong>{tr(isCustom ? 'Custom build' : version ? catalogVersionLabel(version) : selection?.model ?? '')}</strong> · {tr(isCustom ? (version ? `${tr('Closest build:')} ${catalogVersionLabel(version)}` : selection?.model ?? '') : selection?.model ?? '')}</p>

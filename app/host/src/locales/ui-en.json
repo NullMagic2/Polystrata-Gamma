@@ -97,5 +97,7 @@
  "ui96": "Load image model",
  "ui97": "Add image model",
  "ui98": "Generate",
- "ui99": "Generating…"
+ "ui99": "Generating…",
+ "ui100": "Choose model",
+ "ui101": "Use this folder"
 }

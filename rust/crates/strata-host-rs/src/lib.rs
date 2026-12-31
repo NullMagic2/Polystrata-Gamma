@@ -1386,7 +1386,10 @@ async fn dispatch_api(
                 ));
             } else {
                 let lower = name.to_ascii_lowercase();
-                if lower.ends_with(".gguf") || lower.ends_with(".safetensors") {
+                if lower.ends_with(".gguf")
+                    || lower.ends_with(".strata")
+                    || lower.ends_with(".safetensors")
+                {
                     let sz = ent.metadata().map(|m| m.len()).unwrap_or(0);
                     models.push((
                         lower,
@@ -3218,6 +3221,67 @@ async fn dispatch_native_api(
             ),
             Err(e) => map_native_err(e),
         };
+    }
+    if path == "/api/native/files/scan" && *method == Method::POST {
+        let body = match read_json_body(req, 65_536).await {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let p = body.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        if p.trim().is_empty() {
+            return err_resp_extra(
+                StatusCode::BAD_REQUEST,
+                "Choose a model file or folder.",
+                Some("chooser-unavailable"),
+                None,
+            );
+        }
+        return match state.native.local_files_scan(p, false) {
+            Ok((resolved, scan)) => json_resp(
+                StatusCode::OK,
+                json!({ "path": resolved, "scan": scan }),
+            ),
+            Err(e) => map_native_err(e),
+        };
+    }
+    if path == "/api/native/files/verify" && *method == Method::POST {
+        let body = match read_json_body(req, 65_536).await {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let p = body.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        if p.trim().is_empty() {
+            return err_resp(StatusCode::BAD_REQUEST, "Provide a model file or folder to verify.");
+        }
+        let id = format!("verify-{}", uuid::Uuid::new_v4().simple());
+        let status = match state.native.local_files_scan(p, true) {
+            Ok((_, scan)) => json!({
+                "id": id,
+                "state": "done",
+                "name": Value::Null,
+                "percent": 100,
+                "result": scan,
+                "error": Value::Null,
+            }),
+            Err(e) => json!({
+                "id": id,
+                "state": "error",
+                "name": Value::Null,
+                "percent": 0,
+                "result": Value::Null,
+                "error": e.to_string(),
+            }),
+        };
+        state.native.store_verify_result(id.clone(), status);
+        return json_resp(StatusCode::OK, json!({ "id": id }));
+    }
+    if let Some(vid) = path.strip_prefix("/api/native/files/verify/") {
+        if *method == Method::GET && !vid.contains('/') {
+            return match state.native.get_verify_result(vid) {
+                Some(v) => json_resp(StatusCode::OK, v),
+                None => err_resp(StatusCode::NOT_FOUND, "Verification job not found."),
+            };
+        }
     }
     if path == "/api/native/benchmark" && *method == Method::GET {
         return json_resp(StatusCode::OK, state.native.read_saved_benchmark());

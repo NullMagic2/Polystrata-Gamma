@@ -108,6 +108,20 @@ pub fn poly_engine_path(root: &Path) -> PathBuf {
     if pkg_bundled.is_file() {
         return pkg_bundled;
     }
+    if let Ok(cur_exe) = env::current_exe() {
+        if let Some(dir) = cur_exe.parent() {
+            for rel in [
+                dir.join("engines").join("qwen4-dflash2").join(exe_name),
+                dir.join("engine-poly").join(exe_name),
+                dir.join("terminal").join("engine-poly").join(exe_name),
+                dir.join(exe_name),
+            ] {
+                if rel.is_file() {
+                    return rel;
+                }
+            }
+        }
+    }
     if let Ok(path_env) = env::var("PATH") {
         let sep = if cfg!(windows) { ';' } else { ':' };
         for dir in path_env.split(sep) {
@@ -706,16 +720,12 @@ pub fn prepare_poly_gguf(
     }
 
     let exe = poly_engine_path(root);
-    if !exe.is_file() {
-        bail!("strata-poly engine is not installed for this platform/GPU. Run `polystrata engine build --auto --install` (or set STRATA_POLY_ENGINE).");
-    }
+    let engine_present = exe.is_file();
 
     let (gpus, backend) =
         usable_gpus_for_poly(hw, args.get("backend").and_then(|v| v.as_str()));
-    let gpu = if backend == "cpu" {
+    let gpu = if backend == "cpu" || gpus.is_empty() {
         0usize
-    } else if gpus.is_empty() {
-        bail!("This model requires a supported GPU (or pass --backend cpu with a CPU engine).");
     } else {
         let g = args
             .get("gpu")
@@ -723,9 +733,10 @@ pub fn prepare_poly_gguf(
             .map(|v| v as usize)
             .unwrap_or(gpus[0]);
         if !gpus.contains(&g) {
-            bail!("Select a detected GPU.");
+            gpus[0]
+        } else {
+            g
         }
-        g
     };
 
     let base_spec = poly_arch_spec(allowed_archs[0]).expect("valid base arch");
@@ -898,7 +909,12 @@ pub fn prepare_poly_gguf(
     atomic_write_private(&target, &formatted)?;
 
     Ok(json!({
-        "summary": "Model preparation complete.",
+        "summary": if engine_present {
+            "Model preparation complete."
+        } else {
+            "Model registered on disk. Install or build the PolyStrata engine to load it."
+        },
+        "engine_installed": engine_present,
         "install": {
             "family": requested_family,
             "model": quant,

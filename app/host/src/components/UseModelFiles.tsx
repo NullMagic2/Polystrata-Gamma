@@ -6,6 +6,7 @@ import { api } from '../lib/client';
 import { useImeKeys } from '../lib/ime-keys';
 import { nativeAction, useNative, type NativeJob } from '../lib/native';
 import { NativeProgress } from './NativeModels';
+import { LocalModelPathPicker } from './LocalModelPathPicker';
 import { DownloadRow } from './DownloadsPanel';
 import { bytesLabel, downloadAction, ROLE_LABEL, startDownload, useDownloads, VERIFIED_LABEL, type ScanBuild, type ScanResult } from '../lib/files';
 
@@ -20,6 +21,7 @@ const isQwen4Gguf = (b: ScanBuild) => b.family === QWEN4 && /^UD-/.test(b.model)
 export function UseModelFiles({ onBack, onCustom, initialPath = '' }: { onBack: () => void; onCustom: (path: string) => void; initialPath?: string }) {
     const native = useNative(), ime = useImeKeys(), downloads = useDownloads();
     const [typed, setTyped] = useState(initialPath), [scan, setScan] = useState<ScanResult | null>(null), [pending, setPending] = useState(false), [error, setError] = useState('');
+    const [pickerOpen, setPickerOpen] = useState(false);
     const [verify, setVerify] = useState<VerifyStatus | null>(null), [itemId, setItemId] = useState(''), [jobId, setJobId] = useState(''), [beside, setBeside] = useState(false), [preparedTo, setPreparedTo] = useState('');
     const job: NativeJob | undefined = native?.jobs.find(j => j.id === jobId);
     const running = native?.jobs.find(j => j.state === 'running');
@@ -101,8 +103,9 @@ export function UseModelFiles({ onBack, onCustom, initialPath = '' }: { onBack: 
             <h2 className="h3">{tr("Use model files I have")}</h2>
             <label className="input-field"><span>{tr("Folder or file")} (.strata, .gguf)</span><input className="st-input" value={typed} placeholder={tr("Full path")} spellCheck={false} onChange={e => setTyped(e.target.value)} {...ime.events}
                 onKeyDown={e => { if (ime.owns(e)) return; if (e.key === 'Enter' && typed.trim()) void check(typed); }}/></label>
-            <div className="native-settings-actions"><Btn icon="folder" disabled={busy} onClick={() => void check('')}>{tr("Choose folder")}</Btn><Btn disabled={busy || !typed.trim()} onClick={() => void check(typed)}>{tr(pending && !jobId ? 'Checking…' : 'Check')}</Btn><Btn onClick={onBack}>{tr("Back")}</Btn></div>
+            <div className="native-settings-actions"><Btn icon="folder" disabled={busy} onClick={() => setPickerOpen(true)}>{tr("Choose model")}</Btn><Btn disabled={busy || !typed.trim()} onClick={() => void check(typed)}>{tr(pending && !jobId ? 'Checking…' : 'Check')}</Btn><Btn onClick={onBack}>{tr("Back")}</Btn></div>
         </section>
+        <LocalModelPathPicker open={pickerOpen} initialDirectory={typed.trim()} onClose={() => setPickerOpen(false)} onSelect={chosen => { setTyped(chosen); void check(chosen); }}/>
         {scan && build ? <section className="st-card native-choice">
             <h2 className="h3">{build.title}</h2>
             <ul className="files-list">

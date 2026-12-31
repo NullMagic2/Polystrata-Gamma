@@ -254,7 +254,7 @@ function validChatDefaults(value: unknown): ChatDefaults {
 const PREFS_DEFAULTS: Prefs = {
   language: 'en',
   fontFamily: '',
-  theme: 'system',
+  theme: 'light',
   contrast: 'standard',
   rail: false,
   focus: false,
@@ -594,8 +594,11 @@ function applyPrefs() {
   root.dir = state.language === 'he' ? 'rtl' : 'ltr';             // #6060: Hebrew reads right to left
   if(state.fontFamily)root.style.setProperty('--st-font',`${JSON.stringify(state.fontFamily)},system-ui,-apple-system,"Segoe UI",sans-serif`);
   else root.style.removeProperty('--st-font');
-  root.dataset.theme = state.theme === 'system' ? (typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : state.theme;
-  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', root.dataset.theme === 'dark' ? '#0e1113' : '#f9fafb');
+  const resolvedTheme = state.theme === 'system' ? (typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : state.theme;
+  root.dataset.theme = resolvedTheme;
+  root.style.colorScheme = resolvedTheme;
+  document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.setAttribute('content', resolvedTheme);
+  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', resolvedTheme === 'dark' ? '#0e1113' : '#f9fafb');
   root.dataset.contrast = state.contrast;
   root.dataset.density = state.density;
   root.dataset.measure = state.replyWidth;

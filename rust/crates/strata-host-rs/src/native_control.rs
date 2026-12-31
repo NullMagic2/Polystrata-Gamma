@@ -1563,6 +1563,7 @@ pub struct NativeControl {
     jobs: RwLock<Vec<NativeJob>>,
     logs: Mutex<Vec<Value>>,
     last_refresh: Mutex<Option<Instant>>,
+    verify_results: Mutex<HashMap<String, Value>>,
 }
 
 impl NativeControl {
@@ -1673,6 +1674,7 @@ impl NativeControl {
             jobs: RwLock::new(saved_jobs),
             logs: Mutex::new(Vec::new()),
             last_refresh: Mutex::new(None),
+            verify_results: Mutex::new(HashMap::new()),
         });
 
         let weak = Arc::downgrade(&svc);
@@ -2756,13 +2758,20 @@ impl NativeControl {
     }
 
     pub fn local_preview(&self, target_raw: &str) -> Result<Value> {
-        let trimmed = target_raw.trim();
+        let trimmed = target_raw.trim().trim_matches('"').trim_matches('\'');
         if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
-            bail!("Choose a folder.");
+            bail!("Choose a model file or folder.");
         }
-        let target = PathBuf::from(trimmed);
+        let target = if trimmed == "~" {
+            strata_core::paths::home_dir()
+        } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\"))
+        {
+            strata_core::paths::home_dir().join(rest)
+        } else {
+            PathBuf::from(trimmed)
+        };
         if !target.exists() {
-            bail!("That folder or GGUF file does not exist.");
+            bail!("That folder or model file does not exist.");
         }
         let (_folder, files) = collect_gguf_files(&target, true)?;
         let first = &files[0];
@@ -2771,27 +2780,74 @@ impl NativeControl {
             .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
             .sum();
 
+        let hdr_basic = read_gguf_header(first, false, false)?;
+        let raw_arch = hdr_basic
+            .metadata
+            .get("general.architecture")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let blocks = hdr_basic
+            .metadata
+            .get(&format!("{raw_arch}.block_count"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let nextn = hdr_basic
+            .metadata
+            .get(&format!("{raw_arch}.nextn_predict_layers"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let embd = hdr_basic
+            .metadata
+            .get(&format!("{raw_arch}.embedding_length"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let is_nemochonk = raw_arch == "nemochonk"
+            || (raw_arch == "qwen4exp" && blocks.saturating_sub(nextn) == 40 && embd == 4096);
+
+        let mut hasher = Sha256::new();
+        hasher.update(first.to_string_lossy().as_bytes());
+        let short_id = &hex::encode(hasher.finalize())[..16];
+        let display_name = hdr_basic
+            .metadata
+            .get("general.name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                first
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Custom GGUF".to_string())
+            });
+
+        if is_nemochonk {
+            return Ok(json!({
+                "file_set_status": "plausible",
+                "file_kind": "gguf",
+                "model_dir": first.to_string_lossy(),
+                "file_count": files.len(),
+                "total_bytes": total_bytes,
+                "layer_count": blocks.max(1),
+                "issues": [],
+                "plain_issues": [],
+                "messages": [],
+                "candidate_selection": {
+                    "family": "nemochonk",
+                    "model": format!("local-{short_id}"),
+                    "custom": true,
+                    "suggested_label": display_name,
+                    "family_title": "NemoChonk",
+                },
+            }));
+        }
+
         if let Ok((hdr, spec)) = inspect_poly_gguf(first, None) {
-            let mut hasher = Sha256::new();
-            hasher.update(first.to_string_lossy().as_bytes());
-            let short_id = &hex::encode(hasher.finalize())[..16];
             let block_key = format!("{}.block_count", spec.arch);
             let layer_count = hdr
                 .metadata
                 .get(&block_key)
                 .and_then(|v| v.as_i64())
                 .unwrap_or(1);
-            let name = hdr
-                .metadata
-                .get("general.name")
-                .and_then(|v| v.as_str())
-                .map(String::from)
-                .unwrap_or_else(|| {
-                    first
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "Custom GGUF".to_string())
-                });
             return Ok(json!({
                 "file_set_status": "plausible",
                 "file_kind": "gguf",
@@ -2806,29 +2862,289 @@ impl NativeControl {
                     "family": spec.family,
                     "model": format!("local-{short_id}"),
                     "custom": true,
-                    "suggested_label": name,
+                    "suggested_label": display_name,
                     "family_title": spec.title,
                 },
             }));
         }
 
-        let hdr = read_gguf_header(first, false, false)?;
-        let arch = hdr
-            .metadata
-            .get("general.architecture")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
         Ok(json!({
-            "file_set_status": "plausible",
+            "file_set_status": "unsupported",
             "file_kind": "gguf",
             "model_dir": first.to_string_lossy(),
             "file_count": files.len(),
             "total_bytes": total_bytes,
-            "architecture": arch,
-            "issues": [],
-            "plain_issues": [],
+            "architecture": raw_arch,
+            "issues": [format!("unsupported_architecture:{raw_arch}")],
+            "plain_issues": [format!("Architecture '{raw_arch}' is not supported by the built-in PolyStrata engine.")],
             "messages": [],
+            "candidate_selection": Value::Null,
         }))
+    }
+
+    /// Scan a local model file (`.gguf` / `.strata`) or folder and return the exact `ScanResult`
+    /// schema expected by `UseModelFiles.tsx` (`POST /api/native/files/scan` and `/verify`).
+    pub fn local_files_scan(&self, target_raw: &str, verify_headers: bool) -> Result<(String, Value)> {
+        let trimmed = target_raw.trim().trim_matches('"').trim_matches('\'');
+        if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+            bail!("Choose a model file or folder.");
+        }
+        let target = if trimmed == "~" {
+            strata_core::paths::home_dir()
+        } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\"))
+        {
+            strata_core::paths::home_dir().join(rest)
+        } else {
+            PathBuf::from(trimmed)
+        };
+        if !target.exists() {
+            bail!("That folder or model file does not exist.");
+        }
+        let canon = fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+        let display_path = |p: &Path| -> String {
+            let s = p.to_string_lossy().into_owned();
+            #[cfg(windows)]
+            {
+                if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                    return stripped.to_string();
+                }
+            }
+            s
+        };
+        let resolved_str = display_path(&canon);
+        let is_file = canon.is_file();
+        let folder_path = if is_file {
+            canon.parent().unwrap_or(&canon).to_path_buf()
+        } else {
+            canon.clone()
+        };
+        let folder_str = display_path(&folder_path);
+
+        // If the user pointed to a directory, collect all top-level .gguf / .strata files and
+        // check whether they belong to multiple distinct models (offer clickable choices if so).
+        let mut choices: Vec<String> = Vec::new();
+        let gguf_attempt = collect_gguf_files(&canon, true);
+        if gguf_attempt.is_err() && !is_file {
+            // Look for .gguf / .strata files directly in this folder or immediate subfolders
+            let mut found_files: Vec<Value> = Vec::new();
+            if let Ok(rd) = fs::read_dir(&canon) {
+                let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+                entries.sort();
+                for p in entries {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if name.starts_with('.') {
+                        continue;
+                    }
+                    let lower = name.to_ascii_lowercase();
+                    if p.is_file() && (lower.ends_with(".gguf") || lower.ends_with(".strata")) {
+                        let sz = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                        let pstr = display_path(&p);
+                        choices.push(pstr.clone());
+                        found_files.push(json!({
+                            "name": name,
+                            "path": pstr,
+                            "bytes": sz,
+                            "role": "model",
+                            "verified": "size",
+                        }));
+                    } else if p.is_dir() {
+                        // Offer immediate subfolders that contain at least one .gguf / .strata
+                        if let Ok(sub) = fs::read_dir(&p) {
+                            let has_model = sub.flatten().any(|se| {
+                                let sn = se.file_name().to_string_lossy().to_ascii_lowercase();
+                                sn.ends_with(".gguf") || sn.ends_with(".strata")
+                            });
+                            if has_model {
+                                choices.push(display_path(&p));
+                            }
+                        }
+                    }
+                }
+            }
+            let err_msg = gguf_attempt
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "No supported model files found in this folder.".to_string());
+            let problems = if !choices.is_empty() {
+                vec!["Choose one model file or model folder below.".to_string()]
+            } else {
+                vec![err_msg]
+            };
+            return Ok((
+                resolved_str.clone(),
+                json!({
+                    "ok": !choices.is_empty(),
+                    "path": resolved_str,
+                    "kind": "folder",
+                    "folder": folder_str,
+                    "write_to": folder_str,
+                    "writes_nothing": true,
+                    "files": found_files,
+                    "builds": [],
+                    "problems": problems,
+                    "choices": choices,
+                    "use": Value::Null,
+                }),
+            ));
+        }
+
+        let (_folder, files) = gguf_attempt?;
+        let mut scan_files: Vec<Value> = Vec::new();
+        let mut mmproj_path: Option<String> = None;
+
+        // Also detect optional sibling mmproj/vision projector files in the same folder.
+        if let Ok(rd) = fs::read_dir(&folder_path) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let lower = ent.file_name().to_string_lossy().to_ascii_lowercase();
+                if lower.ends_with(".gguf") && (lower.contains("mmproj") || lower.contains("vision"))
+                {
+                    if !files.iter().any(|f| f == &p) {
+                        let pstr = display_path(&p);
+                        let sz = ent.metadata().map(|m| m.len()).unwrap_or(0);
+                        mmproj_path = Some(pstr.clone());
+                        scan_files.push(json!({
+                            "name": ent.file_name().to_string_lossy(),
+                            "path": pstr,
+                            "bytes": sz,
+                            "role": "mmproj",
+                            "verified": if verify_headers { "yes" } else { "size" },
+                        }));
+                    }
+                }
+            }
+        }
+
+        let mut model_files_json: Vec<Value> = Vec::new();
+        for p in &files {
+            let sz = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            let verified = if verify_headers {
+                if read_gguf_header(p, false, false).is_ok() {
+                    "yes"
+                } else {
+                    "mismatch"
+                }
+            } else {
+                "size"
+            };
+            model_files_json.push(json!({
+                "name": p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                "path": display_path(p),
+                "bytes": sz,
+                "role": "model",
+                "verified": verified,
+            }));
+        }
+        model_files_json.extend(scan_files);
+
+        let preview = self.local_preview(&resolved_str)?;
+        let candidate = preview.get("candidate_selection").and_then(|v| v.as_object());
+        let first_str = display_path(&files[0]);
+
+        if let Some(sel) = candidate {
+            let fam = sel.get("family").and_then(|v| v.as_str()).unwrap_or("");
+            let model_id = sel.get("model").and_then(|v| v.as_str()).unwrap_or("");
+            let label = sel
+                .get("suggested_label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Local GGUF");
+            let fam_title = sel
+                .get("family_title")
+                .and_then(|v| v.as_str())
+                .unwrap_or(fam);
+            let title = if label.eq_ignore_ascii_case(fam_title) || fam_title.is_empty() {
+                label.to_string()
+            } else {
+                format!("{label} · {fam_title}")
+            };
+            let mut role_map = serde_json::Map::new();
+            role_map.insert("model".to_string(), json!(first_str));
+            if let Some(mm) = mmproj_path {
+                role_map.insert("mmproj".to_string(), json!(mm));
+            }
+            let build = json!({
+                "family": fam,
+                "model": model_id,
+                "title": title,
+                "custom": true,
+                "state": "complete",
+                "can_start": true,
+                "files": model_files_json,
+                "missing": [],
+                "optional_missing": [],
+                "download_gb": 0.0,
+                "prepared": [],
+            });
+            return Ok((
+                resolved_str.clone(),
+                json!({
+                    "ok": true,
+                    "path": resolved_str,
+                    "kind": if is_file { "file" } else { "folder" },
+                    "folder": folder_str,
+                    "write_to": folder_str,
+                    "writes_nothing": true,
+                    "files": model_files_json,
+                    "builds": [build],
+                    "problems": [],
+                    "choices": [],
+                    "use": {
+                        "family": fam,
+                        "model": model_id,
+                        "gguf_dir": if is_file { first_str } else { folder_str },
+                        "files": Value::Object(role_map),
+                    },
+                }),
+            ));
+        }
+
+        let problems: Vec<String> = preview
+            .get("plain_issues")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| {
+                vec!["This model architecture is not supported by PolyStrata's built-in engine.".to_string()]
+            });
+
+        Ok((
+            resolved_str.clone(),
+            json!({
+                "ok": false,
+                "path": resolved_str,
+                "kind": if is_file { "file" } else { "folder" },
+                "folder": folder_str,
+                "write_to": folder_str,
+                "writes_nothing": true,
+                "files": model_files_json,
+                "builds": [],
+                "problems": problems,
+                "choices": [],
+                "use": Value::Null,
+            }),
+        ))
+    }
+
+    pub fn store_verify_result(&self, id: String, status: Value) {
+        let mut map = self.verify_results.lock();
+        if map.len() > 32 {
+            map.clear();
+        }
+        map.insert(id, status);
+    }
+
+    pub fn get_verify_result(&self, id: &str) -> Option<Value> {
+        self.verify_results.lock().get(id).cloned()
     }
 
     pub async fn plan(&self, args: Value) -> Result<Value> {
@@ -3126,6 +3442,7 @@ impl NativeControl {
             Ok(resp.get("result").cloned().unwrap_or_else(|| json!({})))
         })
         .await??;
+        let _ = self.refresh(true);
         Ok(res)
     }
 
