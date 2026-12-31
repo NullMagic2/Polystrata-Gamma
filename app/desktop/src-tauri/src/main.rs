@@ -608,6 +608,22 @@ fn host_command(res: &Path, port: u16, shutdown_token: &str) -> Result<Command, 
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     apply_runtime_policy(&mut cmd, res);
+    #[cfg(windows)]
+    {
+        let eng_dir = res.join("engines").join("qwen4-dflash2");
+        let poly = eng_dir.join("strata-poly.exe");
+        if poly.exists() && std::env::var_os("STRATA_POLY_ENGINE").is_none() {
+            cmd.env("STRATA_POLY_ENGINE", &poly);
+        }
+        let rocm_bin = eng_dir.join("rocm").join("bin");
+        if rocm_bin.is_dir() {
+            let cur_path = std::env::var("PATH").unwrap_or_default();
+            cmd.env(
+                "PATH",
+                format!("{};{};{}", rocm_bin.display(), eng_dir.display(), cur_path),
+            );
+        }
+    }
     hide_console(&mut cmd);
     if let Some(notice) = PORT_NOTICE.lock().unwrap().clone() {
         cmd.env("STRATA_PORT_NOTICE", notice);
