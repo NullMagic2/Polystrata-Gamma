@@ -9,7 +9,10 @@
 //! - `serve/server.py` (`serve` / `server` OpenAI/Anthropic/Responses HTTP+SSE server)
 //! - `app/host/server/index.mjs` + `@deepseek-ai/dsh` (`host` App Host + native Rust Agent Harness)
 //! - `packaging/linux/{build.py,distro_packages.py,media_tools.py,publish.py}` (`package` builder)
+//! - `packaging/linux/polystrata-preview` (`preview` / `/usr/bin/polystrata-preview`)
+//! - `integrations/polystrata-dock.py` (`dock-pin` GNOME dock integration)
 
+mod linux_desktop;
 mod packager;
 
 use std::env;
@@ -289,6 +292,11 @@ fn dispatch() -> Result<i32> {
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_else(|| "polystrata-rs".to_string());
 
+    // Multicall entrypoint when invoked via `/usr/bin/polystrata-preview` symlink.
+    if exe_name == "polystrata-preview" {
+        return linux_desktop::run_preview_cli(&raw_args[1..]);
+    }
+
     // Carrier compatibility when invoked as `<res>/node/node` by prebuilt `desktop.zst`.
     if exe_name == "node" {
         let rest = &raw_args[1..];
@@ -386,6 +394,12 @@ fn dispatch() -> Result<i32> {
             mapped_subcommand = Some("dflash2-pack");
             slice = &slice[1..];
             break;
+        } else if first.ends_with("/polystrata-dock.py") || first.ends_with("\\polystrata-dock.py")
+        {
+            was_strata_py = true;
+            mapped_subcommand = Some("dock-pin");
+            slice = &slice[1..];
+            break;
         } else {
             break;
         }
@@ -452,6 +466,8 @@ fn dispatch() -> Result<i32> {
             Box::new(strata_agent_rs::create_default_backend),
         ),
         "package" => packager::run_package_cli(&slice[1..]),
+        "preview" => linux_desktop::run_preview_cli(&slice[1..]),
+        "dock-pin" => linux_desktop::run_dock_pin_cli(&slice[1..]),
         "prepare" if is_launcher_persona => {
             let ver = read_package_version(&package);
             let term = prepare_user_account_tree(&package, &ver)?;

@@ -160,9 +160,28 @@ pub fn find_browser() -> BrowserInfo {
             ("Microsoft Edge", "/opt/microsoft/msedge/msedge"),
             ("Chromium", "/usr/bin/chromium"),
             ("Chromium", "/usr/bin/chromium-browser"),
+            ("Chromium", "/usr/lib/chromium/chromium"),
+            ("Chromium", "/usr/lib/chromium-browser/chromium-browser"),
+            ("Chromium", "/usr/bin/ungoogled-chromium"),
             ("Chromium", "/snap/bin/chromium"),
+            ("Vivaldi", "/usr/bin/vivaldi"),
+            ("Vivaldi", "/usr/bin/vivaldi-stable"),
+            ("Opera", "/usr/bin/opera"),
+            ("Google Chrome", "/var/lib/flatpak/exports/bin/com.google.Chrome"),
+            ("Brave", "/var/lib/flatpak/exports/bin/com.brave.Browser"),
+            ("Microsoft Edge", "/var/lib/flatpak/exports/bin/com.microsoft.Edge"),
+            ("Chromium", "/var/lib/flatpak/exports/bin/org.chromium.Chromium"),
         ] {
             candidates.push((name, PathBuf::from(p)));
+        }
+        let user_flatpak = strata_core::paths::home_dir().join(".local/share/flatpak/exports/bin");
+        for (name, bin) in [
+            ("Google Chrome", "com.google.Chrome"),
+            ("Brave", "com.brave.Browser"),
+            ("Microsoft Edge", "com.microsoft.Edge"),
+            ("Chromium", "org.chromium.Chromium"),
+        ] {
+            candidates.push((name, user_flatpak.join(bin)));
         }
     }
 
@@ -192,6 +211,9 @@ pub fn find_browser() -> BrowserInfo {
                 ("Microsoft Edge", "microsoft-edge"),
                 ("Chromium", "chromium"),
                 ("Chromium", "chromium-browser"),
+                ("Vivaldi", "vivaldi"),
+                ("Vivaldi", "vivaldi-stable"),
+                ("Opera", "opera"),
             ]
         };
         for dir in path_env.split(sep).filter(|s| !s.is_empty()) {
@@ -1286,72 +1308,99 @@ impl VisualBrowserManager {
         };
 
         let vp = ViewportSpec::from_preset("desktop");
-        let mut args = vec![
-            "--headless=new".to_string(),
-            "--remote-debugging-port=0".to_string(),
-            "--remote-allow-origins=*".to_string(),
-            format!("--user-data-dir={}", profile_dir.display()),
-            format!("--window-size={},{}", vp.width, vp.height),
-            "--no-first-run".to_string(),
-            "--no-default-browser-check".to_string(),
-            "--disable-background-networking".to_string(),
-            "--disable-background-timer-throttling".to_string(),
-            "--disable-renderer-backgrounding".to_string(),
-            "--disable-sync".to_string(),
-            "--disable-extensions".to_string(),
-            "--disable-default-apps".to_string(),
-            "--disable-popup-blocking".to_string(),
-            "--mute-audio".to_string(),
-            "--hide-scrollbars".to_string(),
-            "--disable-gpu-sandbox".to_string(),
-        ];
-        if !is_temp && cfg!(target_os = "linux") {
-            args.push("--password-store=basic".to_string());
-        }
-        args.push("about:blank".to_string());
+        let spawn_attempt = |no_sandbox: bool| -> Result<Child> {
+            let mut args = vec![
+                "--headless=new".to_string(),
+                "--remote-debugging-port=0".to_string(),
+                "--remote-allow-origins=*".to_string(),
+                format!("--user-data-dir={}", profile_dir.display()),
+                format!("--window-size={},{}", vp.width, vp.height),
+                "--no-first-run".to_string(),
+                "--no-default-browser-check".to_string(),
+                "--disable-background-networking".to_string(),
+                "--disable-background-timer-throttling".to_string(),
+                "--disable-renderer-backgrounding".to_string(),
+                "--disable-sync".to_string(),
+                "--disable-extensions".to_string(),
+                "--disable-default-apps".to_string(),
+                "--disable-popup-blocking".to_string(),
+                "--mute-audio".to_string(),
+                "--hide-scrollbars".to_string(),
+                "--disable-gpu-sandbox".to_string(),
+            ];
+            if no_sandbox {
+                args.push("--no-sandbox".to_string());
+                args.push("--disable-setuid-sandbox".to_string());
+                args.push("--disable-dev-shm-usage".to_string());
+            }
+            if !is_temp && cfg!(target_os = "linux") {
+                args.push("--password-store=basic".to_string());
+            }
+            args.push("about:blank".to_string());
 
-        let mut cmd = Command::new(browser_path);
-        cmd.args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        {
-            cmd.creation_flags(0x0800_0000);
-        }
+            let mut cmd = Command::new(browser_path);
+            cmd.args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            #[cfg(windows)]
+            {
+                cmd.creation_flags(0x0800_0000);
+            }
+            cmd.spawn()
+                .with_context(|| format!("Failed to launch browser at {browser_path}"))
+        };
 
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("Failed to launch browser at {browser_path}"))?;
-        let stderr = child.stderr.take().context("missing browser stderr")?;
-        let (ws_tx, mut ws_rx) = mpsc::unbounded_channel::<String>();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(idx) = line.find("ws://127.0.0.1:") {
-                    let ws = line[idx..].trim().to_string();
-                    let _ = ws_tx.send(ws);
+        let mut launched: Option<(Child, String)> = None;
+        for no_sandbox in if cfg!(target_os = "linux") {
+            vec![false, true]
+        } else {
+            vec![false]
+        } {
+            let _ = fs::remove_file(profile_dir.join("DevToolsActivePort"));
+            let mut child = spawn_attempt(no_sandbox)?;
+            let stderr = child.stderr.take().context("missing browser stderr")?;
+            let (ws_tx, mut ws_rx) = mpsc::unbounded_channel::<String>();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(idx) = line.find("ws://127.0.0.1:") {
+                        let ws = line[idx..].trim().to_string();
+                        let _ = ws_tx.send(ws);
+                    }
                 }
-            }
-        });
+            });
 
-        let mut browser_ws_url = None;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        while tokio::time::Instant::now() < deadline {
-            if let Ok(ws) = ws_rx.try_recv() {
-                browser_ws_url = Some(ws);
+            let mut browser_ws_url = None;
+            let mut exited_early = false;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while tokio::time::Instant::now() < deadline {
+                if let Ok(ws) = ws_rx.try_recv() {
+                    browser_ws_url = Some(ws);
+                    break;
+                }
+                if let Some(ws) = read_devtools_port_file(&profile_dir) {
+                    browser_ws_url = Some(ws);
+                    break;
+                }
+                if let Ok(Some(_)) = child.try_wait() {
+                    exited_early = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+            if let Some(ws) = browser_ws_url {
+                launched = Some((child, ws));
                 break;
             }
-            if let Some(ws) = read_devtools_port_file(&profile_dir) {
-                browser_ws_url = Some(ws);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(80)).await;
-        }
-        let Some(browser_ws_url) = browser_ws_url else {
             kill_process_tree(child.id());
             let _ = child.kill().await;
+            if !exited_early {
+                break;
+            }
+        }
+        let Some((child, browser_ws_url)) = launched else {
             bail!("Browser did not open its DevTools port in time.");
         };
 
@@ -2329,6 +2378,129 @@ impl VisualBrowserManager {
         }
     }
 
+    fn render_automation_start_html() -> &'static str {
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Automation Browser</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #0f172a; color: #e2e8f0; padding: 32px;
+  }
+  @media (prefers-color-scheme: light) {
+    body { background: #f8fafc; color: #0f172a; }
+    .card { background: #ffffff; border-color: #e2e8f0; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08); }
+    .muted { color: #475569; }
+    .step { background: #f1f5f9; border-color: #e2e8f0; }
+    .badge { background: #e0f2fe; color: #0369a1; }
+  }
+  .card {
+    max-width: 540px; width: 100%; padding: 32px; border-radius: 18px;
+    border: 1px solid rgba(148, 163, 184, 0.22); background: rgba(30, 41, 59, 0.85);
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.35);
+  }
+  .badge {
+    display: inline-block; font-size: 12px; font-weight: 600; padding: 4px 10px;
+    border-radius: 999px; background: rgba(56, 189, 248, 0.16); color: #38bdf8; margin-bottom: 14px;
+  }
+  h1 { margin: 0 0 10px; font-size: 24px; font-weight: 650; letter-spacing: -0.02em; }
+  p { margin: 0 0 22px; font-size: 15px; line-height: 1.55; }
+  .muted { color: #94a3b8; }
+  .steps { display: grid; gap: 10px; }
+  .step {
+    padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.16);
+    background: rgba(15, 23, 42, 0.55); font-size: 14px; line-height: 1.45;
+  }
+  .step strong { display: block; margin-bottom: 2px; font-weight: 600; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <span class="badge">Persistent Session</span>
+    <h1>Automation Browser</h1>
+    <p class="muted">Sign in to your websites here so the assistant can inspect pages and act on your behalf. Cookies and logins stay saved on this computer.</p>
+    <div class="steps">
+      <div class="step"><strong>1. Enter a URL above</strong>Type any web address into the address bar and press Enter.</div>
+      <div class="step"><strong>2. Sign in yourself</strong>Click and type directly here — or click <em>Sign in</em> in the top bar to open a real browser window for Google, passkeys, and 2FA.</div>
+      <div class="step"><strong>3. Ask the assistant to continue</strong>Tell the assistant in chat to read or act on the page you opened.</div>
+    </div>
+  </main>
+</body>
+</html>"#
+    }
+
+    async fn sync_page_metadata(sess: &BrowserSession) {
+        let page = sess.page_cdp.lock().clone();
+        if let Ok(meta) = Self::evaluate_js(
+            &page,
+            "({ url: location.href, title: document.title || '' })",
+        )
+        .await
+        {
+            let mut st = sess.state.lock();
+            if !st.is_local_stage && !st.is_start_page {
+                if let Some(u) = meta.get("url").and_then(Value::as_str) {
+                    if !u.is_empty() && !u.starts_with("data:text/html") {
+                        st.url = u.to_string();
+                        st.display_url = u.to_string();
+                        if let Some(active_id) = st.active_tab_id.clone() {
+                            if let Some(tab) = st.tabs.iter_mut().find(|t| t.id == active_id) {
+                                tab.url = u.to_string();
+                            }
+                        }
+                    }
+                }
+                if let Some(t) = meta.get("title").and_then(Value::as_str) {
+                    if !t.is_empty() {
+                        st.title = t.to_string();
+                        if let Some(active_id) = st.active_tab_id.clone() {
+                            if let Some(tab) = st.tabs.iter_mut().find(|t| t.id == active_id) {
+                                tab.title = t.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn sync_tabs_from_cdp(&self, sess: &BrowserSession) {
+        let http_origin = sess.cdp_ws_origin.replacen("ws://", "http://", 1);
+        if let Ok(resp) = self.http.get(format!("{http_origin}/json/list")).send().await {
+            if let Ok(list) = resp.json::<Vec<Value>>().await {
+                let mut tabs = Vec::new();
+                for item in list {
+                    if item.get("type").and_then(Value::as_str) == Some("page") {
+                        if let Some(id) = item.get("id").and_then(Value::as_str) {
+                            tabs.push(TabEntry {
+                                id: id.to_string(),
+                                title: item
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("New tab")
+                                    .to_string(),
+                                url: item
+                                    .get("url")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("about:blank")
+                                    .to_string(),
+                            });
+                        }
+                    }
+                }
+                if !tabs.is_empty() {
+                    sess.state.lock().tabs = tabs;
+                }
+            }
+        }
+    }
+
     /// Dispatch `AgentBackend::visual_browser_action(action, payload)` from `strata-host-rs`.
     pub async fn handle_action(&self, action: &str, payload: Value) -> Result<Value> {
         let sid = payload
@@ -2360,7 +2532,8 @@ impl VisualBrowserManager {
             "available" => Ok(serde_json::to_value(find_browser())?),
             "stage" => {
                 let token = payload
-                    .get("token")
+                    .get("id")
+                    .or_else(|| payload.get("token"))
                     .or_else(|| payload.get("stageToken"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
@@ -2420,12 +2593,43 @@ impl VisualBrowserManager {
                         st.url = checked_url.clone();
                         st.display_url = display_url;
                         st.status = "browsing".to_string();
+                        st.console_errors.clear();
+                        st.highlight = None;
                     }
                     let page = sess.page_cdp.lock().clone();
                     page.call("Page.navigate", json!({ "url": checked_url }), 45_000)
                         .await?;
-                    Self::wait_for_load(&page, 8_000).await;
+                    Self::wait_for_load(&page, 9_000).await;
+                    Self::sync_page_metadata(sess).await;
+                } else {
+                    let needs_start = {
+                        let st = sess.state.lock();
+                        st.url == "about:blank" || st.frame.is_none()
+                    };
+                    if needs_start {
+                        let start_data_url = format!(
+                            "data:text/html;charset=utf-8,{}",
+                            urlencoding::encode(Self::render_automation_start_html())
+                        );
+                        {
+                            let mut st = sess.state.lock();
+                            st.is_local_stage = false;
+                            st.is_start_page = true;
+                            st.stage_html = None;
+                            st.url = "about:blank".to_string();
+                            st.display_url = String::new();
+                            st.title = "Automation Browser".to_string();
+                            st.status = "browsing".to_string();
+                            st.highlight = None;
+                        }
+                        let page = sess.page_cdp.lock().clone();
+                        let _ = page
+                            .call("Page.navigate", json!({ "url": start_data_url }), 10_000)
+                            .await;
+                        Self::wait_for_load(&page, 4_000).await;
+                    }
                 }
+                self.sync_tabs_from_cdp(sess).await;
                 let _ = Self::capture_screenshot(sess).await;
                 self.emit_view(&sess.state, true);
                 let view = sess.state.lock().to_public_view(true);
@@ -2691,7 +2895,9 @@ impl VisualBrowserManager {
                         page.call("Input.dispatchKeyEvent", up, 5_000).await?;
                     }
                     "reload" => {
-                        page.call("Page.reload", json!({}), 10_000).await?;
+                        page.call("Page.reload", json!({}), 15_000).await?;
+                        Self::wait_for_load(&page, 6_000).await;
+                        Self::sync_page_metadata(sess).await;
                     }
                     "back" | "forward" => {
                         let hist = page.call("Page.getNavigationHistory", json!({}), 5_000).await?;
@@ -2711,9 +2917,12 @@ impl VisualBrowserManager {
                                 page.call(
                                     "Page.navigateToHistoryEntry",
                                     json!({ "entryId": entry_id }),
-                                    10_000,
+                                    15_000,
                                 )
                                 .await?;
+                                Self::wait_for_load(&page, 6_000).await;
+                                sess.state.lock().is_start_page = false;
+                                Self::sync_page_metadata(sess).await;
                             }
                         }
                     }
@@ -2728,16 +2937,23 @@ impl VisualBrowserManager {
                         {
                             let mut st = sess.state.lock();
                             st.is_local_stage = false;
+                            st.is_start_page = false;
+                            st.stage_html = None;
                             st.url = checked.clone();
                             st.display_url = disp;
                         }
-                        page.call("Page.navigate", json!({ "url": checked }), 25_000)
+                        page.call("Page.navigate", json!({ "url": checked }), 35_000)
                             .await?;
+                        Self::wait_for_load(&page, 8_000).await;
+                        Self::sync_page_metadata(sess).await;
                     }
                     "newTab" => {
                         let raw_u = payload.get("url").and_then(Value::as_str).unwrap_or("");
                         let u = if raw_u.trim().is_empty() {
-                            "about:blank".to_string()
+                            format!(
+                                "data:text/html;charset=utf-8,{}",
+                                urlencoding::encode(Self::render_automation_start_html())
+                            )
                         } else {
                             validate_browser_target(
                                 raw_u,
@@ -2747,9 +2963,33 @@ impl VisualBrowserManager {
                             )?
                             .0
                         };
-                        sess.browser_cdp
-                            .call("Target.createTarget", json!({ "url": u }), 5_000)
+                        let created = sess
+                            .browser_cdp
+                            .call("Target.createTarget", json!({ "url": u }), 10_000)
                             .await?;
+                        if let Some(tid) = created.get("targetId").and_then(Value::as_str) {
+                            let new_page = Self::attach_page_target(
+                                self.on_hub_event.clone(),
+                                &sess.cdp_ws_origin,
+                                tid,
+                                sess.state.clone(),
+                            )
+                            .await?;
+                            *sess.page_cdp.lock() = new_page.clone();
+                            Self::wait_for_load(&new_page, 4_000).await;
+                            {
+                                let mut st = sess.state.lock();
+                                st.is_local_stage = false;
+                                st.is_start_page = raw_u.trim().is_empty();
+                                if st.is_start_page {
+                                    st.url = "about:blank".to_string();
+                                    st.display_url = String::new();
+                                    st.title = "Automation Browser".to_string();
+                                }
+                            }
+                            Self::sync_page_metadata(sess).await;
+                        }
+                        self.sync_tabs_from_cdp(sess).await;
                     }
                     "switchTab" => {
                         if let Some(tid) = payload.get("targetId").and_then(Value::as_str) {
@@ -2761,6 +3001,9 @@ impl VisualBrowserManager {
                             )
                             .await?;
                             *sess.page_cdp.lock() = new_page;
+                            sess.state.lock().is_start_page = false;
+                            Self::sync_page_metadata(sess).await;
+                            self.sync_tabs_from_cdp(sess).await;
                         }
                     }
                     "closeTab" => {
@@ -2769,6 +3012,29 @@ impl VisualBrowserManager {
                                 .browser_cdp
                                 .call("Target.closeTarget", json!({ "targetId": tid }), 5_000)
                                 .await;
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                            self.sync_tabs_from_cdp(sess).await;
+                            let next_tid = {
+                                let st = sess.state.lock();
+                                if st.active_tab_id.as_deref() == Some(tid) {
+                                    st.tabs.first().map(|t| t.id.clone())
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(ntid) = next_tid {
+                                if let Ok(new_page) = Self::attach_page_target(
+                                    self.on_hub_event.clone(),
+                                    &sess.cdp_ws_origin,
+                                    &ntid,
+                                    sess.state.clone(),
+                                )
+                                .await
+                                {
+                                    *sess.page_cdp.lock() = new_page;
+                                    Self::sync_page_metadata(sess).await;
+                                }
+                            }
                         }
                     }
                     other => bail!("Unsupported browser interaction type: \"{other}\"."),
@@ -2778,7 +3044,7 @@ impl VisualBrowserManager {
                     let _ = Self::capture_screenshot(sess).await;
                     self.emit_view(&sess.state, true);
                 }
-                Ok(json!({ "state": sess.state.lock().to_public_view(false) }))
+                Ok(json!({ "state": sess.state.lock().to_public_view(itype != "mousemove") }))
             }
             "close" => {
                 if sid.is_empty() {

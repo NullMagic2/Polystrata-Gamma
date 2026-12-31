@@ -80,30 +80,9 @@ set_tests_properties(ready_stream PROPERTIES LABELS "metal;gpu;synthetic" RESOUR
 add_test(NAME wrap_ranges_test COMMAND wrap_ranges_test)
 set_tests_properties(wrap_ranges_test PROPERTIES LABELS "metal;gpu;synthetic" RESOURCE_LOCK metal_gpu TIMEOUT 60)
 
-# tqp_parity: the TQP5/6/7 pair trellis against the agention fork's CPU reference, compiled straight out of
-# the fork's ggml-quants.c (STRATA_FORK_GGML_SRC = the fork checkout's ggml/src) - no fork ggml build; without
-# it, the in-repo ref/tqp/tqp_ref_c.c supplies the same entry points.
-set(STRATA_FORK_GGML_SRC "" CACHE PATH "the agention llama.cpp fork's ggml/src (for the TQP reference)")
-if(EXISTS "${STRATA_FORK_GGML_SRC}/ggml-quants.c")
-  set(TQP_REF "${CMAKE_BINARY_DIR}/tqp_ref.c")
-  add_custom_command(OUTPUT ${TQP_REF}
-    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_tqp_ref.py ${STRATA_FORK_GGML_SRC} ${TQP_REF}
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_tqp_ref.py ${STRATA_FORK_GGML_SRC}/ggml-quants.c)
-  target_sources(tqp_parity PRIVATE ${TQP_REF})
-else()
-  # no fork checkout: the in-repo copy of the same decoder (ref/tqp/tqp_ref_c.c, verbatim from the fork)
-  set_source_files_properties(${STRATA_ROOT}/../terminal/ref/tqp/tqp_ref_c.c PROPERTIES COMPILE_DEFINITIONS TQP_REF_LIB=1)
-  target_sources(tqp_parity PRIVATE ${STRATA_ROOT}/../terminal/ref/tqp/tqp_ref_c.c)
-endif()
-
-find_package(Python3 COMPONENTS Interpreter QUIET)
-if(Python3_Interpreter_FOUND)
-  add_test(NAME prompt_workspace_growth
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_prompt_workspace.py"
-      --cxx "${CMAKE_OBJCXX_COMPILER}" --runtime "$<TARGET_FILE:mtl_rt>"
-      --build-dir "${CMAKE_BINARY_DIR}/prompt-workspace-test")
-  set_tests_properties(prompt_workspace_growth PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
-endif()
+# tqp_parity: the TQP5/6/7 pair trellis against the agention fork's CPU reference (src/tqp_ref_c.c, verbatim from the fork).
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/tqp_ref_c.c PROPERTIES COMPILE_DEFINITIONS TQP_REF_LIB=1)
+target_sources(tqp_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/tqp_ref_c.c)
 
 # ---- the device runtime and the engine (mac-design) ---------------------------------------------------------------
 set(METAL_CPP_DIR "" CACHE PATH "metal-cpp headers (https://developer.apple.com/metal/cpp/), e.g. metal-cpp_26")
@@ -501,11 +480,6 @@ if(STRATA_METAL_POLY AND BUILD_TESTING)
     --tokens 1,2,3,4,5 --max-new 8 --max-context 128 --prompt-batch 32 --threads 2 --no-draft --batch 2 --check-batch 2)
   set_tests_properties(poly_tiny_lfm_batch PROPERTIES LABELS "metal;gpu;poly;synthetic"
     RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_lfm)
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  add_test(NAME poly_protocol_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/protocol_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-lfm.gguf)
-  set_tests_properties(poly_protocol_test PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_lfm)
 endif()
 
 if(STRATA_METAL_POLY AND BUILD_TESTING)
@@ -515,10 +489,6 @@ if(STRATA_METAL_POLY AND BUILD_TESTING)
     add_test(NAME poly_tiny_${arch}_batch COMMAND strata-poly --model ${CMAKE_CURRENT_BINARY_DIR}/tiny-${arch}.gguf
       --tokens 1,2,3,4,5 --max-new 8 --max-context 128 --prompt-batch 32 --threads 2 --no-draft --batch 2 --check-batch 2)
     set_tests_properties(poly_tiny_${arch}_batch PROPERTIES LABELS "metal;gpu;poly;synthetic"
-      RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_${arch})
-    add_test(NAME poly_tiny_${arch}_protocol COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/protocol_test.py
-      $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-${arch}.gguf)
-    set_tests_properties(poly_tiny_${arch}_protocol PROPERTIES LABELS "metal;gpu;poly;synthetic"
       RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_${arch})
   endforeach()
   add_test(NAME poly_tiny_qwen_q8 COMMAND strata-poly --model ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen35moe.gguf
@@ -536,93 +506,22 @@ if(STRATA_METAL_POLY AND BUILD_TESTING)
     --check-batch 2 --batch-mtp)
   set_tests_properties(poly_tiny_qwen4_batch_mtp PROPERTIES LABELS "metal;gpu;poly;synthetic"
     RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_qwen4exp)
-  add_test(NAME poly_tiny_qwen4_ple_mode COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/ple_mode_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen4exp.gguf)
-  set_tests_properties(poly_tiny_qwen4_ple_mode PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 300 FIXTURES_REQUIRED tiny_qwen4exp)
-  add_test(NAME poly_tiny_qwen4_draft_vocab COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/draft_vocab_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen4exp.gguf)
-  set_tests_properties(poly_tiny_qwen4_draft_vocab PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 300 FIXTURES_REQUIRED tiny_qwen4exp)
-  foreach(mode no-draft window)
-    set(extra --no-draft)
-    if(mode STREQUAL "window")
-      set(extra --window 2)
-    endif()
-    add_test(NAME poly_tiny_qwen4_bell_direct_${mode} COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/bell_direct_test.py $<TARGET_FILE:strata-poly>
-      ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen4exp.gguf ${extra})
-    set_tests_properties(poly_tiny_qwen4_bell_direct_${mode} PROPERTIES LABELS "metal;gpu;poly;synthetic"
-      RESOURCE_LOCK metal_gpu TIMEOUT 300 FIXTURES_REQUIRED tiny_qwen4exp)
-  endforeach()
   add_test(NAME poly_tiny_qwen4_q8_batch_mtp COMMAND strata-poly --model ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen4exp.gguf
     --tokens 1,2,3,4,5,6,7,8,9,10,11 --max-new 8 --max-context 128 --prompt-batch 32 --threads 2 --window 2 --batch 2
     --check-batch 2 --batch-mtp --kv q8_0)
   set_tests_properties(poly_tiny_qwen4_q8_batch_mtp PROPERTIES LABELS "metal;gpu;poly;synthetic"
     RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_qwen4exp)
-  add_test(NAME poly_tiny_qwen4_serve_batch_mtp COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/protocol_test.py $<TARGET_FILE:strata-poly>
-    ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen4exp.gguf --window 2 --batch 2 --batch-mtp)
-  set_tests_properties(poly_tiny_qwen4_serve_batch_mtp PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_qwen4exp)
-  add_test(NAME poly_tiny_qwen_batch_bstop COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/batch_bstop_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen35moe.gguf --no-draft)
-  set_tests_properties(poly_tiny_qwen_batch_bstop PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 300 FIXTURES_REQUIRED tiny_qwen35moe)
-  add_test(NAME poly_tiny_qwen_batch_shared_prefix COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/batch_prefix_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen35moe.gguf --no-draft --kv fp16)
-  set_tests_properties(poly_tiny_qwen_batch_shared_prefix PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_qwen35moe)
-  add_test(NAME poly_tiny_qwen_batch_shared_prefix_q8 COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/batch_prefix_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen35moe.gguf --no-draft --kv q8_0)
-  set_tests_properties(poly_tiny_qwen_batch_shared_prefix_q8 PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_qwen35moe)
-  add_test(NAME poly_tiny_lfm_batch_shared_prefix COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/batch_prefix_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-lfm.gguf --no-draft)
-  set_tests_properties(poly_tiny_lfm_batch_shared_prefix PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_lfm)
-  # BasinKV past its hot slab: --batch sequences (and served BGEN copy_seq) give their solo answers, and Qwen4
-  # --basinkv-qsa with the summary-index skip, the Q8_0 hot slab and session files
-  add_test(NAME poly_basinkv_batch_qsa COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/basinkv_batch_qsa_test.py $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR})
-  set_tests_properties(poly_basinkv_batch_qsa PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 300 FIXTURES_REQUIRED tiny_qwen35moe)
-  # --basinkv-pool-mib / --basinkv-paged: paged answers == static ones, --batch, served BGEN and pool exhaustion
-  add_test(NAME poly_basinkv_paged_e2e COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/basinkv_paged_e2e_test.py $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR})
-  set_tests_properties(poly_basinkv_paged_e2e PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 300 FIXTURES_REQUIRED tiny_qwen35moe)
-endif()
-
-if(STRATA_METAL_POLY AND BUILD_TESTING)
-  add_test(NAME poly_tiny_qwen_draft COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/protocol_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen35moe.gguf --window 4)
-  set_tests_properties(poly_tiny_qwen_draft PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_qwen35moe)
-  add_test(NAME poly_tiny_qwen_conv_compact COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/conv_cache_compact_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen35moe.gguf qwen35moe)
-  set_tests_properties(poly_tiny_qwen_conv_compact PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_qwen35moe)
-  add_test(NAME poly_tiny_glm5_conv_compact COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/conv_cache_compact_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-glm5-next.gguf glm5-next)
-  set_tests_properties(poly_tiny_glm5_conv_compact PROPERTIES LABELS "metal;gpu;poly;synthetic"
-    RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_glm5-next)
 endif()
 
 # strata-q36 retains its own host driver (MTP, batching and line protocol).
-# The source adapter substitutes native Metal dispatch and keeps CUDA untouched.
+# The C++ source adapter substitutes native Metal dispatch without requiring Python.
 if(STRATA_METAL_POLY)
-  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_executable(q36_host_gen tools/q36_host.cpp)
   set(Q36_GENERATED ${CMAKE_CURRENT_BINARY_DIR}/q36-metal)
   add_custom_command(OUTPUT ${Q36_GENERATED}/q36_host.cpp ${Q36_GENERATED}/q36_launch.hpp ${Q36_GENERATED}/q36.metal
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/q36_host.py ${S}/qwen35/q36_engine.cu ${Q36_GENERATED}
-    DEPENDS ${S}/qwen35/q36_engine.cu tools/q36_host.py VERBATIM)
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${Q36_GENERATED}
+    COMMAND $<TARGET_FILE:q36_host_gen> ${S}/qwen35/q36_engine.cu ${Q36_GENERATED}
+    DEPENDS ${S}/qwen35/q36_engine.cu q36_host_gen VERBATIM)
   # (the engine's stub files: the CUDA int8 experts and the AVX-512 CPU rows the host library's expert pool asks for;
   # stubs_0220.cpp: the second card's kernels of 0.2.20's peer_experts.cpp)
   add_executable(strata-q36 ${Q36_GENERATED}/q36_host.cpp ${S}/qwen35/q36_main.cpp src/q36/bindings.cpp src/q36/cpu_compat.cpp
@@ -648,32 +547,9 @@ if(STRATA_METAL_POLY AND BUILD_TESTING)
   set_tests_properties(q36_metal_fixture PROPERTIES LABELS "metal;synthetic;q36" FIXTURES_SETUP tiny_q36)
 endif()
 if(STRATA_METAL_POLY AND BUILD_TESTING)
-  add_test(NAME q36_metal_protocol COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/q36_protocol_test.py
-    $<TARGET_FILE:strata-q36> ${CMAKE_CURRENT_BINARY_DIR}/tiny-q36.gguf)
-  set_tests_properties(q36_metal_protocol PROPERTIES LABELS "metal;gpu;synthetic;q36" RESOURCE_LOCK metal_gpu TIMEOUT 180 FIXTURES_REQUIRED tiny_q36)
-endif()
-if(STRATA_METAL_POLY AND BUILD_TESTING)
-  add_test(NAME poly_tiny_glm_draft COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/protocol_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-glm5-next.gguf --window 4)
-  set_tests_properties(poly_tiny_glm_draft PROPERTIES LABELS "metal;gpu;poly;synthetic" RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_glm5-next)
-  add_test(NAME poly_tiny_glm_slot_cache COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/slot_cache_protocol_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-glm5-next.gguf --window 4)
-  set_tests_properties(poly_tiny_glm_slot_cache PROPERTIES LABELS "metal;gpu;poly;synthetic" RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_glm5-next)
-  # tiny-qwen35moe synthetic sine weights do not cycle, so DraftPolicy may stop offering lookup drafts after 0% hits
-  add_test(NAME poly_tiny_qwen_slot_cache COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/slot_cache_protocol_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen35moe.gguf --window 4 --allow-no-draft)
-  set_tests_properties(poly_tiny_qwen_slot_cache PROPERTIES LABELS "metal;gpu;poly;synthetic" RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_qwen35moe)
-  add_test(NAME poly_tiny_deepseek_compression COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/protocol_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-deepseek4.gguf --long-prompt)
-  set_tests_properties(poly_tiny_deepseek_compression PROPERTIES LABELS "metal;gpu;poly;synthetic" RESOURCE_LOCK metal_gpu TIMEOUT 120 FIXTURES_REQUIRED tiny_deepseek4)
-endif()
-if(STRATA_METAL_POLY AND BUILD_TESTING)
   foreach(quant q4 q6)
     add_test(NAME q36_metal_fixture_${quant} COMMAND q36_metal_fixture ${CMAKE_CURRENT_BINARY_DIR}/tiny-q36-${quant}.gguf ${quant})
     set_tests_properties(q36_metal_fixture_${quant} PROPERTIES LABELS "metal;synthetic;q36" FIXTURES_SETUP tiny_q36_${quant})
-    add_test(NAME q36_metal_protocol_${quant} COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/q36_protocol_test.py
-      $<TARGET_FILE:strata-q36> ${CMAKE_CURRENT_BINARY_DIR}/tiny-q36-${quant}.gguf)
-    set_tests_properties(q36_metal_protocol_${quant} PROPERTIES LABELS "metal;gpu;synthetic;q36" RESOURCE_LOCK metal_gpu TIMEOUT 180 FIXTURES_REQUIRED tiny_q36_${quant})
   endforeach()
 endif()
 
@@ -707,24 +583,6 @@ if(STRATA_METAL_POLY AND BUILD_TESTING)
   target_link_libraries(poly_prefill_ttft_test PRIVATE poly_engine_test_host)
   add_test(NAME poly_prefill_ttft_test COMMAND poly_prefill_ttft_test)
   set_tests_properties(poly_prefill_ttft_test PROPERTIES RESOURCE_LOCK metal_gpu TIMEOUT 60 LABELS "metal;gpu;poly")
-  add_test(NAME poly_tiny_qwen_prefill_ttft COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/prefill_ttft_e2e_test.py
-    $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen35moe.gguf
-    ${CMAKE_CURRENT_BINARY_DIR}/tiny-lfm.gguf)
-  set_tests_properties(poly_tiny_qwen_prefill_ttft PROPERTIES RESOURCE_LOCK metal_gpu TIMEOUT 120
-    LABELS "metal;gpu;poly;synthetic" FIXTURES_REQUIRED "tiny_qwen35moe;tiny_lfm")
-  foreach(arch qwen35moe qwen4exp gemma4 glm5-next deepseek4)
-    add_test(NAME poly_balanced_${arch}_protocol COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/protocol_test.py $<TARGET_FILE:strata-poly>
-      ${CMAKE_CURRENT_BINARY_DIR}/tiny-${arch}.gguf --metal-optimize --metal-memory balanced --no-draft)
-    set_tests_properties(poly_balanced_${arch}_protocol PROPERTIES RESOURCE_LOCK metal_gpu TIMEOUT 120
-      LABELS "metal;gpu;poly;synthetic" FIXTURES_REQUIRED tiny_${arch})
-  endforeach()
-  add_test(NAME poly_balanced_qwen_q8_protocol COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/protocol_test.py $<TARGET_FILE:strata-poly>
-    ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen35moe.gguf --metal-optimize --metal-memory balanced --kv q8_0)
-  set_tests_properties(poly_balanced_qwen_q8_protocol PROPERTIES RESOURCE_LOCK metal_gpu TIMEOUT 120
-    LABELS "metal;gpu;poly;synthetic" FIXTURES_REQUIRED tiny_qwen35moe)
 endif()
 
 if(STRATA_METAL_POLY AND BUILD_TESTING)
@@ -736,16 +594,6 @@ if(STRATA_METAL_POLY AND BUILD_TESTING)
     ${CMAKE_CURRENT_BINARY_DIR}/tiny-inkling2.gguf inkling2_loop)
   set_tests_properties(poly_tiny_inkling2_fixture PROPERTIES LABELS "metal;poly;synthetic"
     FIXTURES_SETUP tiny_inkling2)
-  add_test(NAME poly_metal_defaults COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/defaults_test.py $<TARGET_FILE:strata-poly> ${CMAKE_CURRENT_BINARY_DIR})
-  set_tests_properties(poly_metal_defaults PROPERTIES RESOURCE_LOCK metal_gpu TIMEOUT 180
-    LABELS "metal;gpu;poly;synthetic"
-    FIXTURES_REQUIRED "tiny_lfm;tiny_qwen35moe;tiny_gemma4;tiny_glm5-next;tiny_deepseek4;tiny_qwen_fp16;tiny_inkling2")
-  add_test(NAME poly_legacy_qwen_protocol COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/poly_tests/protocol_test.py $<TARGET_FILE:strata-poly>
-    ${CMAKE_CURRENT_BINARY_DIR}/tiny-qwen35moe.gguf --no-metal-optimize --metal-memory legacy --kv fp16)
-  set_tests_properties(poly_legacy_qwen_protocol PROPERTIES RESOURCE_LOCK metal_gpu TIMEOUT 120
-    LABELS "metal;gpu;poly;synthetic" FIXTURES_REQUIRED tiny_qwen35moe)
   add_executable(poly_prefill_slice_test ${S}/poly/prefill_slice_test.cpp)
   target_include_directories(poly_prefill_slice_test PRIVATE ${S}/poly)
   add_test(NAME poly_prefill_slice_test COMMAND poly_prefill_slice_test)

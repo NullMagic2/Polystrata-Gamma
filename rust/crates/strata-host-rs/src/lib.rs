@@ -2778,7 +2778,7 @@ async fn dispatch_native_api(
         if path == "/api/native/hub/search" {
             let q = body.get("query").and_then(|v| v.as_str()).unwrap_or("");
             let tok = body.get("token").and_then(|v| v.as_str());
-            return match search_hub(q, tok, 25).await {
+            return match search_hub(q, tok, 40).await {
                 Ok(res) => json_resp(StatusCode::OK, res),
                 Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
             };
@@ -2793,10 +2793,8 @@ async fn dispatch_native_api(
             };
         }
         if path == "/api/native/hub/check" {
-            let hw = state
-                .monitor
-                .detect_hardware(&state.store.models_dir(), false);
-            return match inspect_hub(&body, &hw).await {
+            let catalog = state.native.state().get("catalog").cloned();
+            return match inspect_hub(&body, catalog.as_ref()).await {
                 Ok(res) => json_resp(StatusCode::OK, res),
                 Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
             };
@@ -2970,7 +2968,13 @@ async fn dispatch_native_api(
         return json_resp(StatusCode::OK, state.native.read_saved_benchmark());
     }
     if path == "/api/native/downloads" && *method == Method::GET {
-        return json_resp(StatusCode::OK, json!({ "items": [] }));
+        return json_resp(
+            StatusCode::OK,
+            json!({ "items": [], "active": 0, "worker": false }),
+        );
+    }
+    if path == "/api/native/downloads/clear" && *method == Method::POST {
+        return json_resp(StatusCode::OK, json!({ "ok": true }));
     }
     if path == "/api/native/tune/status" && *method == Method::GET {
         return json_resp(
@@ -3100,10 +3104,11 @@ async fn dispatch_visual_browser(
             }
         }
         let mut payload = body;
-        if let Some(sid) = payload.get("sessionId").and_then(|v| v.as_str()) {
-            if !sid.is_empty() {
-                let root = state.chat_root(sid);
-                if let Some(obj) = payload.as_object_mut() {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.entry("hostPort").or_insert_with(|| json!(state.opts.port));
+            if let Some(sid) = obj.get("sessionId").and_then(|v| v.as_str()).map(String::from) {
+                if !sid.is_empty() {
+                    let root = state.chat_root(&sid);
                     obj.entry("workspacePath")
                         .or_insert_with(|| json!(root.to_string_lossy()));
                 }

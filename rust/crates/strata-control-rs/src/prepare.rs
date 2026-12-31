@@ -45,7 +45,22 @@ pub const POLY_GGUF_FAMILIES: &[&str] = &[
 ];
 
 pub fn poly_engine_path(root: &Path) -> PathBuf {
-    root.join("engine-poly").join("strata-poly")
+    let direct = root.join("engine-poly").join("strata-poly");
+    if direct.is_file() {
+        return direct;
+    }
+    let nested = root.join("terminal").join("engine-poly").join("strata-poly");
+    if nested.is_file() {
+        return nested;
+    }
+    let bundled = root
+        .join("engines")
+        .join("qwen4-dflash2")
+        .join("strata-poly");
+    if bundled.is_file() {
+        return bundled;
+    }
+    direct
 }
 
 /// Exact port of `poly_gguf.py::handles_custom_install(raw_args, catalog_families)`.

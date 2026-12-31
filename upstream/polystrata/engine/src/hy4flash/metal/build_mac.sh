@@ -43,7 +43,8 @@ if [ "$T" = run ] || [ "$T" = all ]; then
   # the MSL sources are embedded in the binary (no kernel files to ship; compiled at run time, the CLT have no offline metal compiler)
   M=$S/src/hy4flash/metal
   mkdir -p $O/gen
-  python3 $M/embed_metal.py $O/gen/hy4_metal_embedded.inc $M/hy4.metal $M/hy4_split.metal $M/hy4_hcp.metal $M/hy4_mpp.metal $M/hy4_mppq.metal $M/hy4_mppmoe.metal $M/hy4_flash.metal $M/hy4_mppflash.metal $M/hy4_kvb.metal $M/hy4_dfly2.metal $M/hy4_dfly2b.metal $M/hy4_lin2.metal $M/hy4_lin3.metal $M/hy4_moe2.metal $M/hy4_vision.metal
+  clang++ -std=c++17 -O2 $M/embed_metal.cpp -o $O/gen/embed_metal
+  $O/gen/embed_metal $O/gen/hy4_metal_embedded.inc $M/hy4.metal $M/hy4_split.metal $M/hy4_hcp.metal $M/hy4_mpp.metal $M/hy4_mppq.metal $M/hy4_mppmoe.metal $M/hy4_flash.metal $M/hy4_mppflash.metal $M/hy4_kvb.metal $M/hy4_dfly2.metal $M/hy4_dfly2b.metal $M/hy4_lin2.metal $M/hy4_lin3.metal $M/hy4_moe2.metal $M/hy4_vision.metal
   clang++ $CXXF $INC -I$Z -DHY4_EMBED_KERNELS -I$O/gen $S/src/hy4flash/metal/hy4_metal_main.cpp $S/src/hy4flash/run/hy4_engram.cpp $S/src/artifact/strata_reader.cpp $O/zstd/*.o $O/mtl_rt.o $FW -lpthread -o $O/strata-hy4-metal
 fi
 if [ "$T" = cpu ] || [ "$T" = all ]; then

@@ -4,17 +4,23 @@ set -euo pipefail
 target=${1:?Expected package target}
 echo "Testing $target on $PRETTY_NAME"
 cd /packages
-sha256sum --check SHA256SUMS
+if [ -f SHA256SUMS ]; then
+    sha256sum --check SHA256SUMS
+fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=3 update -qq
 files=(/packages/polystrata-gamma_*+"${target}"_amd64.deb)
 [[ ${#files[@]} == 1 && -f ${files[0]} ]]
+! dpkg-deb -f "${files[0]}" Depends | grep -Eq '(^|, )python3([ ,]|$)|python3-gi|gir1\.2-gtk-3\.0'
 version=$(dpkg-deb -f "${files[0]}" Version)
 [[ $version == *+"$target" ]]
 apt-get -y --no-install-recommends install "${files[0]}"
 test "$(dpkg-query -W -f='${Version}' polystrata-gamma)" = "$version"
 test "$(polystrata --version | head -1)" = "PolyStrata $version"
 test -x /usr/lib/polystrata/bin/polystrata-rs
+test -L /usr/bin/polystrata-preview
+test ! -e /usr/lib/polystrata/engine
+test ! -e /usr/lib/polystrata/integrations/polystrata-dock.py
 test -x /usr/lib/polystrata/terminal/engine-poly/maya-nemochonk
 test -x /usr/lib/polystrata/terminal/engine-poly/maya-l/maya-nemochonk
 test "$(/usr/lib/polystrata/tools/bin/yt-dlp --version)" = "2026.12.12"

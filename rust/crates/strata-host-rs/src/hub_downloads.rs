@@ -1,31 +1,38 @@
-//! HuggingFace Hub search, split-GGUF file grouping, Range-header GGUF architecture inspection
-//! (`hugging-face.mjs`), and sequential resumable HTTP Range download queue (`hub-transfer.mjs`).
+//! HuggingFace Hub search, split-GGUF/.strata file grouping, Range-header GGUF architecture
+//! inspection (`hugging-face.mjs`), and sequential resumable HTTP Range download queue
+//! (`hub-transfer.mjs`), matching the exact `ModelManager.tsx` / `hub-fit.ts` frontend contracts.
 
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use regex::Regex;
-use reqwest::header::{AUTHORIZATION, CONTENT_RANGE, RANGE, USER_AGENT};
+use reqwest::header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_RANGE, RANGE, USER_AGENT};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use strata_core::agent_api::CancelToken;
 use strata_core::gguf::poly_arch_spec;
 use tokio::sync::Notify;
 
 use crate::hub::EventHub;
-use crate::util::{now_iso, read_json_or, round_f64, uid, write_json_atomic};
+use crate::util::{now_iso, read_json_or, uid, write_json_atomic};
 
 const HUB_PINS_JSON: &str = include_str!("../data/hub-pins.json");
 const HF_USER_AGENT: &str = "PolyStrata-Host/0.2.28";
+const ACCESS_ERROR: &str = "Check your Hugging Face read token and repository access.";
+const DOWNLOAD_ERROR: &str = "Hugging Face download failed.";
+const CHANGED_ERROR: &str = "The repository changed. Search again.";
+const INCOMPATIBLE_ERROR: &str = "This model is not supported by the installed engine.";
+const LISTING_CACHE_TTL: Duration = Duration::from_secs(180);
+const LISTING_CACHE_MAX: usize = 16;
 
 pub fn hf_base_url() -> String {
     env::var("STRATA_HF_BASE_URL")
@@ -40,7 +47,9 @@ pub fn validate_repo_id(repo: &str) -> Result<String> {
     if trimmed.is_empty()
         || trimmed.len() > 200
         || trimmed.contains("..")
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
     {
         bail!("Enter a valid Hugging Face repository (owner/model).");
     }
@@ -49,10 +58,14 @@ pub fn validate_repo_id(repo: &str) -> Result<String> {
         bail!("Enter a valid Hugging Face repository (owner/model).");
     }
     for part in &parts {
-        if !part
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        {
+        let mut chars = part.chars();
+        let Some(first) = chars.next() else {
+            bail!("Enter a valid Hugging Face repository (owner/model).");
+        };
+        if !first.is_ascii_alphanumeric() {
+            bail!("Enter a valid Hugging Face repository (owner/model).");
+        }
+        if !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
             bail!("Enter a valid Hugging Face repository (owner/model).");
         }
     }
@@ -77,73 +90,18 @@ pub fn validate_hub_rel_path(rel: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-fn load_hub_pins() -> Value {
-    serde_json::from_str(HUB_PINS_JSON).unwrap_or_else(|_| json!({}))
+fn is_hex40(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn match_pinned_repo(pins: &Value, repo: &str) -> Option<(String, Value)> {
-    let lower = repo.to_ascii_lowercase();
-    if let Some(obj) = pins.as_object() {
-        for (k, v) in obj {
-            if k.to_ascii_lowercase() == lower {
-                return Some((k.clone(), v.clone()));
-            }
-            if let Some(r) = v.get("repo").and_then(|x| x.as_str()) {
-                if r.eq_ignore_ascii_case(repo) {
-                    return Some((k.clone(), v.clone()));
-                }
-            }
-        }
-    } else if let Some(arr) = pins.as_array() {
-        for item in arr {
-            if let Some(r) = item.get("repo").and_then(|x| x.as_str()) {
-                if r.eq_ignore_ascii_case(repo) {
-                    let fam = item
-                        .get("family")
-                        .and_then(|x| x.as_str())
-                        .unwrap_or("custom")
-                        .to_string();
-                    return Some((fam, item.clone()));
-                }
-            }
-        }
-    }
-    None
-}
-
-fn extract_quant_tag(filename: &str) -> Option<String> {
-    let stem = filename
-        .rsplit('/')
-        .next()
-        .unwrap_or(filename)
-        .trim_end_matches(".gguf")
-        .trim_end_matches(".GGUF");
-    let shard_re = Regex::new(r"(?i)-\d{5}-of-\d{5}$").unwrap();
-    let clean = shard_re.replace(stem, "");
-    let quant_re = Regex::new(
-        r"(?i)(UD-I?Q[0-9][A-Z0-9_]*|GSQ-[A-Z0-9_-]+|I?Q[1-8]_[A-Z0-9_]+|Q[2-8]_[01KM][A-Z0-9_]*|BF16|F16|FP16|F32|NVFP4|MXFP4)",
-    )
-    .unwrap();
-    quant_re
-        .captures(&clean)
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_uppercase())
-}
-
-fn is_aux_filename(name: &str) -> bool {
-    let base = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
-    base.starts_with("mmproj")
-        || base.contains("-mmproj")
-        || base.starts_with("mtp-")
-        || base.starts_with("dflash")
-        || base.contains("lora")
-        || base.contains("adapter")
-        || base.contains("imatrix")
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn build_hf_client(timeout_secs: u64) -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent(HF_USER_AGENT)
+        .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(timeout_secs))
         .build()?)
 }
@@ -163,287 +121,628 @@ fn auth_header(token: Option<&str>) -> Option<String> {
     Some(format!("Bearer {t}"))
 }
 
+fn token_cache_key(repo: &str, token: Option<&str>) -> String {
+    let mut h = Sha256::new();
+    h.update(token.unwrap_or("").trim().as_bytes());
+    format!("{}@{}", repo.to_ascii_lowercase(), hex::encode(h.finalize()))
+}
+
+// ============================================================================
+// Hub File Grouping, Projector Discovery & Listing Cache
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HubPart {
+    pub path: String,
+    pub index: usize,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HubFileSet {
+    pub name: String,
+    pub path: String,
+    pub bytes: u64,
+    pub count: usize,
+    pub parts: Vec<HubPart>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HubProjector {
+    pub path: String,
+    pub bytes: u64,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedListing {
+    pub repo: String,
+    pub revision: String,
+    pub files: Vec<HubFileSet>,
+    pub projectors: Vec<HubProjector>,
+    pub restricted: bool,
+    pub fetched_at: Instant,
+}
+
+fn listing_cache() -> &'static Mutex<HashMap<String, CachedListing>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedListing>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_cached_listing(repo: &str, token: Option<&str>) -> Option<CachedListing> {
+    let key = token_cache_key(repo, token);
+    let cache = listing_cache().lock();
+    let entry = cache.get(&key)?;
+    if entry.fetched_at.elapsed() < LISTING_CACHE_TTL {
+        Some(entry.clone())
+    } else {
+        None
+    }
+}
+
+fn put_cached_listing(repo: &str, token: Option<&str>, listing: CachedListing) {
+    let key = token_cache_key(repo, token);
+    let mut cache = listing_cache().lock();
+    if cache.len() >= LISTING_CACHE_MAX && !cache.contains_key(&key) {
+        if let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, v)| v.fetched_at)
+            .map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert(key, listing);
+}
+
+fn is_model_extension(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".gguf") || lower.ends_with(".strata")
+}
+
+fn is_projector_path(path: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[-_. /])(?:mmproj\w*|vision|projector)(?:$|[-_. /])").unwrap()
+    });
+    is_model_extension(path) && re.is_match(path)
+}
+
+fn is_excluded_aux_path(path: &str) -> bool {
+    static AUX_RE: OnceLock<Regex> = OnceLock::new();
+    static MTP_MARKER_RE: OnceLock<Regex> = OnceLock::new();
+    static EMBEDDED_MTP_RE: OnceLock<Regex> = OnceLock::new();
+
+    let aux_re = AUX_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:^|[-_. /])(?:mmproj\w*|dflash2?|draft(?:er)?|lora|adapter|imatrix|projector|vision|tokenizer|vocab|clip|embedding|ple|loop)(?:$|[-_. /])",
+        )
+        .unwrap()
+    });
+    if aux_re.is_match(path) {
+        return true;
+    }
+    let mtp_marker = MTP_MARKER_RE
+        .get_or_init(|| Regex::new(r"(?i)(?:^|[-_. /])mtp(?:$|[-_. /])").unwrap());
+    let embedded_mtp = EMBEDDED_MTP_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[-_])MTP[-_](?:UD[-_])?(?:I?Q\d|BF16|F16|F32|MXFP4)").unwrap()
+    });
+    let base = path.rsplit('/').next().unwrap_or(path);
+    mtp_marker.is_match(path) && !embedded_mtp.is_match(base)
+}
+
+/// Group raw repository file entries `(path, bytes, sha256)` into complete model `HubFileSet`s
+/// and companion `HubProjector`s matching `hugging-face.mjs::groupedModelFiles` / `projectorFiles`.
+pub fn group_repo_files(
+    entries: &[(String, u64, Option<String>)],
+) -> (Vec<HubFileSet>, Vec<HubProjector>) {
+    static SHARD_RE: OnceLock<Regex> = OnceLock::new();
+    let shard_re =
+        SHARD_RE.get_or_init(|| Regex::new(r"(?i)^(.*)-(\d{5})-of-(\d{5})\.gguf$").unwrap());
+
+    let mut projectors = Vec::new();
+    let mut groups: HashMap<String, (String, usize, Vec<HubPart>)> = HashMap::new();
+
+    for (path, bytes, sha) in entries {
+        if validate_hub_rel_path(path).is_err() || !is_model_extension(path) || *bytes == 0 {
+            continue;
+        }
+        let clean_sha = sha
+            .as_deref()
+            .filter(|s| is_hex64(s))
+            .map(|s| s.to_ascii_lowercase());
+
+        if is_projector_path(path) {
+            if let Some(hash) = clean_sha {
+                projectors.push(HubProjector {
+                    path: path.clone(),
+                    bytes: *bytes,
+                    hash,
+                });
+            }
+            continue;
+        }
+
+        if is_excluded_aux_path(path) {
+            continue;
+        }
+
+        if let Some(caps) = shard_re.captures(path) {
+            let prefix = caps[1].to_string();
+            let index: usize = caps[2].parse().unwrap_or(0);
+            let count: usize = caps[3].parse().unwrap_or(0);
+            if index < 1 || index > count || count > 1024 {
+                continue;
+            }
+            let key = format!("split:{prefix}:{count}");
+            let entry = groups
+                .entry(key)
+                .or_insert_with(|| (format!("{prefix}.gguf"), count, Vec::new()));
+            entry.2.push(HubPart {
+                path: path.clone(),
+                index,
+                bytes: *bytes,
+                hash: clean_sha,
+            });
+        } else {
+            let entry = groups
+                .entry(path.clone())
+                .or_insert_with(|| (path.clone(), 1, Vec::new()));
+            entry.2.push(HubPart {
+                path: path.clone(),
+                index: 1,
+                bytes: *bytes,
+                hash: clean_sha,
+            });
+        }
+    }
+
+    let mut files = Vec::new();
+    for (_, (name, count, mut parts)) in groups {
+        parts.sort_by_key(|p| p.index);
+        if parts.len() != count {
+            continue;
+        }
+        let valid = parts
+            .iter()
+            .enumerate()
+            .all(|(i, p)| p.index == i + 1 && p.bytes > 0);
+        if !valid {
+            continue;
+        }
+        let total_bytes: u64 = parts.iter().map(|p| p.bytes).sum();
+        let primary_path = parts[0].path.clone();
+        files.push(HubFileSet {
+            name,
+            path: primary_path,
+            bytes: total_bytes,
+            count,
+            parts,
+        });
+    }
+
+    files.sort_by(|a, b| a.bytes.cmp(&b.bytes).then_with(|| a.path.cmp(&b.path)));
+    (files, projectors)
+}
+
+fn extract_repo_from_query(text: &str) -> Option<String> {
+    static LINK_RE: OnceLock<Regex> = OnceLock::new();
+    let re = LINK_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^https?://huggingface\.co/([^/?#]+/[^/?#]+)(?:/(?:tree|blob|resolve)/[^?#]*|/?)$",
+        )
+        .unwrap()
+    });
+    if let Some(caps) = re.captures(text) {
+        let candidate = &caps[1];
+        if let Ok(valid) = validate_repo_id(candidate) {
+            return Some(valid);
+        }
+    }
+    if let Ok(valid) = validate_repo_id(text) {
+        return Some(valid);
+    }
+    None
+}
+
+async fn fetch_hub_listing_inner(
+    repo_raw: &str,
+    revision: Option<&str>,
+    token: Option<&str>,
+) -> Result<CachedListing> {
+    let repo = validate_repo_id(repo_raw)?;
+    let rev_clean = revision
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains(".."));
+    let base = hf_base_url();
+    let client = build_hf_client(25)?;
+    let auth = auth_header(token);
+
+    let meta_url = match rev_clean {
+        Some(r) if r != "main" => {
+            format!("{base}/api/models/{repo}/revision/{}?blobs=true", urlencoding::encode(r))
+        }
+        _ => format!("{base}/api/models/{repo}?blobs=true"),
+    };
+    let mut meta_req = client.get(&meta_url);
+    if let Some(ref a) = auth {
+        meta_req = meta_req.header(AUTHORIZATION, a.clone());
+    }
+    let resp = meta_req
+        .send()
+        .await
+        .context("Could not read the Hugging Face repository.")?;
+    let status = resp.status().as_u16();
+    if status == 401 || status == 403 {
+        bail!("{ACCESS_ERROR}");
+    }
+    if !resp.status().is_success() {
+        bail!("Could not read the public Hugging Face repository (HTTP {status}).");
+    }
+    let meta: Value = resp.json().await.context("Invalid Hugging Face JSON")?;
+    let is_private = meta
+        .get("private")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let is_gated = meta
+        .get("gated")
+        .map(|v| !v.is_null() && v != &Value::Bool(false))
+        .unwrap_or(false);
+    let restricted = is_private || is_gated;
+    if restricted && auth.is_none() {
+        bail!("{ACCESS_ERROR}");
+    }
+
+    let resolved_rev = meta
+        .get("sha")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or(rev_clean)
+        .unwrap_or("main")
+        .to_string();
+
+    // Extract `(path, size, sha256)` from `siblings` (returned directly by `?blobs=true`).
+    let mut file_entries: Vec<(String, u64, Option<String>)> = Vec::new();
+    let mut need_tree_fallback = false;
+    if let Some(siblings) = meta.get("siblings").and_then(Value::as_array) {
+        for sib in siblings {
+            let Some(p) = sib.get("rfilename").and_then(Value::as_str) else {
+                continue;
+            };
+            if !is_model_extension(p) {
+                continue;
+            }
+            let size = sib
+                .get("size")
+                .and_then(Value::as_u64)
+                .or_else(|| {
+                    sib.get("lfs")
+                        .and_then(|l| l.get("size"))
+                        .and_then(Value::as_u64)
+                })
+                .unwrap_or(0);
+            let sha = sib
+                .get("lfs")
+                .and_then(|l| l.get("sha256").or_else(|| l.get("oid")))
+                .and_then(Value::as_str)
+                .filter(|s| is_hex64(s))
+                .map(|s| s.to_ascii_lowercase());
+            if size == 0 {
+                need_tree_fallback = true;
+            }
+            file_entries.push((p.to_string(), size, sha));
+        }
+    } else {
+        need_tree_fallback = true;
+    }
+
+    // Fallback to `/tree/{rev}?recursive=true` if `?blobs=true` didn't include sizes or siblings.
+    if file_entries.is_empty() || need_tree_fallback {
+        let tree_url = format!(
+            "{base}/api/models/{repo}/tree/{}?recursive=true",
+            urlencoding::encode(&resolved_rev)
+        );
+        let mut tree_req = client.get(&tree_url);
+        if let Some(ref a) = auth {
+            tree_req = tree_req.header(AUTHORIZATION, a.clone());
+        }
+        if let Ok(tree_resp) = tree_req.send().await {
+            if tree_resp.status().is_success() {
+                if let Ok(tree_rows) = tree_resp.json::<Vec<Value>>().await {
+                    let mut tree_entries = Vec::new();
+                    for item in tree_rows {
+                        if item.get("type").and_then(Value::as_str) != Some("file") {
+                            continue;
+                        }
+                        let Some(p) = item.get("path").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        if !is_model_extension(p) {
+                            continue;
+                        }
+                        let size = item
+                            .get("lfs")
+                            .and_then(|l| l.get("size"))
+                            .and_then(Value::as_u64)
+                            .or_else(|| item.get("size").and_then(Value::as_u64))
+                            .unwrap_or(0);
+                        let sha = item
+                            .get("lfs")
+                            .and_then(|l| l.get("oid").or_else(|| l.get("sha256")))
+                            .and_then(Value::as_str)
+                            .filter(|s| is_hex64(s))
+                            .map(|s| s.to_ascii_lowercase());
+                        tree_entries.push((p.to_string(), size, sha));
+                    }
+                    if !tree_entries.is_empty() {
+                        file_entries = tree_entries;
+                    }
+                }
+            }
+        }
+    }
+
+    let (files, projectors) = group_repo_files(&file_entries);
+    let listing = CachedListing {
+        repo: repo.clone(),
+        revision: resolved_rev,
+        files,
+        projectors,
+        restricted,
+        fetched_at: Instant::now(),
+    };
+    if rev_clean.is_none() || rev_clean == Some("main") {
+        put_cached_listing(&repo, token, listing.clone());
+    }
+    Ok(listing)
+}
+
+fn listing_to_json(listing: &CachedListing) -> Value {
+    json!({
+        "repo": listing.repo,
+        "revision": listing.revision,
+        "files": listing.files,
+        "projectors": listing.projectors,
+        "restricted": listing.restricted,
+    })
+}
+
 /// `POST /api/native/hub/search`
+/// Returns either a repo `Listing` (`{ repo, revision, files, projectors, restricted }`) when the
+/// user pasted a Hugging Face URL or `owner/model` ID, or `{ results: [{ id, downloads }] }`.
 pub async fn search_hub(query: &str, token: Option<&str>, limit: usize) -> Result<Value> {
     let q = query.trim();
+    if q.is_empty() || q.len() > 512 {
+        bail!("Enter a search query or Hugging Face repository URL.");
+    }
+
+    if let Some(repo) = extract_repo_from_query(q) {
+        let listing = fetch_hub_listing_inner(&repo, None, token).await?;
+        return Ok(listing_to_json(&listing));
+    }
+
+    if q.contains('/') || q.contains(':') {
+        bail!("Invalid Hugging Face repository or URL.");
+    }
+
     let lim = limit.clamp(1, 40);
-    let pins = load_hub_pins();
     let base = hf_base_url();
     let url = format!(
         "{base}/api/models?search={}&filter=gguf&sort=downloads&direction=-1&limit={lim}",
         urlencoding::encode(q)
     );
-    let client = build_hf_client(20)?;
+    let client = build_hf_client(25)?;
+    let auth = auth_header(token);
     let mut req = client.get(&url);
-    if let Some(auth) = auth_header(token) {
-        req = req.header(AUTHORIZATION, auth);
+    if let Some(ref a) = auth {
+        req = req.header(AUTHORIZATION, a.clone());
     }
-    let resp = req.send().await.context("Failed to reach Hugging Face Hub")?;
+    let resp = req.send().await.context("Failed to reach Hugging Face Hub.")?;
+    let status = resp.status().as_u16();
+    if status == 401 || status == 403 {
+        bail!("{ACCESS_ERROR}");
+    }
     if !resp.status().is_success() {
-        bail!("Hugging Face Hub returned HTTP {}", resp.status().as_u16());
+        bail!("Hugging Face Hub returned HTTP {status}.");
     }
     let rows: Vec<Value> = resp.json().await.unwrap_or_default();
+    let has_token = auth.is_some();
 
-    let mut items = Vec::with_capacity(rows.len());
+    let mut results = Vec::with_capacity(rows.len());
     for row in rows {
         let repo = row
             .get("id")
             .or_else(|| row.get("modelId"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if repo.is_empty() {
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if validate_repo_id(repo).is_err() {
             continue;
         }
-        let mut split = repo.splitn(2, '/');
-        let author = split.next().unwrap_or("").to_string();
-        let name = split.next().unwrap_or(&repo).to_string();
-        let pinned = match_pinned_repo(&pins, &repo);
-        let family = pinned
-            .as_ref()
-            .and_then(|(k, v)| {
-                v.get("family")
-                    .and_then(|x| x.as_str())
-                    .map(String::from)
-                    .or_else(|| Some(k.clone()))
-            });
-        items.push(json!({
-            "repo": repo,
+        let is_private = row
+            .get("private")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let is_gated = row
+            .get("gated")
+            .map(|v| !v.is_null() && v != &Value::Bool(false))
+            .unwrap_or(false);
+        if !has_token && (is_private || is_gated) {
+            continue;
+        }
+        results.push(json!({
             "id": repo,
-            "author": author,
-            "name": name,
-            "downloads": row.get("downloads").and_then(|v| v.as_u64()).unwrap_or(0),
-            "likes": row.get("likes").and_then(|v| v.as_u64()).unwrap_or(0),
-            "gated": row.get("gated").map(|v| !v.is_null() && v != &Value::Bool(false)).unwrap_or(false),
-            "private": row.get("private").and_then(|v| v.as_bool()).unwrap_or(false),
-            "updatedAt": row.get("lastModified").or_else(|| row.get("updatedAt")).cloned().unwrap_or(Value::Null),
-            "tags": row.get("tags").cloned().unwrap_or_else(|| json!([])),
-            "pinned": pinned.is_some(),
-            "family": family,
+            "downloads": row.get("downloads").and_then(Value::as_u64).unwrap_or(0),
         }));
     }
 
-    Ok(json!({
-        "ok": true,
-        "query": q,
-        "items": items,
-    }))
+    Ok(json!({ "results": results }))
 }
 
 /// `POST /api/native/hub/files`
 pub async fn hub_files(repo_raw: &str, revision: Option<&str>, token: Option<&str>) -> Result<Value> {
-    let repo = validate_repo_id(repo_raw)?;
-    let rev = revision
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains(".."))
-        .unwrap_or("main");
-    let base = hf_base_url();
-    let client = build_hf_client(25)?;
-    let auth = auth_header(token);
+    let listing = fetch_hub_listing_inner(repo_raw, revision, token).await?;
+    Ok(listing_to_json(&listing))
+}
 
-    let meta_url = format!(
-        "{base}/api/models/{repo}/revision/{}",
-        urlencoding::encode(rev)
-    );
-    let mut meta_req = client.get(&meta_url);
-    if let Some(ref a) = auth {
-        meta_req = meta_req.header(AUTHORIZATION, a.clone());
-    }
-    let mut resp = meta_req.send().await.context("Failed to fetch repository metadata")?;
-    if resp.status().as_u16() == 404 && rev == "main" {
-        let fallback_url = format!("{base}/api/models/{repo}");
-        let mut fb = client.get(&fallback_url);
-        if let Some(ref a) = auth {
-            fb = fb.header(AUTHORIZATION, a.clone());
-        }
-        resp = fb.send().await.context("Failed to fetch repository metadata")?;
-    }
-    if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
-        bail!("Access denied by Hugging Face (gated or private repository — provide an access token).");
-    }
-    if !resp.status().is_success() {
-        bail!("Repository not found on Hugging Face (HTTP {}).", resp.status().as_u16());
-    }
-    let meta: Value = resp.json().await.context("Invalid Hugging Face JSON")?;
-    let resolved_rev = meta
-        .get("sha")
-        .and_then(|v| v.as_str())
-        .unwrap_or(rev)
-        .to_string();
+// ============================================================================
+// GGUF Prefix Inspection, Hub Pins, PolyHub Catalog Match & Compatibility Check
+// ============================================================================
 
-    // Fetch recursive tree for accurate byte sizes and LFS SHA-256 digests when available.
-    let tree_url = format!(
-        "{base}/api/models/{repo}/tree/{}?recursive=true",
-        urlencoding::encode(&resolved_rev)
-    );
-    let mut tree_req = client.get(&tree_url);
-    if let Some(ref a) = auth {
-        tree_req = tree_req.header(AUTHORIZATION, a.clone());
-    }
-    let mut file_entries: Vec<(String, u64, Option<String>)> = Vec::new();
-    if let Ok(tree_resp) = tree_req.send().await {
-        if tree_resp.status().is_success() {
-            if let Ok(tree_rows) = tree_resp.json::<Vec<Value>>().await {
-                for item in tree_rows {
-                    if item.get("type").and_then(|v| v.as_str()) != Some("file") {
-                        continue;
+#[derive(Debug, Clone)]
+struct HubPinRow {
+    family: String,
+    model: String,
+    parts: Vec<(String, u64)>,
+    extra: u64,
+    companion: bool,
+    projectors: Vec<(String, u64, String)>,
+}
+
+fn load_hub_pins() -> Vec<HubPinRow> {
+    let raw: Value = serde_json::from_str(HUB_PINS_JSON).unwrap_or_else(|_| json!([]));
+    let mut rows = Vec::new();
+    let Some(arr) = raw.as_array() else {
+        return rows;
+    };
+    for item in arr {
+        let Some(family) = item.get("family").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(model) = item.get("model").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut parts = Vec::new();
+        if let Some(parr) = item.get("parts").and_then(Value::as_array) {
+            for p in parr {
+                if let Some(tup) = p.as_array() {
+                    if let (Some(h), Some(sz)) = (
+                        tup.first().and_then(Value::as_str),
+                        tup.get(1).and_then(Value::as_u64),
+                    ) {
+                        parts.push((h.to_ascii_lowercase(), sz));
                     }
-                    let Some(p) = item.get("path").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    if !p.to_ascii_lowercase().ends_with(".gguf") {
-                        continue;
-                    }
-                    let size = item
-                        .get("lfs")
-                        .and_then(|l| l.get("size"))
-                        .and_then(|v| v.as_u64())
-                        .or_else(|| item.get("size").and_then(|v| v.as_u64()))
-                        .unwrap_or(0);
-                    let sha = item
-                        .get("lfs")
-                        .and_then(|l| l.get("oid"))
-                        .and_then(|v| v.as_str())
-                        .filter(|s| s.len() == 64)
-                        .map(|s| s.to_ascii_lowercase());
-                    file_entries.push((p.to_string(), size, sha));
                 }
             }
         }
-    }
-
-    if file_entries.is_empty() {
-        if let Some(siblings) = meta.get("siblings").and_then(|v| v.as_array()) {
-            for sib in siblings {
-                let Some(p) = sib.get("rfilename").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                if !p.to_ascii_lowercase().ends_with(".gguf") {
-                    continue;
+        let mut projectors = Vec::new();
+        if let Some(proj_arr) = item.get("projectors").and_then(Value::as_array) {
+            for p in proj_arr {
+                if let Some(tup) = p.as_array() {
+                    if let (Some(h), Some(sz), Some(n)) = (
+                        tup.first().and_then(Value::as_str),
+                        tup.get(1).and_then(Value::as_u64),
+                        tup.get(2).and_then(Value::as_str),
+                    ) {
+                        projectors.push((h.to_ascii_lowercase(), sz, n.to_string()));
+                    }
                 }
-                let size = sib
-                    .get("lfs")
-                    .and_then(|l| l.get("size"))
-                    .and_then(|v| v.as_u64())
-                    .or_else(|| sib.get("size").and_then(|v| v.as_u64()))
-                    .unwrap_or(0);
-                let sha = sib
-                    .get("lfs")
-                    .and_then(|l| l.get("sha256").or_else(|| l.get("oid")))
-                    .and_then(|v| v.as_str())
-                    .filter(|s| s.len() == 64)
-                    .map(|s| s.to_ascii_lowercase());
-                file_entries.push((p.to_string(), size, sha));
             }
         }
+        rows.push(HubPinRow {
+            family: family.to_string(),
+            model: model.to_string(),
+            parts,
+            extra: item.get("extra").and_then(Value::as_u64).unwrap_or(0),
+            companion: item
+                .get("companion")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            projectors,
+        });
     }
+    rows
+}
 
-    file_entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let shard_re = Regex::new(r"(?i)^(.*)-(\d{5})-of-(\d{5})\.gguf$").unwrap();
-    let mut grouped: HashMap<String, (usize, Vec<(usize, String, u64, Option<String>)>)> =
-        HashMap::new();
-    let mut singles: Vec<(String, u64, Option<String>)> = Vec::new();
-    let mut auxiliaries: Vec<Value> = Vec::new();
-
-    for (path, size, sha) in file_entries {
-        if is_aux_filename(&path) {
-            auxiliaries.push(json!({
-                "path": path,
-                "name": path.rsplit('/').next().unwrap_or(&path),
-                "size": size,
-                "sha256": sha,
-            }));
+fn read_tagged_scalar_int(head: &[u8], key: &str) -> Option<u64> {
+    let tag = key.as_bytes();
+    if tag.is_empty() || head.len() < tag.len() + 16 {
+        return None;
+    }
+    let mut from = 0usize;
+    while from + tag.len() <= head.len() {
+        let rel = head[from..]
+            .windows(tag.len())
+            .position(|w| w == tag)?;
+        let pos = from + rel;
+        from = pos + 1;
+        if pos < 8 {
             continue;
         }
-        if let Some(caps) = shard_re.captures(&path) {
-            let prefix = caps[1].to_string();
-            let idx: usize = caps[2].parse().unwrap_or(0);
-            let total: usize = caps[3].parse().unwrap_or(0);
-            let entry = grouped.entry(prefix).or_insert_with(|| (total, Vec::new()));
-            entry.1.push((idx, path, size, sha));
-        } else {
-            singles.push((path, size, sha));
+        let key_len = u64::from_le_bytes(head[pos - 8..pos].try_into().ok()?);
+        if key_len != tag.len() as u64 {
+            continue;
+        }
+        let type_at = pos + tag.len();
+        if type_at + 8 > head.len() {
+            return None;
+        }
+        let vtype = u32::from_le_bytes(head[type_at..type_at + 4].try_into().ok()?);
+        let val_at = type_at + 4;
+        match vtype {
+            4 if val_at + 4 <= head.len() => {
+                return Some(u32::from_le_bytes(head[val_at..val_at + 4].try_into().ok()?) as u64);
+            }
+            5 if val_at + 4 <= head.len() => {
+                let v = i32::from_le_bytes(head[val_at..val_at + 4].try_into().ok()?);
+                if v >= 0 {
+                    return Some(v as u64);
+                }
+            }
+            10 if val_at + 8 <= head.len() => {
+                return Some(u64::from_le_bytes(head[val_at..val_at + 8].try_into().ok()?));
+            }
+            11 if val_at + 8 <= head.len() => {
+                let v = i64::from_le_bytes(head[val_at..val_at + 8].try_into().ok()?);
+                if v >= 0 {
+                    return Some(v as u64);
+                }
+            }
+            _ => {}
         }
     }
+    None
+}
 
-    let mut packs: Vec<Value> = Vec::new();
-    for (path, size, sha) in singles {
-        let fname = path.rsplit('/').next().unwrap_or(&path).to_string();
-        let quant = extract_quant_tag(&fname);
-        packs.push(json!({
-            "key": path,
-            "label": fname,
-            "quant": quant,
-            "split": false,
-            "shardCount": 1,
-            "complete": true,
-            "totalBytes": size,
-            "totalGb": round_f64(size as f64 / 1e9, 2),
-            "primaryPath": path,
-            "files": [{
-                "path": path,
-                "name": fname,
-                "size": size,
-                "sha256": sha,
-            }],
-        }));
+fn read_tagged_string(head: &[u8], key: &str) -> Option<String> {
+    let tag = key.as_bytes();
+    if tag.is_empty() || head.len() < tag.len() + 20 {
+        return None;
     }
-
-    let mut prefixes: Vec<String> = grouped.keys().cloned().collect();
-    prefixes.sort();
-    for prefix in prefixes {
-        let (declared, mut list) = grouped.remove(&prefix).unwrap();
-        list.sort_by_key(|x| x.0);
-        let complete = declared > 0
-            && list.len() == declared
-            && list.iter().enumerate().all(|(i, item)| item.0 == i + 1);
-        let total_bytes: u64 = list.iter().map(|x| x.2).sum();
-        let primary = list
-            .first()
-            .map(|x| x.1.clone())
-            .unwrap_or_else(|| format!("{prefix}-00001-of-{declared:05}.gguf"));
-        let base_label = prefix.rsplit('/').next().unwrap_or(&prefix).to_string();
-        let quant = extract_quant_tag(&base_label);
-        let files_json: Vec<Value> = list
-            .into_iter()
-            .map(|(_, p, sz, sha)| {
-                let n = p.rsplit('/').next().unwrap_or(&p).to_string();
-                json!({
-                    "path": p,
-                    "name": n,
-                    "size": sz,
-                    "sha256": sha,
-                })
-            })
-            .collect();
-        packs.push(json!({
-            "key": format!("{prefix}.gguf"),
-            "label": format!("{base_label}.gguf ({declared} shards)"),
-            "quant": quant,
-            "split": true,
-            "shardCount": declared,
-            "complete": complete,
-            "totalBytes": total_bytes,
-            "totalGb": round_f64(total_bytes as f64 / 1e9, 2),
-            "primaryPath": primary,
-            "files": files_json,
-        }));
+    let mut from = 0usize;
+    while from + tag.len() <= head.len() {
+        let rel = head[from..]
+            .windows(tag.len())
+            .position(|w| w == tag)?;
+        let pos = from + rel;
+        from = pos + 1;
+        if pos < 8 {
+            continue;
+        }
+        let key_len = u64::from_le_bytes(head[pos - 8..pos].try_into().ok()?);
+        if key_len != tag.len() as u64 {
+            continue;
+        }
+        let type_at = pos + tag.len();
+        if type_at + 12 > head.len() {
+            return None;
+        }
+        let vtype = u32::from_le_bytes(head[type_at..type_at + 4].try_into().ok()?);
+        if vtype != 8 {
+            continue;
+        }
+        let slen = u64::from_le_bytes(head[type_at + 4..type_at + 12].try_into().ok()?) as usize;
+        if slen > 0 && type_at + 12 + slen <= head.len() {
+            return Some(String::from_utf8_lossy(&head[type_at + 12..type_at + 12 + slen]).into_owned());
+        }
     }
-
-    Ok(json!({
-        "ok": true,
-        "repo": repo,
-        "revision": resolved_rev,
-        "gated": meta.get("gated").map(|v| !v.is_null() && v != &Value::Bool(false)).unwrap_or(false),
-        "private": meta.get("private").and_then(|v| v.as_bool()).unwrap_or(false),
-        "packs": packs,
-        "auxiliaries": auxiliaries,
-    }))
+    None
 }
 
 /// Best-effort in-memory GGUF v2/v3 KV parser for a partial HTTP `Range: bytes=0-65535` probe.
-/// Reads all complete KV pairs available in `slice` without failing if truncated inside huge tokenizer arrays.
+/// Combines sequential KV reading with direct tagged-key scanning so large early metadata values
+/// cannot prevent reading `general.architecture` or layer/embedding geometry.
 pub fn parse_gguf_header_slice(slice: &[u8]) -> Result<(u32, u64, HashMap<String, Value>)> {
     if slice.len() < 24 || &slice[0..4] != b"GGUF" {
         bail!("File does not begin with a valid GGUF header.");
@@ -583,207 +882,583 @@ pub fn parse_gguf_header_slice(slice: &[u8]) -> Result<(u32, u64, HashMap<String
         meta.insert(key, val);
     }
 
+    // Direct tagged fallback for key fields if sequential walk stopped early on a large KV entry.
+    if !meta.contains_key("general.architecture") {
+        if let Some(arch) = read_tagged_string(slice, "general.architecture") {
+            meta.insert("general.architecture".to_string(), Value::String(arch));
+        }
+    }
+    if !meta.contains_key("general.type") {
+        if let Some(gtype) = read_tagged_string(slice, "general.type") {
+            meta.insert("general.type".to_string(), Value::String(gtype));
+        }
+    }
+    if let Some(arch) = meta
+        .get("general.architecture")
+        .and_then(Value::as_str)
+        .map(String::from)
+    {
+        for suffix in [
+            "block_count",
+            "embedding_length",
+            "context_length",
+            "nextn_predict_layers",
+            "expert_count",
+        ] {
+            let k = format!("{arch}.{suffix}");
+            if !meta.contains_key(&k) {
+                if let Some(v) = read_tagged_scalar_int(slice, &k) {
+                    meta.insert(k, json!(v));
+                }
+            }
+        }
+    }
+
     Ok((version, n_tensors, meta))
 }
 
-fn map_arch_support(arch: &str) -> Option<(&'static str, &'static str)> {
-    if let Some(spec) = poly_arch_spec(arch) {
-        return Some((spec.family, spec.title));
+fn hub_arch_candidates(arch: &str, meta: &HashMap<String, Value>) -> Vec<&'static str> {
+    if arch == "qwen4exp" {
+        let blocks = meta.get("qwen4exp.block_count").and_then(Value::as_u64);
+        let nextn = meta
+            .get("qwen4exp.nextn_predict_layers")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let embd = meta
+            .get("qwen4exp.embedding_length")
+            .and_then(Value::as_u64);
+        let net_layers = blocks.map(|b| b.saturating_sub(nextn));
+        if net_layers == Some(40) && embd == Some(4096) {
+            return vec!["nemochonk"];
+        }
+        return vec![
+            "qwen4-35b-a3b",
+            "thinkingcap-qwen4",
+            "qwen4-gsq",
+            "qwen",
+            "unsloth",
+            "swift",
+            "gyro",
+            "coder",
+        ];
     }
-    Some(match arch {
-        "qwen3next" | "qwen3_next" => ("qwen", "Qwen3.8-Flash-Next"),
-        "nemochonk" => ("nemochonk", "NemoChonk Nano 95B A7B"),
-        "hy4flash" | "hy4-flash" => ("hy4-flash", "HY-4 Flash"),
-        "ling32" => ("ling-3.2-air", "Ling-3.2-Air"),
-        _ => return None,
-    })
+    match arch {
+        "nemochonk" => vec!["nemochonk"],
+        "muse-glimmer" | "muse_glimmer" => vec!["muse-glimmer"],
+        "qwen35moe" => vec!["qwen36", "ornith", "ornith122", "tiel"],
+        "qwen3next" | "qwen3_next" => vec!["qwen"],
+        "clover_moe" => vec!["clover"],
+        "inkling2" | "inkling2_loop" => vec!["inkling-2-mini", "inkling-poly"],
+        "gemma4" => vec!["gemma4"],
+        "glm5-next" | "glm5next" | "glm_moe_dsa" => vec!["glm"],
+        "deepseek4" | "deepseek_v2" => vec!["deepseek"],
+        "lfm2moe" => vec!["lfm25"],
+        "flint" => vec!["flint"],
+        "kolibri1" => vec!["kolibri", "minicpmv"],
+        "laguna" => vec!["groot"],
+        "hy_v4_flash" | "hy4flash" | "hy4-flash" => vec!["hy4-flash"],
+        "bailing_moe_v3" | "ling32" => vec!["ling-3.2-air"],
+        _ => Vec::new(),
+    }
 }
 
-/// `POST /api/native/hub/check`
-pub async fn inspect_hub(body: &Value, hardware: &Value) -> Result<Value> {
-    let repo_raw = body
-        .get("repo")
-        .and_then(|v| v.as_str())
-        .context("Missing Hugging Face repository.")?;
-    let repo = validate_repo_id(repo_raw)?;
-    let rev = body
-        .get("revision")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("main");
-    let token = body.get("token").and_then(|v| v.as_str());
+fn direct_poly_family_for_arch(arch: &str) -> Option<&'static str> {
+    if arch == "nemochonk" {
+        return Some("nemochonk");
+    }
+    poly_arch_spec(arch).map(|s| s.family)
+}
 
-    let primary_path = if let Some(p) = body.get("path").and_then(|v| v.as_str()) {
-        validate_hub_rel_path(p)?
-    } else if let Some(arr) = body.get("files").and_then(|v| v.as_array()) {
-        let first = arr
-            .first()
-            .and_then(|x| {
-                x.as_str()
-                    .or_else(|| x.get("path").and_then(|p| p.as_str()))
-            })
-            .context("Choose a GGUF file to inspect.")?;
-        validate_hub_rel_path(first)?
-    } else {
-        bail!("Choose a GGUF file to inspect.");
-    };
+#[derive(Debug, Clone)]
+pub struct ResolvedHubInspection {
+    pub file: HubFileSet,
+    pub projector: Option<HubProjector>,
+    pub restricted: bool,
+    pub status: String,
+    pub family: Option<String>,
+    pub model: Option<String>,
+    pub arch: Option<String>,
+    pub extra: u64,
+}
 
-    let total_bytes = body
-        .get("totalBytes")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
+fn find_catalog_poly_match(
+    catalog: Option<&Value>,
+    repo: &str,
+    file: &HubFileSet,
+    projectors: &[HubProjector],
+) -> Option<(String, String, String, Option<String>, Option<HubProjector>)> {
+    let families = catalog?.get("families")?.as_array()?;
+    for fam in families {
+        let fam_id = fam.get("family").and_then(Value::as_str)?;
+        let fam_avail = fam.get("available").and_then(Value::as_bool) != Some(false);
+        let Some(sizes) = fam.get("sizes").and_then(Value::as_array) else {
+            continue;
+        };
+        for ver in sizes {
+            if ver.get("polyEngine").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let Some(src) = ver.get("polyHub") else {
+                continue;
+            };
+            let src_repo = src.get("repo").and_then(Value::as_str).unwrap_or("");
+            let src_arch = src.get("arch").and_then(Value::as_str).map(String::from);
+            let by_digest = src_arch.as_deref() == Some("nemochonk");
+            if !by_digest && !src_repo.eq_ignore_ascii_case(repo) {
+                continue;
+            }
+            let Some(sibs) = src.get("siblings").and_then(Value::as_array) else {
+                continue;
+            };
+            if sibs.len() != file.parts.len() {
+                continue;
+            }
+            let mut entries = Vec::with_capacity(sibs.len());
+            for s in sibs {
+                let p = s.get("rfilename").and_then(Value::as_str).unwrap_or("");
+                let sz = s
+                    .get("size")
+                    .and_then(Value::as_u64)
+                    .or_else(|| s.get("lfs").and_then(|l| l.get("size")).and_then(Value::as_u64))
+                    .unwrap_or(0);
+                let h = s
+                    .get("lfs")
+                    .and_then(|l| l.get("sha256").or_else(|| l.get("oid")))
+                    .and_then(Value::as_str)
+                    .map(|x| x.to_ascii_lowercase());
+                entries.push((p.to_string(), sz, h));
+            }
+            let (expected_sets, _) = group_repo_files(&entries);
+            let Some(exp) = expected_sets.first() else {
+                continue;
+            };
+            if exp.parts.len() != file.parts.len() {
+                continue;
+            }
+            let all_match = exp.parts.iter().zip(file.parts.iter()).all(|(ep, fp)| {
+                (by_digest || ep.path == fp.path)
+                    && ep.bytes == fp.bytes
+                    && ep.hash.is_some()
+                    && ep.hash == fp.hash
+            });
+            if !all_match {
+                continue;
+            }
+            let needs_newer = ver
+                .get("needsNewerEngine")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let offered = ver.get("offered").and_then(Value::as_bool) != Some(false);
+            let status = if !fam_avail || needs_newer || !offered {
+                "unsupported"
+            } else {
+                "verified"
+            };
+            let model = ver
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let mut matched_proj = None;
+            if ver.get("imagesCapable").and_then(Value::as_bool) != Some(false)
+                && ver.get("images").and_then(Value::as_bool) != Some(false)
+            {
+                if let Some(p) = src.get("projector") {
+                    let p_sz = p
+                        .get("size")
+                        .and_then(Value::as_u64)
+                        .or_else(|| p.get("lfs").and_then(|l| l.get("size")).and_then(Value::as_u64))
+                        .unwrap_or(0);
+                    let p_hash = p
+                        .get("lfs")
+                        .and_then(|l| l.get("sha256").or_else(|| l.get("oid")))
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_ascii_lowercase());
+                    if let Some(h) = p_hash {
+                        matched_proj = projectors
+                            .iter()
+                            .find(|rp| rp.hash == h && rp.bytes == p_sz)
+                            .cloned();
+                    }
+                }
+            }
+            return Some((status.to_string(), fam_id.to_string(), model, src_arch, matched_proj));
+        }
+    }
+    None
+}
 
+async fn probe_first_64k(
+    repo: &str,
+    revision: &str,
+    part: &HubPart,
+    token: Option<&str>,
+) -> Result<Vec<u8>> {
+    let want = (part.bytes.min(65536)) as usize;
+    let want = if want == 0 { 65536 } else { want };
     let base = hf_base_url();
-    let encoded_path = primary_path
+    let encoded_path = part
+        .path
         .split('/')
         .map(|s| urlencoding::encode(s).into_owned())
         .collect::<Vec<_>>()
         .join("/");
     let url = format!(
         "{base}/{repo}/resolve/{}/{encoded_path}",
-        urlencoding::encode(rev)
+        urlencoding::encode(revision)
     );
-    let client = build_hf_client(25)?;
-    let mut req = client.get(&url).header(RANGE, "bytes=0-65535");
+
+    let client = build_hf_client(20)?;
+    let mut req = client
+        .get(&url)
+        .header(ACCEPT_ENCODING, "identity")
+        .header(RANGE, format!("bytes=0-{}", want - 1));
     if let Some(auth) = auth_header(token) {
         req = req.header(AUTHORIZATION, auth);
     }
-    let resp = req.send().await.context("Failed to probe GGUF header")?;
-    if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
-        bail!("Access denied while probing GGUF header (token required).");
+    let resp = req.send().await.context("Failed to probe GGUF header.")?;
+    let status = resp.status().as_u16();
+    if status == 401 || status == 403 {
+        bail!("{ACCESS_ERROR}");
     }
-    if !resp.status().is_success() {
-        bail!("Failed to read GGUF header (HTTP {}).", resp.status().as_u16());
+    if !matches!(status, 200 | 206) {
+        bail!("{DOWNLOAD_ERROR}");
+    }
+    if status == 206 && part.bytes > 0 {
+        if let Some(cr) = resp.headers().get(CONTENT_RANGE).and_then(|h| h.to_str().ok()) {
+            let expected = format!("bytes 0-{}/{}", want - 1, part.bytes);
+            if cr != expected {
+                bail!("{CHANGED_ERROR}");
+            }
+        }
     }
 
-    let content_total = resp
-        .headers()
-        .get(CONTENT_RANGE)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.rsplit('/').next())
-        .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(total_bytes);
-    let effective_bytes = if total_bytes > 0 {
-        total_bytes
+    // Stream ONLY up to `want` bytes so a CDN ignoring Range never pulls gigabytes into RAM.
+    let mut buf = Vec::with_capacity(want);
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.context("Stream interrupted while probing model header.")?;
+        let remaining = want - buf.len();
+        if chunk.len() >= remaining {
+            buf.extend_from_slice(&chunk[..remaining]);
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    if buf.len() < 16 {
+        bail!("{DOWNLOAD_ERROR}");
+    }
+    Ok(buf)
+}
+
+pub async fn resolve_hub_file_inspection(
+    repo_raw: &str,
+    revision: Option<&str>,
+    path_raw: &str,
+    token: Option<&str>,
+    catalog: Option<&Value>,
+    fresh: bool,
+) -> Result<ResolvedHubInspection> {
+    let repo = validate_repo_id(repo_raw)?;
+    let path = validate_hub_rel_path(path_raw)?;
+    let wanted_rev = revision
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut listing = if !fresh {
+        get_cached_listing(&repo, token)
     } else {
-        content_total
+        None
     };
+    if listing.is_none() {
+        listing = Some(fetch_hub_listing_inner(&repo, wanted_rev, token).await?);
+    }
+    let mut listing = listing.unwrap();
+    if let Some(wrev) = wanted_rev {
+        if wrev != "main" && listing.revision != wrev && is_hex40(wrev) {
+            listing = fetch_hub_listing_inner(&repo, Some(wrev), token).await?;
+        }
+    }
 
-    let bytes = resp.bytes().await.context("Failed reading GGUF header slice")?;
-    let slice = if bytes.len() > 65536 {
-        &bytes[..65536]
-    } else {
-        &bytes[..]
-    };
-    let (version, n_tensors, meta) = parse_gguf_header_slice(slice)?;
+    let file = listing
+        .files
+        .iter()
+        .find(|f| f.path == path || f.name == path)
+        .cloned()
+        .context(CHANGED_ERROR)?;
 
-    let arch = meta
-        .get("general.architecture")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let gtype = meta
-        .get("general.type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("model");
-
-    let (compatible, family, family_title, reason) = if gtype != "model" {
-        (
-            false,
-            None,
-            None,
-            Some(format!("This GGUF is a {gtype}, not a runnable language model.")),
-        )
-    } else if arch.is_empty() {
-        (
-            false,
-            None,
-            None,
-            Some("Could not read general.architecture from GGUF header.".to_string()),
-        )
-    } else if let Some((fam, title)) = map_arch_support(&arch) {
-        (true, Some(fam), Some(title), None)
-    } else {
-        (
-            false,
-            None,
-            None,
-            Some(format!(
-                "Architecture '{arch}' is not supported by PolyStrata engines."
-            )),
-        )
-    };
-
-    let ctx_key = format!("{arch}.context_length");
-    let block_key = format!("{arch}.block_count");
-    let context_length = meta
-        .get(&ctx_key)
-        .and_then(|v| v.as_u64())
-        .unwrap_or(32768);
-    let layer_count = meta.get(&block_key).and_then(|v| v.as_u64());
-    let model_name = meta
-        .get("general.name")
-        .and_then(|v| v.as_str())
-        .map(String::from)
-        .unwrap_or_else(|| {
-            primary_path
-                .rsplit('/')
-                .next()
-                .unwrap_or(&primary_path)
-                .trim_end_matches(".gguf")
-                .to_string()
+    // 1. Catalog polyHub exact digest match (highest trust).
+    if let Some((status, family, model, arch, projector)) =
+        find_catalog_poly_match(catalog, &repo, &file, &listing.projectors)
+    {
+        return Ok(ResolvedHubInspection {
+            file,
+            projector,
+            restricted: listing.restricted,
+            status,
+            family: Some(family),
+            model: Some(model),
+            arch,
+            extra: 0,
         });
+    }
 
-    let vram_gb = hardware
-        .get("accelerator")
-        .and_then(|a| a.get("vramGb"))
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    let ram_gb = hardware
-        .get("memory")
-        .and_then(|m| m.get("totalGb"))
-        .and_then(|v| v.as_f64())
-        .unwrap_or(16.0);
-    let model_gb = effective_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    let fits_vram = vram_gb > 0.0 && model_gb > 0.0 && (model_gb + 1.5) <= vram_gb;
-    let fits_hybrid = model_gb <= (vram_gb + ram_gb * 0.75);
-    let recommended_mode = if fits_vram {
-        "gpu"
-    } else if fits_hybrid {
-        "hybrid"
-    } else if model_gb <= ram_gb * 1.5 {
-        "mmap"
-    } else {
-        "too_large"
+    // 2. Bundled hub-pins.json exact digest + size match.
+    let pins = load_hub_pins();
+    let pin = pins.iter().find(|row| {
+        row.parts.len() == file.count
+            && row
+                .parts
+                .iter()
+                .zip(file.parts.iter())
+                .all(|((h, sz), fp)| fp.bytes == *sz && fp.hash.as_deref() == Some(h.as_str()))
+    });
+
+    let available_families: Vec<&Value> = catalog
+        .and_then(|c| c.get("families"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|f| {
+                    f.get("available").and_then(Value::as_bool) != Some(false)
+                        && f.get("sizes")
+                            .and_then(Value::as_array)
+                            .map(|s| !s.is_empty())
+                            .unwrap_or(false)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let find_cat_ver = |fam: &str, mdl: &str| -> Option<&Value> {
+        available_families
+            .iter()
+            .find(|f| f.get("family").and_then(Value::as_str) == Some(fam))
+            .and_then(|f| f.get("sizes").and_then(Value::as_array))
+            .and_then(|sizes| {
+                sizes
+                    .iter()
+                    .find(|v| v.get("model").and_then(Value::as_str) == Some(mdl))
+            })
     };
 
-    Ok(json!({
-        "ok": true,
-        "compatible": compatible,
-        "reason": reason,
-        "repo": repo,
-        "revision": rev,
-        "path": primary_path,
-        "ggufVersion": version,
-        "tensorCount": n_tensors,
-        "architecture": if arch.is_empty() { Value::Null } else { json!(arch) },
-        "family": family,
-        "familyTitle": family_title,
-        "name": model_name,
-        "quant": extract_quant_tag(&primary_path),
-        "contextLength": context_length,
-        "layerCount": layer_count,
-        "totalBytes": effective_bytes,
-        "totalGb": round_f64(effective_bytes as f64 / 1e9, 2),
-        "fit": {
-            "fitsVram": fits_vram,
-            "fitsHybrid": fits_hybrid,
-            "recommendedMode": recommended_mode,
-            "vramGb": round_f64(vram_gb, 1),
-            "ramGb": round_f64(ram_gb, 1),
-        },
-    }))
+    let mut status = "unknown".to_string();
+    let mut family: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut arch: Option<String> = None;
+    let mut extra = 0u64;
+
+    if let Some(p) = pin {
+        family = Some(p.family.clone());
+        model = Some(p.model.clone());
+        extra = p.extra;
+        if p.companion {
+            status = "companion".to_string();
+        } else if catalog.is_none() {
+            status = "verified".to_string();
+        } else if let Some(v) = find_cat_ver(&p.family, &p.model) {
+            let needs_newer = v
+                .get("needsNewerEngine")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let offered = v.get("offered").and_then(Value::as_bool) != Some(false);
+            let q4_ok = v
+                .get("qwen4")
+                .and_then(|q| q.get("engine_exists"))
+                .and_then(Value::as_bool)
+                != Some(false);
+            let ling_ok = v
+                .get("ling32")
+                .and_then(|l| l.get("engine_exists"))
+                .and_then(Value::as_bool)
+                != Some(false);
+            status = if !needs_newer && offered && q4_ok && ling_ok {
+                "verified".to_string()
+            } else {
+                "unsupported".to_string()
+            };
+        } else {
+            status = "unsupported".to_string();
+        }
+    } else {
+        // 3. Probe first 64 KiB of shard 0 via HTTP Range.
+        let prefix = probe_first_64k(&repo, &listing.revision, &file.parts[0], token).await?;
+        if file.path.to_ascii_lowercase().ends_with(".gguf") {
+            match parse_gguf_header_slice(&prefix) {
+                Ok((_, _, meta)) => {
+                    let gtype = meta
+                        .get("general.type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("model");
+                    let detected_arch = meta
+                        .get("general.architecture")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if gtype != "model" {
+                        status = "unsupported".to_string();
+                    } else if !detected_arch.is_empty() {
+                        arch = Some(detected_arch.to_string());
+                        let candidates = hub_arch_candidates(detected_arch, &meta);
+                        let direct_fam = direct_poly_family_for_arch(detected_arch);
+                        let mut picked_fam = candidates
+                            .iter()
+                            .find(|cid| {
+                                available_families.iter().any(|f| {
+                                    f.get("family").and_then(Value::as_str) == Some(**cid)
+                                })
+                            })
+                            .copied();
+                        let poly_ready = catalog.is_none()
+                            || available_families.iter().any(|f| {
+                                f.get("sizes")
+                                    .and_then(Value::as_array)
+                                    .map(|s| {
+                                        s.iter().any(|v| {
+                                            v.get("polyEngine").and_then(Value::as_bool)
+                                                == Some(true)
+                                        })
+                                    })
+                                    .unwrap_or(false)
+                            });
+                        if picked_fam.is_none() && poly_ready {
+                            picked_fam = direct_fam.or_else(|| candidates.first().copied());
+                        }
+                        family = picked_fam.map(String::from);
+
+                        // Size-only layout match against pins if architecture agrees.
+                        let layout = pins.iter().find(|row| {
+                            row.parts.len() == file.count
+                                && row
+                                    .parts
+                                    .iter()
+                                    .zip(file.parts.iter())
+                                    .all(|((_, sz), fp)| fp.bytes == *sz)
+                                && candidates.contains(&row.family.as_str())
+                        });
+                        if let Some(lay) = layout {
+                            family = Some(lay.family.clone());
+                            model = Some(lay.model.clone());
+                            extra = lay.extra;
+                        }
+
+                        if detected_arch == "hy_v4_flash" || file.count > 128 {
+                            status = "unsupported".to_string();
+                        } else if family.is_some() {
+                            status = "likely".to_string();
+                        } else if !candidates.is_empty() || direct_fam.is_none() {
+                            status = "unsupported".to_string();
+                        }
+                    } else {
+                        status = "unknown".to_string();
+                    }
+                }
+                Err(_) => {
+                    status = "unsupported".to_string();
+                }
+            }
+        } else if prefix.starts_with(b"STRATA") {
+            status = "likely".to_string();
+        } else {
+            status = "unsupported".to_string();
+        }
+    }
+
+    // Match companion vision projector if the repo provides one and it aligns with pins.
+    let mut matched_proj: Option<HubProjector> = None;
+    if matches!(status.as_str(), "verified" | "likely") && !listing.projectors.is_empty() {
+        let mut matches: Vec<HubProjector> = Vec::new();
+        let wanted_ext = file.path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let pin_iter: Vec<&HubPinRow> = if let Some(p) = pin {
+            vec![p]
+        } else if let Some(ref fam) = family {
+            pins.iter()
+                .filter(|r| {
+                    r.family == *fam
+                        && model.as_deref().map(|m| r.model == m).unwrap_or(true)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut seen_hashes = HashSet::new();
+        for prow in pin_iter {
+            for (phash, pbytes, pname) in &prow.projectors {
+                let pext = pname.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                if pext != wanted_ext {
+                    continue;
+                }
+                if let Some(rp) = listing
+                    .projectors
+                    .iter()
+                    .find(|x| x.hash == *phash && x.bytes == *pbytes)
+                {
+                    if seen_hashes.insert(rp.hash.clone()) {
+                        matches.push(rp.clone());
+                    }
+                }
+            }
+        }
+        if matches.len() == 1 {
+            matched_proj = matches.into_iter().next();
+        }
+    }
+
+    Ok(ResolvedHubInspection {
+        file,
+        projector: matched_proj,
+        restricted: listing.restricted,
+        status,
+        family,
+        model,
+        arch,
+        extra,
+    })
+}
+
+/// `POST /api/native/hub/check`
+/// Returns the exact `Check` contract expected by `app/host/src/lib/hub-fit.ts`:
+/// `{ status: 'verified'|'likely'|'unknown'|'unsupported'|'companion', family?, model?, projectorBytes?, extra?, arch? }`.
+pub async fn inspect_hub(body: &Value, catalog: Option<&Value>) -> Result<Value> {
+    let repo_raw = body
+        .get("repo")
+        .and_then(Value::as_str)
+        .context("Missing Hugging Face repository.")?;
+    let rev = body.get("revision").and_then(Value::as_str);
+    let token = body.get("token").and_then(Value::as_str);
+    let primary_path = if let Some(p) = body.get("path").and_then(Value::as_str) {
+        p.to_string()
+    } else if let Some(arr) = body.get("files").and_then(Value::as_array) {
+        arr.first()
+            .and_then(|x| {
+                x.as_str()
+                    .or_else(|| x.get("path").and_then(Value::as_str))
+            })
+            .context("Choose a GGUF file to inspect.")?
+            .to_string()
+    } else {
+        bail!("Choose a GGUF file to inspect.");
+    };
+
+    let inspected =
+        resolve_hub_file_inspection(repo_raw, rev, &primary_path, token, catalog, false).await?;
+
+    let mut out = json!({
+        "status": inspected.status,
+        "extra": inspected.extra,
+    });
+    if let Some(fam) = inspected.family {
+        out["family"] = json!(fam);
+    }
+    if let Some(mdl) = inspected.model {
+        out["model"] = json!(mdl);
+    }
+    if let Some(arch) = inspected.arch {
+        out["arch"] = json!(arch);
+    }
+    if let Some(proj) = inspected.projector {
+        out["projectorBytes"] = json!(proj.bytes);
+    }
+    Ok(out)
 }
 
 // ============================================================================
@@ -818,8 +1493,13 @@ pub struct HubTransferRecord {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_label: Option<String>,
+    #[serde(default)]
+    pub restricted: bool,
     pub target_dir: String,
-    pub state: String, // "queued" | "downloading" | "preparing" | "paused" | "done" | "error"
+    /// `"queued" | "checking" | "downloading" | "waiting" | "preparing" | "paused" | "done" | "error"`
+    pub state: String,
+    #[serde(default)]
+    pub current_file: String,
     pub total_bytes: u64,
     pub downloaded_bytes: u64,
     #[serde(default)]
@@ -835,6 +1515,7 @@ pub struct HubTransferRecord {
 
 pub type HubPrepareCallback =
     Arc<dyn Fn(HubTransferRecord) -> Result<Value> + Send + Sync + 'static>;
+pub type HubStateChangeCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
 struct HubTransferInner {
     active: Option<HubTransferRecord>,
@@ -850,6 +1531,7 @@ pub struct HubTransferManager {
     models_root: Arc<dyn Fn() -> PathBuf + Send + Sync>,
     hub: EventHub,
     prepare_cb: Mutex<Option<HubPrepareCallback>>,
+    on_change_cb: Mutex<Option<HubStateChangeCallback>>,
     inner: Mutex<HubTransferInner>,
 }
 
@@ -869,7 +1551,10 @@ impl HubTransferManager {
             None
         };
         if let Some(ref mut act) = active {
-            if act.state == "downloading" || act.state == "preparing" {
+            if matches!(
+                act.state.as_str(),
+                "checking" | "downloading" | "waiting" | "preparing"
+            ) {
                 act.state = "paused".to_string();
                 act.speed_bps = 0;
                 act.eta_sec = None;
@@ -888,6 +1573,7 @@ impl HubTransferManager {
             models_root,
             hub,
             prepare_cb: Mutex::new(None),
+            on_change_cb: Mutex::new(None),
             inner: Mutex::new(HubTransferInner {
                 active,
                 queue,
@@ -902,6 +1588,10 @@ impl HubTransferManager {
 
     pub fn set_prepare_callback(&self, cb: HubPrepareCallback) {
         *self.prepare_cb.lock() = Some(cb);
+    }
+
+    pub fn set_on_change_callback(&self, cb: HubStateChangeCallback) {
+        *self.on_change_cb.lock() = Some(cb);
     }
 
     fn persist_locked(&self, inner: &HubTransferInner) {
@@ -920,51 +1610,108 @@ impl HubTransferManager {
         }
     }
 
+    /// Format the flat `NativeState['hubTransfer']` view expected by `ModelManager.tsx` & `native.ts`.
+    fn public_state_locked(inner: &HubTransferInner) -> Option<Value> {
+        let act = inner.active.as_ref()?;
+        let phase = match act.state.as_str() {
+            "checking" => "checking",
+            "downloading" => "downloading",
+            "waiting" | "preparing" => "waiting",
+            "paused" | "error" => "paused",
+            _ => "downloading",
+        };
+        let cur_file = if !act.current_file.is_empty() {
+            act.current_file.clone()
+        } else {
+            act.files
+                .iter()
+                .find(|f| !f.done)
+                .or_else(|| act.files.first())
+                .map(|f| f.name.clone())
+                .unwrap_or_default()
+        };
+        let queue: Vec<Value> = inner
+            .queue
+            .iter()
+            .map(|q| {
+                json!({
+                    "id": q.id,
+                    "repo": q.repo,
+                    "path": q.pack_key,
+                    "revision": q.revision,
+                    "restricted": q.restricted,
+                })
+            })
+            .collect();
+        let mut obj = json!({
+            "id": act.id,
+            "phase": phase,
+            "repo": act.repo,
+            "path": act.pack_key,
+            "bytes": act.downloaded_bytes,
+            "total": act.total_bytes,
+            "file": cur_file,
+            "restricted": act.restricted,
+            "queue": queue,
+        });
+        if let Some(ref err) = act.error {
+            if !err.is_empty() {
+                obj["error"] = json!(err);
+            }
+        }
+        Some(obj)
+    }
+
     pub fn state(&self) -> Option<Value> {
         let guard = self.inner.lock();
-        if guard.active.is_none() && guard.queue.is_empty() {
-            return None;
-        }
-        Some(json!({
-            "active": guard.active,
-            "queue": guard.queue,
-        }))
+        Self::public_state_locked(&guard)
     }
 
     pub fn state_or_empty(&self) -> Value {
-        let guard = self.inner.lock();
-        json!({
-            "active": guard.active,
-            "queue": guard.queue,
-        })
+        self.state().unwrap_or(Value::Null)
     }
 
-    fn emit_progress(&self, payload: Value) {
-        self.hub.send("download", payload);
+    fn notify_ui(&self) {
+        let st = self.state_or_empty();
+        self.hub.send("download", st);
+        if let Some(cb) = self.on_change_cb.lock().clone() {
+            cb();
+        }
     }
 
-    pub async fn start(self: &Arc<Self>, args: &Value) -> Result<Value> {
+    pub async fn start(self: &Arc<Self>, args: &Value, catalog: Option<&Value>) -> Result<Value> {
         let repo_raw = args
             .get("repo")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .context("Choose a Hugging Face repository.")?;
         let repo = validate_repo_id(repo_raw)?;
-        let revision = args
+        let requested_rev = args
             .get("revision")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("main")
-            .to_string();
+            .filter(|s| !s.is_empty());
         let token = args
             .get("token")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
 
         let mut files: Vec<HubTransferFile> = Vec::new();
-        if let Some(arr) = args.get("files").and_then(|v| v.as_array()) {
+        let mut resolved_rev = requested_rev.unwrap_or("main").to_string();
+        let mut restricted = token.is_some();
+        let mut family = args
+            .get("family")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let mut model = args.get("model").and_then(Value::as_str).map(String::from);
+        let mut pack_key = args
+            .get("path")
+            .or_else(|| args.get("packKey"))
+            .and_then(Value::as_str)
+            .map(String::from);
+
+        if let Some(arr) = args.get("files").and_then(Value::as_array) {
             for item in arr {
                 let p = item
                     .as_str()
@@ -972,17 +1719,18 @@ impl HubTransferManager {
                     .or_else(|| {
                         item.get("path")
                             .or_else(|| item.get("rfilename"))
-                            .and_then(|v| v.as_str())
+                            .and_then(Value::as_str)
                             .map(String::from)
                     })
                     .context("Missing file path in transfer request.")?;
                 let clean = validate_hub_rel_path(&p)?;
                 let fname = clean.rsplit('/').next().unwrap_or(&clean).to_string();
-                let size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                let size = item.get("size").and_then(Value::as_u64).unwrap_or(0);
                 let sha256 = item
                     .get("sha256")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| s.len() == 64)
+                    .or_else(|| item.get("hash"))
+                    .and_then(Value::as_str)
+                    .filter(|s| is_hex64(s))
                     .map(|s| s.to_ascii_lowercase());
                 files.push(HubTransferFile {
                     path: clean,
@@ -993,58 +1741,69 @@ impl HubTransferManager {
                     done: false,
                 });
             }
-        } else if let Some(single) = args.get("path").and_then(|v| v.as_str()) {
-            let clean = validate_hub_rel_path(single)?;
-            let fname = clean.rsplit('/').next().unwrap_or(&clean).to_string();
-            let size = args.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-            let sha256 = args
-                .get("sha256")
-                .and_then(|v| v.as_str())
-                .filter(|s| s.len() == 64)
-                .map(|s| s.to_ascii_lowercase());
-            files.push(HubTransferFile {
-                path: clean,
-                name: fname,
-                size,
-                downloaded: 0,
-                sha256,
-                done: false,
-            });
-        }
-
-        if files.is_empty() {
-            // Auto-resolve pack from hub_files when only `packKey` or `repo` was passed
-            let listing = hub_files(&repo, Some(&revision), token.as_deref()).await?;
-            let wanted_key = args.get("packKey").and_then(|v| v.as_str());
-            let packs = listing
-                .get("packs")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let chosen = if let Some(wk) = wanted_key {
-                packs
-                    .into_iter()
-                    .find(|p| p.get("key").and_then(|v| v.as_str()) == Some(wk))
-            } else if packs.len() == 1 {
-                packs.into_iter().next()
+        } else {
+            // Normal ModelManager.tsx flow: `{ repo, revision, path, token }` -> resolve ALL shards,
+            // exact sizes, LFS SHA-256 digests, family/model metadata, and any companion projector!
+            let target_path = if let Some(ref p) = pack_key {
+                validate_hub_rel_path(p)?
             } else {
-                None
+                let listing = fetch_hub_listing_inner(&repo, requested_rev, token.as_deref()).await?;
+                resolved_rev = listing.revision.clone();
+                restricted = restricted || listing.restricted;
+                if listing.files.len() == 1 {
+                    listing.files[0].path.clone()
+                } else {
+                    bail!("Select a model file to download.");
+                }
+            };
+
+            let inspected = resolve_hub_file_inspection(
+                &repo,
+                Some(&resolved_rev),
+                &target_path,
+                token.as_deref(),
+                catalog,
+                false,
+            )
+            .await?;
+
+            if matches!(inspected.status.as_str(), "unsupported" | "companion") {
+                bail!("{INCOMPATIBLE_ERROR}");
             }
-            .context("Select a GGUF file pack to download.")?;
-            if let Some(farr) = chosen.get("files").and_then(|v| v.as_array()) {
-                for item in farr {
-                    let p = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                    let clean = validate_hub_rel_path(p)?;
-                    let fname = clean.rsplit('/').next().unwrap_or(&clean).to_string();
+            if let Some(cached) = get_cached_listing(&repo, token.as_deref()) {
+                if resolved_rev == "main" || !is_hex40(&resolved_rev) {
+                    resolved_rev = cached.revision;
+                }
+            }
+            restricted = restricted || inspected.restricted;
+            if family.is_none() {
+                family = inspected.family;
+            }
+            if model.is_none() {
+                model = inspected.model;
+            }
+            pack_key = Some(inspected.file.path.clone());
+
+            for part in &inspected.file.parts {
+                let fname = part.path.rsplit('/').next().unwrap_or(&part.path).to_string();
+                files.push(HubTransferFile {
+                    path: part.path.clone(),
+                    name: fname,
+                    size: part.bytes,
+                    downloaded: 0,
+                    sha256: part.hash.clone(),
+                    done: false,
+                });
+            }
+            if let Some(proj) = inspected.projector {
+                let fname = proj.path.rsplit('/').next().unwrap_or(&proj.path).to_string();
+                if !files.iter().any(|f| f.name == fname) {
                     files.push(HubTransferFile {
-                        path: clean,
+                        path: proj.path,
                         name: fname,
-                        size: item.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+                        size: proj.bytes,
                         downloaded: 0,
-                        sha256: item
-                            .get("sha256")
-                            .and_then(|v| v.as_str())
-                            .map(String::from),
+                        sha256: Some(proj.hash),
                         done: false,
                     });
                 }
@@ -1052,16 +1811,12 @@ impl HubTransferManager {
         }
 
         if files.is_empty() {
-            bail!("No GGUF files selected for download.");
+            bail!("No GGUF or .strata files selected for download.");
         }
 
-        let pack_key = args
-            .get("packKey")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_else(|| files[0].path.clone());
+        let pack_key = pack_key.unwrap_or_else(|| files[0].path.clone());
         let mut dir_hasher = Sha256::new();
-        dir_hasher.update(format!("{repo}:{revision}:{pack_key}").as_bytes());
+        dir_hasher.update(format!("{repo}:{resolved_rev}:{pack_key}").as_bytes());
         let folder_tag = format!("hf-{}", &hex::encode(dir_hasher.finalize())[..12]);
         let target_dir = (self.models_root)().join(&folder_tag);
         fs::create_dir_all(&target_dir)?;
@@ -1092,30 +1847,47 @@ impl HubTransferManager {
         let total_bytes: u64 = files.iter().map(|f| f.size).sum();
         let now = now_iso();
         let id = uid("hub");
+        let first_name = files[0].name.clone();
         let label = args
             .get("label")
             .or_else(|| args.get("custom_label"))
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .map(String::from)
-            .unwrap_or_else(|| format!("{repo} ({})", files[0].name));
+            .unwrap_or_else(|| {
+                let repo_short = repo
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&repo)
+                    .trim_end_matches("-GGUF")
+                    .trim_end_matches("-gguf");
+                let stem = first_name
+                    .trim_end_matches(".gguf")
+                    .trim_end_matches(".GGUF")
+                    .trim_end_matches(".strata")
+                    .trim_end_matches(".STRATA");
+                if stem.is_empty() {
+                    repo_short.to_string()
+                } else {
+                    stem.to_string()
+                }
+            });
 
         let mut record = HubTransferRecord {
             id: id.clone(),
             repo: repo.clone(),
-            revision,
+            revision: resolved_rev,
             pack_key: pack_key.clone(),
             label,
-            family: args
-                .get("family")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            model: args.get("model").and_then(|v| v.as_str()).map(String::from),
+            family,
+            model,
             custom_label: args
                 .get("custom_label")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .map(String::from),
+            restricted,
             target_dir: target_dir.to_string_lossy().to_string(),
             state: "queued".to_string(),
+            current_file: first_name,
             total_bytes,
             downloaded_bytes: downloaded_total,
             speed_bps: 0,
@@ -1139,7 +1911,7 @@ impl HubTransferManager {
                 .iter()
                 .any(|q| q.repo == repo && q.pack_key == pack_key);
             if duplicate_active || duplicate_queued {
-                bail!("This model pack is already in the download queue.");
+                return Ok(Self::public_state_locked(&guard).unwrap_or(Value::Null));
             }
             if let Some(tok) = token {
                 guard.tokens.insert(id.clone(), tok);
@@ -1160,9 +1932,8 @@ impl HubTransferManager {
         if should_launch {
             self.spawn_worker();
         }
-        let st = self.state_or_empty();
-        self.emit_progress(st.clone());
-        Ok(st)
+        self.notify_ui();
+        Ok(self.state_or_empty())
     }
 
     pub fn pause(&self) -> Result<Value> {
@@ -1170,7 +1941,7 @@ impl HubTransferManager {
         let Some(ref mut act) = guard.active else {
             bail!("No active download to pause.");
         };
-        if act.state == "downloading" {
+        if matches!(act.state.as_str(), "checking" | "downloading" | "waiting") {
             act.state = "paused".to_string();
             act.speed_bps = 0;
             act.eta_sec = None;
@@ -1181,9 +1952,8 @@ impl HubTransferManager {
             self.persist_locked(&guard);
         }
         drop(guard);
-        let st = self.state_or_empty();
-        self.emit_progress(st.clone());
-        Ok(st)
+        self.notify_ui();
+        Ok(self.state_or_empty())
     }
 
     pub fn resume(self: &Arc<Self>, token: Option<&str>) -> Result<Value> {
@@ -1212,9 +1982,8 @@ impl HubTransferManager {
         if should_launch {
             self.spawn_worker();
         }
-        let st = self.state_or_empty();
-        self.emit_progress(st.clone());
-        Ok(st)
+        self.notify_ui();
+        Ok(self.state_or_empty())
     }
 
     pub fn discard(self: &Arc<Self>) -> Result<Value> {
@@ -1243,7 +2012,6 @@ impl HubTransferManager {
             self.persist_locked(&guard);
         }
 
-        // Remove `.part` files and clean up staging directory if empty.
         if discarded_dir.is_dir() {
             if let Ok(entries) = fs::read_dir(&discarded_dir) {
                 for ent in entries.flatten() {
@@ -1262,9 +2030,8 @@ impl HubTransferManager {
         if should_launch_next {
             self.spawn_worker();
         }
-        let st = self.state_or_empty();
-        self.emit_progress(st.clone());
-        Ok(st)
+        self.notify_ui();
+        Ok(self.state_or_empty())
     }
 
     pub fn dequeue(&self, id: &str) -> Result<Value> {
@@ -1277,16 +2044,15 @@ impl HubTransferManager {
         guard.tokens.remove(id);
         self.persist_locked(&guard);
         drop(guard);
-        let st = self.state_or_empty();
-        self.emit_progress(st.clone());
-        Ok(st)
+        self.notify_ui();
+        Ok(self.state_or_empty())
     }
 
     pub async fn close(&self) {
         let notify = {
             let mut guard = self.inner.lock();
             if let Some(ref mut act) = guard.active {
-                if act.state == "downloading" {
+                if matches!(act.state.as_str(), "checking" | "downloading" | "waiting") {
                     act.state = "paused".to_string();
                     act.speed_bps = 0;
                     act.eta_sec = None;
@@ -1325,7 +2091,9 @@ impl HubTransferManager {
                     (act.clone(), tok, c.clone(), guard.done_notify.clone())
                 };
 
-                let outcome = mgr.run_single_transfer(&record, token.as_deref(), &cancel).await;
+                let outcome = mgr
+                    .run_single_transfer(&record, token.as_deref(), &cancel)
+                    .await;
                 done_notify.notify_waiters();
 
                 let mut launch_next = false;
@@ -1337,11 +2105,10 @@ impl HubTransferManager {
                         .map(|a| a.id == record.id)
                         .unwrap_or(false);
                     if !still_same {
-                        // Discard already advanced or cleared `active`.
                         break;
                     }
                     match outcome {
-                        Ok(finished_rec) => {
+                        Ok(_finished_rec) => {
                             guard.tokens.remove(&record.id);
                             guard.cancel = None;
                             if !guard.queue.is_empty() {
@@ -1356,11 +2123,7 @@ impl HubTransferManager {
                             }
                             mgr.persist_locked(&guard);
                             drop(guard);
-                            mgr.emit_progress(json!({
-                                "completed": finished_rec,
-                                "active": mgr.inner.lock().active,
-                                "queue": mgr.inner.lock().queue,
-                            }));
+                            mgr.notify_ui();
                         }
                         Err(err) => {
                             guard.cancel = None;
@@ -1370,7 +2133,7 @@ impl HubTransferManager {
                                     act.speed_bps = 0;
                                     act.eta_sec = None;
                                 } else {
-                                    act.state = "error".to_string();
+                                    act.state = "paused".to_string();
                                     act.error = Some(err.to_string());
                                     act.speed_bps = 0;
                                     act.eta_sec = None;
@@ -1379,7 +2142,7 @@ impl HubTransferManager {
                             }
                             mgr.persist_locked(&guard);
                             drop(guard);
-                            mgr.emit_progress(mgr.state_or_empty());
+                            mgr.notify_ui();
                             break;
                         }
                     }
@@ -1415,6 +2178,16 @@ impl HubTransferManager {
             if cancel.is_cancelled() {
                 bail!("Download paused.");
             }
+            let cur_name = files[idx].name.clone();
+            {
+                let mut guard = self.inner.lock();
+                if let Some(ref mut act) = guard.active {
+                    if act.id == initial.id {
+                        act.current_file = cur_name.clone();
+                    }
+                }
+            }
+
             let final_path = target_dir.join(&files[idx].name);
             let part_path = target_dir.join(format!("{}.part", files[idx].name));
 
@@ -1452,25 +2225,51 @@ impl HubTransferManager {
                 urlencoding::encode(&initial.revision)
             );
 
-            let mut req = client.get(&url).header(USER_AGENT, HF_USER_AGENT);
-            if let Some(ref a) = auth {
-                req = req.header(AUTHORIZATION, a.clone());
-            }
-            if have > 0 {
-                req = req.header(RANGE, format!("bytes={have}-"));
-            }
+            let mut attempt = 0u32;
+            loop {
+                attempt += 1;
+                if cancel.is_cancelled() {
+                    bail!("Download paused.");
+                }
+                let mut req = client
+                    .get(&url)
+                    .header(USER_AGENT, HF_USER_AGENT)
+                    .header(ACCEPT_ENCODING, "identity");
+                if let Some(ref a) = auth {
+                    req = req.header(AUTHORIZATION, a.clone());
+                }
+                if have > 0 {
+                    req = req.header(RANGE, format!("bytes={have}-"));
+                }
 
-            let resp = tokio::select! {
-                _ = cancel.cancelled() => bail!("Download paused."),
-                r = req.send() => r.context("Network error starting Hugging Face file stream")?,
-            };
+                let resp_res = tokio::select! {
+                    _ = cancel.cancelled() => bail!("Download paused."),
+                    r = req.send() => r,
+                };
+                let resp = match resp_res {
+                    Ok(r) => r,
+                    Err(e) if attempt < 4 => {
+                        tokio::time::sleep(Duration::from_secs(attempt as u64)).await;
+                        continue;
+                    }
+                    Err(e) => return Err(e).context("Network error starting Hugging Face file stream"),
+                };
 
-            let status = resp.status().as_u16();
-            if status == 416 && files[idx].size > 0 && have == files[idx].size {
-                // Already fully downloaded in `.part`
-            } else if !resp.status().is_success() {
-                bail!("Hugging Face download failed with HTTP {status}.");
-            } else {
+                let status = resp.status().as_u16();
+                if status == 401 || status == 403 {
+                    bail!("{ACCESS_ERROR}");
+                }
+                if matches!(status, 408 | 429 | 500 | 502 | 503 | 504) && attempt < 4 {
+                    tokio::time::sleep(Duration::from_secs((attempt * 2) as u64)).await;
+                    continue;
+                }
+                if status == 416 && files[idx].size > 0 && have == files[idx].size {
+                    break;
+                }
+                if !resp.status().is_success() {
+                    bail!("Hugging Face download failed with HTTP {status}.");
+                }
+
                 let resumed = status == 206 && have > 0;
                 if !resumed {
                     have = 0;
@@ -1489,6 +2288,7 @@ impl HubTransferManager {
                     .open(&part_path)?;
 
                 let mut stream = resp.bytes_stream();
+                let mut stream_err = None;
                 loop {
                     let next_chunk = tokio::select! {
                         _ = cancel.cancelled() => {
@@ -1500,7 +2300,13 @@ impl HubTransferManager {
                     let Some(chunk_res) = next_chunk else {
                         break;
                     };
-                    let chunk = chunk_res.context("Stream interrupted while downloading GGUF")?;
+                    let chunk = match chunk_res {
+                        Ok(c) => c,
+                        Err(e) => {
+                            stream_err = Some(e);
+                            break;
+                        }
+                    };
                     out.write_all(&chunk)?;
                     have += chunk.len() as u64;
                     files[idx].downloaded = have;
@@ -1522,6 +2328,7 @@ impl HubTransferManager {
                             if let Some(ref mut act) = guard.active {
                                 if act.id == initial.id {
                                     act.files = files.clone();
+                                    act.current_file = cur_name.clone();
                                     act.downloaded_bytes = downloaded_bytes;
                                     act.total_bytes = total_bytes;
                                     act.speed_bps = speed;
@@ -1531,11 +2338,19 @@ impl HubTransferManager {
                                 }
                             }
                         }
-                        self.emit_progress(self.state_or_empty());
+                        self.notify_ui();
                     }
                 }
                 out.flush()?;
+                if let Some(e) = stream_err {
+                    if attempt < 4 {
+                        tokio::time::sleep(Duration::from_secs(attempt as u64)).await;
+                        continue;
+                    }
+                    return Err(e).context("Stream interrupted while downloading GGUF");
+                }
                 out.sync_all()?;
+                break;
             }
 
             if let Some(ref expected_sha) = files[idx].sha256 {
@@ -1586,7 +2401,7 @@ impl HubTransferManager {
                 }
             }
         }
-        self.emit_progress(self.state_or_empty());
+        self.notify_ui();
 
         let cb_opt = self.prepare_cb.lock().clone();
         if let Some(cb) = cb_opt {
@@ -1600,17 +2415,25 @@ impl HubTransferManager {
     }
 }
 
-/// Receipt store tracking Hub-installed custom models (`<data_dir>/hub-receipts.json`).
+// ============================================================================
+// Hub Receipts (`hubReceipts`)
+// ============================================================================
+
+#[derive(Debug)]
 pub struct HubReceipts {
     file: PathBuf,
-    records: Mutex<Map<String, Value>>,
+    records: Mutex<HashMap<String, Value>>,
 }
 
 impl HubReceipts {
     pub fn new(data_dir: &Path) -> Self {
         let file = data_dir.join("hub-receipts.json");
-        let val = read_json_or(&file, json!({}));
-        let map = val.as_object().cloned().unwrap_or_default();
+        let map: HashMap<String, Value> = if file.is_file() {
+            let v = read_json_or(&file, json!({}));
+            serde_json::from_value(v).unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
         Self {
             file,
             records: Mutex::new(map),
@@ -1624,24 +2447,114 @@ impl HubReceipts {
             json!({
                 "repo": transfer.repo,
                 "revision": transfer.revision,
-                "packKey": transfer.pack_key,
                 "targetDir": transfer.target_dir,
+                "files": transfer.files.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
                 "savedAt": now_iso(),
             }),
         );
-        let _ = write_json_atomic(&self.file, &Value::Object(guard.clone()), true);
+        if let Ok(v) = serde_json::to_value(&*guard) {
+            let _ = write_json_atomic(&self.file, &v, true);
+        }
     }
 
-    pub fn remove(&self, model_id: &str) -> Option<Value> {
+    pub fn remove(&self, model_id: &str) {
         let mut guard = self.records.lock();
-        let removed = guard.remove(model_id);
-        if removed.is_some() {
-            let _ = write_json_atomic(&self.file, &Value::Object(guard.clone()), true);
+        if guard.remove(model_id).is_some() {
+            if let Ok(v) = serde_json::to_value(&*guard) {
+                let _ = write_json_atomic(&self.file, &v, true);
+            }
         }
-        removed
     }
 
     pub fn managed_ids(&self) -> HashSet<String> {
         self.records.lock().keys().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_repo_files_handles_split_gguf_strata_mtp_and_projectors() {
+        let sha_a = "a".repeat(64);
+        let sha_b = "b".repeat(64);
+        let sha_p = "c".repeat(64);
+        let sha_s = "d".repeat(64);
+        let entries = vec![
+            (
+                "Model-MTP-Q4_K_M-00001-of-00002.gguf".to_string(),
+                1000,
+                Some(sha_a.clone()),
+            ),
+            (
+                "Model-MTP-Q4_K_M-00002-of-00002.gguf".to_string(),
+                2000,
+                Some(sha_b.clone()),
+            ),
+            ("mmproj-BF16.gguf".to_string(), 500, Some(sha_p.clone())),
+            ("mtp-draft.gguf".to_string(), 400, Some(sha_p.clone())),
+            ("Qwen4-Balanced.strata".to_string(), 5000, Some(sha_s.clone())),
+        ];
+        let (files, projectors) = group_repo_files(&entries);
+        assert_eq!(projectors.len(), 1);
+        assert_eq!(projectors[0].path, "mmproj-BF16.gguf");
+
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "Model-MTP-Q4_K_M.gguf");
+        assert_eq!(files[0].path, "Model-MTP-Q4_K_M-00001-of-00002.gguf");
+        assert_eq!(files[0].count, 2);
+        assert_eq!(files[0].bytes, 3000);
+        assert_eq!(files[0].parts.len(), 2);
+
+        assert_eq!(files[1].name, "Qwen4-Balanced.strata");
+        assert_eq!(files[1].count, 1);
+        assert_eq!(files[1].bytes, 5000);
+    }
+
+    #[test]
+    fn extract_repo_id_from_url_and_plain_id() {
+        assert_eq!(
+            extract_repo_from_query("https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/tree/main"),
+            Some("unsloth/Qwen3.6-35B-A3B-GGUF".to_string())
+        );
+        assert_eq!(
+            extract_repo_from_query("unsloth/Qwen3.6-35B-A3B-GGUF"),
+            Some("unsloth/Qwen3.6-35B-A3B-GGUF".to_string())
+        );
+        assert_eq!(extract_repo_from_query("qwen 35b"), None);
+    }
+
+    #[test]
+    fn gguf_header_slice_detects_nemochonk_geometry() {
+        // Build a minimal GGUF v3 header with general.architecture=qwen4exp, block_count=42, nextn=2, embd=4096.
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"GGUF");
+        buf.extend_from_slice(&3u32.to_le_bytes()); // version
+        buf.extend_from_slice(&0u64.to_le_bytes()); // n_tensors
+        buf.extend_from_slice(&4u64.to_le_bytes()); // n_kv
+
+        let push_str = |b: &mut Vec<u8>, s: &str| {
+            b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            b.extend_from_slice(s.as_bytes());
+        };
+        push_str(&mut buf, "general.architecture");
+        buf.extend_from_slice(&8u32.to_le_bytes());
+        push_str(&mut buf, "qwen4exp");
+
+        push_str(&mut buf, "qwen4exp.block_count");
+        buf.extend_from_slice(&4u32.to_le_bytes());
+        buf.extend_from_slice(&42u32.to_le_bytes());
+
+        push_str(&mut buf, "qwen4exp.nextn_predict_layers");
+        buf.extend_from_slice(&4u32.to_le_bytes());
+        buf.extend_from_slice(&2u32.to_le_bytes());
+
+        push_str(&mut buf, "qwen4exp.embedding_length");
+        buf.extend_from_slice(&4u32.to_le_bytes());
+        buf.extend_from_slice(&4096u32.to_le_bytes());
+
+        let (_, _, meta) = parse_gguf_header_slice(&buf).expect("parse_gguf_header_slice");
+        assert_eq!(hub_arch_candidates("qwen4exp", &meta), vec!["nemochonk"]);
     }
 }

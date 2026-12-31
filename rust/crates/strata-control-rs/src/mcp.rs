@@ -1651,8 +1651,11 @@ impl McpServer {
             return Err(McpToolError::Tool(short));
         }
 
-        // If gguf_dir is supplied and family is a strata-poly family, prepare directly in pure Rust!
-        if gguf_dir.is_some() && strata_core::gguf::family_allowed_archs(&family).is_some() {
+        // If gguf_dir is supplied and family is a strata-poly or nemochonk family, prepare directly in pure Rust!
+        if gguf_dir.is_some()
+            && (strata_core::gguf::family_allowed_archs(&family).is_some()
+                || crate::prepare::NEMOCHONK_FAMILIES.contains(&family.as_str()))
+        {
             let hw_json = self.hardware_json();
             let runtime = env::var("POLYSTRATA_GPU_RUNTIME_DIR").unwrap_or_default();
             let res = prepare_model(&self.src, &self.root, &hw_json, &raw_val, &runtime)

@@ -1683,6 +1683,13 @@ impl NativeControl {
                 };
                 ctrl.prepare_downloaded_hub_model(&transfer)
             }));
+        let weak_emit = Arc::downgrade(&svc);
+        svc.hub_transfer
+            .set_on_change_callback(Arc::new(move || {
+                if let Some(ctrl) = weak_emit.upgrade() {
+                    ctrl.emit();
+                }
+            }));
 
         // Initial synchronous catalog + installed models snapshot so `GET /api/native` is ready immediately.
         svc.refresh_sync(true);
@@ -2009,7 +2016,7 @@ impl NativeControl {
         let models_dir = self.current_models_folder();
         let hw_report = self.monitor.raw_hardware_report(&models_dir, force);
         let install_root = self.install_root();
-        let control_root = strata_core::paths::package_root();
+        let control_root = self.control_root();
 
         let mut bridge = PolyBridge::with_hardware(
             control_root.clone(),
@@ -2741,7 +2748,7 @@ impl NativeControl {
     }
 
     pub async fn plan(&self, args: Value) -> Result<Value> {
-        let control_root = strata_core::paths::package_root();
+        let control_root = self.control_root();
         let install_root = self.install_root();
         let models_dir = self.current_models_folder();
         let hw = self.monitor.raw_hardware_report(&models_dir, false);
@@ -2766,6 +2773,16 @@ impl NativeControl {
         .await?
     }
 
+    fn control_root(&self) -> PathBuf {
+        let pkg = strata_core::paths::package_root();
+        let term = pkg.join("terminal");
+        if term.is_dir() {
+            term
+        } else {
+            pkg
+        }
+    }
+
     fn prepare_downloaded_hub_model(&self, transfer: &HubTransferRecord) -> Result<Value> {
         let target_dir = PathBuf::from(&transfer.target_dir);
         let first_file = transfer
@@ -2773,7 +2790,53 @@ impl NativeControl {
             .first()
             .map(|f| target_dir.join(&f.name))
             .context("Downloaded pack contains no files.")?;
-        let (hdr, spec) = inspect_poly_gguf(&first_file, transfer.family.as_deref())?;
+
+        let hdr = read_gguf_header(&first_file, false, false)?;
+        let raw_arch = hdr
+            .metadata
+            .get("general.architecture")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let blocks = hdr
+            .metadata
+            .get(&format!("{raw_arch}.block_count"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let nextn = hdr
+            .metadata
+            .get(&format!("{raw_arch}.nextn_predict_layers"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let embd = hdr
+            .metadata
+            .get(&format!("{raw_arch}.embedding_length"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let is_nemochonk = raw_arch == "nemochonk"
+            || (raw_arch == "qwen4exp" && blocks.saturating_sub(nextn) == 40 && embd == 4096);
+
+        let (family, default_context) = if is_nemochonk {
+            ("nemochonk".to_string(), 32768u64)
+        } else {
+            let (_, spec) = inspect_poly_gguf(&first_file, transfer.family.as_deref())?;
+            let fam = transfer
+                .family
+                .clone()
+                .filter(|f| strata_core::gguf::family_allowed_archs(f).is_some())
+                .unwrap_or_else(|| spec.family.to_string());
+            (fam, spec.default_context)
+        };
+
+        let model_tag = transfer
+            .model
+            .clone()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| {
+                let mut h = Sha256::new();
+                h.update(format!("{}:{}:{}", transfer.repo, transfer.revision, transfer.pack_key).as_bytes());
+                format!("hf-{}", &hex::encode(h.finalize())[..16])
+            });
+
         let label = transfer
             .custom_label
             .clone()
@@ -2781,11 +2844,12 @@ impl NativeControl {
                 hdr.metadata
                     .get("general.name")
                     .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
                     .map(String::from)
             })
             .unwrap_or_else(|| transfer.label.clone());
 
-        let control_root = strata_core::paths::package_root();
+        let control_root = self.control_root();
         let install_root = self.install_root();
         let models_dir = self.current_models_folder();
         let hw = self.monitor.raw_hardware_report(&models_dir, false);
@@ -2794,10 +2858,11 @@ impl NativeControl {
             "id": 1,
             "name": "strata_install",
             "args": {
-                "family": spec.family,
+                "family": family,
+                "model": model_tag,
                 "gguf_dir": target_dir.to_string_lossy(),
                 "custom_label": label,
-                "context": spec.default_context,
+                "context": default_context,
                 "kv": "int8",
                 "confirm": true,
             },
@@ -2878,7 +2943,8 @@ impl NativeControl {
 
     pub async fn operation(self: &Arc<Self>, kind: &str, args: Value) -> Result<Value> {
         if kind == "hub-install" {
-            return self.hub_transfer.start(&args).await;
+            let cat = self.state().get("catalog").cloned();
+            return self.hub_transfer.start(&args, cat.as_ref()).await;
         }
         let model = args
             .get("model")
@@ -2953,7 +3019,7 @@ impl NativeControl {
     }
 
     async fn run_install_job(&self, args: &Value) -> Result<Value> {
-        let control_root = strata_core::paths::package_root();
+        let control_root = self.control_root();
         let install_root = self.install_root();
         let models_dir = self.current_models_folder();
         let hw = self.monitor.raw_hardware_report(&models_dir, false);

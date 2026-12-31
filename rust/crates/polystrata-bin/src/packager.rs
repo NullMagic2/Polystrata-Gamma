@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
-pub const DEFAULT_VERSION: &str = "0.2.28+poly.14-108";
+pub const DEFAULT_VERSION: &str = "0.2.28+poly.14-110";
 pub const POLY_COMMIT: &str = "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d";
 pub const LLAMA_CPP_COMMIT: &str = "3cf03257f219afbe7334045ff7c6a06ac68c627d";
 pub const DESKTOP_SHA: &str = "239428dfc98d725902470ff1d7403c9c975661521b597648235f5885be250f6b";
@@ -512,9 +512,7 @@ pub fn build_packages(
     )?;
 
     let lib = app.join("usr/lib/polystrata");
-    let dock_script_saved = fs::read(lib.join("integrations/polystrata-dock.py")).ok();
     let upstream = repo.join("upstream/polystrata");
-    copy_tree_filtered(&upstream.join("engine"), &lib.join("engine"))?;
 
     let terminal = lib.join("terminal");
     if upstream.join("terminal/data").is_dir() {
@@ -809,11 +807,24 @@ pub fn build_packages(
             format!("Polystrata-γ {base_version} (amd64).\n{rest}"),
         )?;
     }
-    let preview = app.join("usr/bin/polystrata-preview");
-    fs::copy(here.join("polystrata-preview"), &preview)?;
-    set_exec(&preview)?;
-
-    // Update .desktop & DEBIAN/control metadata idempotently across raw or Gamma seed packages.
+    // Update .desktop, DEBIAN maintainer scripts, autostart & DEBIAN/control metadata idempotently across raw or Gamma seed packages.
+    let postinst_path = app.join("DEBIAN/postinst");
+    if postinst_path.is_file() {
+        let postinst = fs::read_to_string(&postinst_path)?.replace(
+            "/usr/bin/python3 /usr/lib/polystrata/integrations/polystrata-dock.py --install",
+            "/usr/lib/polystrata/bin/polystrata-rs dock-pin --install",
+        );
+        fs::write(&postinst_path, postinst)?;
+        set_exec(&postinst_path)?;
+    }
+    let autostart_dock = app.join("etc/xdg/autostart/polystrata-dock.desktop");
+    if autostart_dock.is_file() {
+        let desktop_txt = fs::read_to_string(&autostart_dock)?.replace(
+            "Exec=/usr/bin/python3 /usr/lib/polystrata/integrations/polystrata-dock.py",
+            "Exec=/usr/lib/polystrata/bin/polystrata-rs dock-pin",
+        );
+        fs::write(&autostart_dock, desktop_txt)?;
+    }
     if let Ok(entries) = fs::read_dir(app.join("usr/share/applications")) {
         for e in entries.flatten() {
             if e.path().extension().and_then(|x| x.to_str()) == Some("desktop") {
@@ -825,6 +836,7 @@ pub fn build_packages(
     let control_path = app.join("DEBIAN/control");
     let mut fields = fs::read_to_string(&control_path)?
         .replace("Description: PolyStrata ", "Description: Polystrata-γ ")
+        .replace("pinned Python runtime", "native Rust runtime")
         .replace("v0.2.20-poly.12", POLY_TAG)
         .replace("Package: polystrata\n", "Package: polystrata-gamma\n")
         .replace("libstdc++6 (>= 12)", "libstdc++6 (>= 14)")
@@ -847,13 +859,30 @@ pub fn build_packages(
     fields.push_str(&format!(
         "Replaces: polystrata (<< {base_version})\nProvides: polystrata (= {base_version})\n"
     ));
-    if !fields.contains("Depends: xvfb,") {
-        fields = Regex::new(r"(?m)^Depends: ")?
-            .replace_all(
-                &fields,
-                "Depends: xvfb, xauth, x11-utils, dbus-daemon, gir1.2-gtk-3.0, ",
-            )
-            .into_owned();
+    let re_depends = Regex::new(r"(?m)^Depends:\s*(.*)$")?;
+    if let Some(cap) = re_depends.captures(&fields) {
+        let existing_deps = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+        let mut clean_deps: Vec<String> = vec![
+            "xvfb".to_string(),
+            "xauth".to_string(),
+            "x11-utils".to_string(),
+            "dbus-daemon".to_string(),
+        ];
+        for raw_dep in existing_deps.split(',') {
+            let dep = raw_dep.trim();
+            if dep.is_empty() {
+                continue;
+            }
+            let pkg_name = dep.split_whitespace().next().unwrap_or(dep);
+            if matches!(pkg_name, "python3" | "python3-gi" | "gir1.2-gtk-3.0") {
+                continue;
+            }
+            if !clean_deps.iter().any(|d| d == dep) {
+                clean_deps.push(dep.to_string());
+            }
+        }
+        let new_depends = format!("Depends: {}", clean_deps.join(", "));
+        fields = re_depends.replace(&fields, new_depends.as_str()).into_owned();
     }
     if !fields.contains("Recommends: gamescope") {
         if Regex::new(r"(?m)^Recommends: ")?.is_match(&fields) {
@@ -890,8 +919,9 @@ pub fn build_packages(
     )?;
     let _ = fs::remove_dir_all(poly_home.join("rocm"));
 
-    // Strip all legacy CPython, Node.js, @deepseek-ai/dsh Harness, and JS/Python source directories!
+    // Strip all legacy CPython, Node.js, @deepseek-ai/dsh Harness, uncompiled C++ engine sources, and JS/Python directories!
     for rel in [
+        "engine",
         "node",
         "harness",
         "host/server",
@@ -911,18 +941,25 @@ pub fn build_packages(
         "control/strata_cli",
         "control/tools",
         "control/tests",
+        "control/third_party",
+        "control/metal",
+        "control/docs",
         "docs",
         "integrations",
     ] {
         let _ = fs::remove_dir_all(lib.join(rel));
     }
     let _ = fs::remove_file(host_dir.join("package.json"));
-    for dir in [&terminal, &lib.join("control")] {
+    let _ = fs::remove_file(lib.join("polystrata.py"));
+    let _ = fs::remove_file(lib.join("setup.sh"));
+    for dir in [&lib, &terminal, &lib.join("control")] {
         if let Ok(entries) = fs::read_dir(dir) {
             for e in entries.flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if n.ends_with(".py") || (n.starts_with("requirements") && n.ends_with(".txt")) {
-                    let _ = fs::remove_file(e.path());
+                if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    if n.ends_with(".py") || (n.starts_with("requirements") && n.ends_with(".txt")) {
+                        let _ = fs::remove_file(e.path());
+                    }
                 }
             }
         }
@@ -943,6 +980,7 @@ pub fn build_packages(
     set_exec(&installed_bin)?;
 
     symlink_rel(&app.join("usr/bin/polystrata"), "../lib/polystrata/bin/polystrata-rs")?;
+    symlink_rel(&app.join("usr/bin/polystrata-preview"), "../lib/polystrata/bin/polystrata-rs")?;
     symlink_rel(&lib.join("control/polystrata-rs"), "../bin/polystrata-rs")?;
     symlink_rel(&lib.join("control/python/bin/python3"), "../../../bin/polystrata-rs")?;
     fs::write(lib.join("control/strata.py"), "# replaced by polystrata-rs\n")?;
@@ -965,9 +1003,6 @@ pub fn build_packages(
     fs::create_dir_all(lib.join("integrations"))?;
     for name in ["nemochonk.json", "model-resources.json", "polystrata-memory-guard.c"] {
         fs::copy(here.join(name), lib.join("integrations").join(name))?;
-    }
-    if let Some(dock_bytes) = dock_script_saved {
-        fs::write(lib.join("integrations/polystrata-dock.py"), dock_bytes)?;
     }
 
     run_checked(
@@ -1030,15 +1065,13 @@ pub fn publish_release(packages: &Path) -> Result<()> {
          | --- | --- |\n\
          {rows}\n\n\
          ## What’s new in revision {revision}\n\n\
-         - **Parallel Subagent Execution & Native Multi-Conversation GPU Batching (`MultiSessionMux`)**:\n\
-           - Decouples subagent worker concurrency (`up to 8` active helpers in `Em andamento` / `working`) from per-step GPU inference permits so spawned helpers start immediately without sitting in `Queued…`, fans out mixed tool batches (such as `[todo_write, subagent, ...]`) concurrently, and executes parallel-safe read/search tools simultaneously inside each helper.\n\
-           - Adds native multi-conversation GPU multiplexing (`READY ... multi=N`, `GEN <max_new> rid=<id>`, per-request `STOP <rid>`) for `maya-l/maya-nemochonk` v1.2.48 alongside `MAYA_NC_BATCH_DRAFT=mtp` (batched MTP speculative drafting across parallel streams) and `MAYA_NC_PREFIX_SHARE=1` (shared system+tools `[INST]` prefix across parallel helpers).\n\
-         - **Fast Tool-Usage Decode, Prefix-Cache Preservation & Live 250ms Decode Telemetry**:\n\
-           - Fixes multi-step tool-loop KV / Mamba-2 prefix-cache thrashing by stripping historical reasoning strictly before the last human `user` message while preserving active tool-loop `reasoning_content` verbatim across steps.\n\
-           - Enables progressive local tool-schema exposure (core `workspace` + `web` tools seeded from Step 0, with automatic zero-retry group activation whenever a valid deferred tool is invoked directly).\n\
-           - Preserves full VRAM MoE `expert_slots` and `GENI` vision support on NemoChonk (`--parallel 1` default with `MAYA_NC_SLOT_KEEP=1` `< 50 ms` RAM slot parking, plus opt-in `--parallel N`), fixes `<SPECIAL_*>` forced opening-token prefix corruption by removing `starts=` prompt-offset injection and adding Tekken `<SPECIAL_\\d+>` parser sanitization, maps default NemoChonk & subagent thinking effort to concise `low`, and streams live 250ms GPU decode `timings` so UI `tok/s` always reflects true engine decode speed.\n\
-         - **Unified Native Rust Architecture (`polystrata-rs`)**:\n\
-           - Consolidates the Python Control/Serve stack (all 42 `serve.server` CLI options + graceful `SIGTERM` `.ncslots` draining), Node.js App Host, Agent Harness, WAL SQLite FTS5 RAM-RAG store (with live subagent context summarization and pruning), CDP Visual Browser, rich document/binary extractors (PDF, DOCX, XLSX, PPTX, SDLPPX, PSD, archives, binaries), and Linux packager into a single native Rust binary (`polystrata-rs`), slashing ~3.8M+ lines of duplicate/legacy code and ~265 MB of bundled Python/Node/npm runtimes.\n\n\
+         - **Zero Python Dependencies & Smaller Installers (`-75.3 MiB` Installed, `168 MB` `.deb`)**:\n\
+           - Ports `/usr/bin/polystrata-preview` (isolated `gamescope`/`xvfb-run` X11 capture + `xwd` `ZPixmap` compositing + PNG encoding) and GNOME dock pinning (`dock-pin`) into native Rust (`polystrata-rs`), removing `python3`, `python3-gi`, and `gir1.2-gtk-3.0` from `.deb` `Depends:`.\n\
+           - Strips the uncompiled `73.7 MiB` `/usr/lib/polystrata/engine` source copy and legacy Python files from the `.deb` packages and deletes all remaining dead `.py` scripts from the repository (`-49.4K` LOC), while porting macOS Metal build generators (`q36_host.cpp`, `embed_metal.cpp`) to C++ so macOS Metal and Rust builds require zero Python.\n\
+         - **HuggingFace Hub Browser, Multi-Shard Downloader & Visual Browser Fixes**:\n\
+           - Fixes `/api/native/hub/{{search,files,check}}` response schemas to match `ModelManager.tsx` / `hub-fit.ts` (`results` array, direct URL/`owner/repo` lookup, `.gguf`/`.strata` grouping with embedded `-MTP-` support, bounded 64 KiB Range header probing, `polyHub` + `hub-pins.json` verification, and NemoChonk 95B geometry detection).\n\
+           - Fixes `hubTransfer` flat progress state & live `native` SSE updates, full multi-shard + companion `mmproj` projector downloading with `Accept-Encoding: identity` & SHA-256 verification, and post-download model registration for both `strata-poly` and `nemochonk` families.\n\
+           - Fixes Visual Automation Browser `/api/visual-browser/stage/:id` preview lookup (`id` vs `token`), Automation Browser start page rendering on `open`, `hostPort` injection, navigation/tab metadata & frame sync, and Linux browser discovery (Flatpak/Vivaldi/Opera + AppArmor `--no-sandbox` retry).\n\n\
          Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya\n\n\
          ## Install or upgrade\n\n\
          ```bash\n\

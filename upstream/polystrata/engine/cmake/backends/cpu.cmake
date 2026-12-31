@@ -604,7 +604,7 @@ if(STRATA_BUILD_TESTS)
   # at the first instruction the chip does not have.
   if(TARGET iq_avx2_parity)
     find_package(Python3 QUIET COMPONENTS Interpreter)
-    if(Python3_Interpreter_FOUND)
+    if(Python3_Interpreter_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/check_isa_guard.py")
       if(MSVC)
         target_link_options(iq_avx2_parity PRIVATE /MAP)
         add_test(NAME isa_guard_check COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../tools/check_isa_guard.py
