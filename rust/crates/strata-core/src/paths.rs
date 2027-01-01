@@ -5,6 +5,21 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub fn strip_verbatim_path(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    p
+}
+
+pub fn canonicalize_plain(p: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(p).map(strip_verbatim_path)
+}
+
 pub fn home_dir() -> PathBuf {
     if let Some(h) = env::var_os("HOME") {
         return PathBuf::from(h);

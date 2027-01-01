@@ -265,7 +265,7 @@ impl HostStore {
         if canon.parent().is_none() {
             bail!("Choose a separate folder for models, outside PolyStrata’s app data.");
         }
-        if let Ok(canon_data) = fs::canonicalize(&self.data_dir) {
+        if let Ok(canon_data) = strata_core::paths::canonicalize_plain(&self.data_dir) {
             if canon.starts_with(&canon_data) || canon_data.starts_with(&canon) {
                 bail!("Choose a separate folder for models, outside PolyStrata’s app data.");
             }

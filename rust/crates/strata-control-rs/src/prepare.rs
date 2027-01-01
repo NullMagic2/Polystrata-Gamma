@@ -358,11 +358,10 @@ pub fn prepare_nemochonk(
 
     let split_re = Regex::new(r"(?i)^(.+)-(\d{5})-of-(\d{5})\.gguf$").unwrap();
     let (folder, files): (PathBuf, Vec<PathBuf>) = if studio || source.is_file() {
-        let parent = source
-            .parent()
-            .context("Invalid NemoChonk model path")?
-            .canonicalize()
-            .context("Missing NemoChonk model directory")?;
+        let parent = strata_core::paths::canonicalize_plain(
+            source.parent().context("Invalid NemoChonk model path")?,
+        )
+        .context("Missing NemoChonk model directory")?;
         let fname = source
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -384,8 +383,7 @@ pub fn prepare_nemochonk(
             (parent.clone(), vec![parent.join(fname)])
         }
     } else {
-        let folder = source
-            .canonicalize()
+        let folder = strata_core::paths::canonicalize_plain(&source)
             .context("Missing NemoChonk model folder")?;
         if custom {
             let mut list: Vec<PathBuf> = fs::read_dir(&folder)?

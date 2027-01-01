@@ -199,8 +199,7 @@ pub fn list_profiles() -> Result<Vec<Value>> {
 
 pub fn create_profile(name: &str, source_config: &Path) -> Result<(Value, String)> {
     validate_profile_name(name)?;
-    let canonical = source_config
-        .canonicalize()
+    let canonical = strata_core::paths::canonicalize_plain(source_config)
         .with_context(|| format!("run config is unavailable ({})", source_config.display()))?;
     read_run_config(&canonical)?;
 
@@ -227,8 +226,7 @@ pub fn use_config_profile(
     source_config: &Path,
 ) -> Result<(Value, String, String, Value)> {
     validate_profile_name(name)?;
-    let canonical = source_config
-        .canonicalize()
+    let canonical = strata_core::paths::canonicalize_plain(source_config)
         .with_context(|| format!("run config is unavailable ({})", source_config.display()))?;
     read_run_config(&canonical)?;
 

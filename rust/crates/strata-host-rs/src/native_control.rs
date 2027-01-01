@@ -2362,8 +2362,20 @@ impl NativeControl {
         if !candidate.is_file() {
             bail!("This model is not installed. Download and prepare it first.");
         }
-        let canon = candidate.canonicalize()?;
-        if canon.parent() != Some(root.as_path()) {
+        let canon = Self::strip_verbatim_path(candidate.canonicalize()?);
+        let root_plain = Self::strip_verbatim_path(root);
+        let same_parent = canon
+            .parent()
+            .map(|p| {
+                if cfg!(windows) {
+                    p.to_string_lossy()
+                        .eq_ignore_ascii_case(&root_plain.to_string_lossy())
+                } else {
+                    p == root_plain.as_path()
+                }
+            })
+            .unwrap_or(false);
+        if !same_parent {
             bail!("The model configuration is outside the PolyStrata installation.");
         }
         Ok(canon)

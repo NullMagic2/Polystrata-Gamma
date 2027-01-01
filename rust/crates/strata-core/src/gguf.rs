@@ -575,10 +575,9 @@ pub fn is_auxiliary_gguf(candidate: &Path) -> bool {
 pub fn collect_gguf_files(source: &Path, allow_symlinks: bool) -> Result<(PathBuf, Vec<PathBuf>)> {
     let split_re = Regex::new(r"(?i)^(.+)-(\d{5})-of-(\d{5})\.gguf$").unwrap();
     let (folder, files) = if source.is_file() {
-        let parent = source
-            .parent()
-            .context("Missing parent folder")?
-            .canonicalize()?;
+        let parent = crate::paths::canonicalize_plain(
+            source.parent().context("Missing parent folder")?,
+        )?;
         let fname = source
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
@@ -600,7 +599,7 @@ pub fn collect_gguf_files(source: &Path, allow_symlinks: bool) -> Result<(PathBu
             (parent.clone(), vec![parent.join(fname)])
         }
     } else {
-        let folder = source.canonicalize()?;
+        let folder = crate::paths::canonicalize_plain(source)?;
         let mut candidates: Vec<PathBuf> = fs::read_dir(&folder)?
             .flatten()
             .map(|e| e.path())
