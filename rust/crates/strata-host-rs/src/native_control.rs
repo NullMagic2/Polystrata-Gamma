@@ -1698,6 +1698,17 @@ impl NativeControl {
         svc
     }
 
+    fn strip_verbatim_path(p: PathBuf) -> PathBuf {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+        p
+    }
+
     pub fn install_root(&self) -> PathBuf {
         if let Some(custom) = self
             .prefs
@@ -1708,12 +1719,14 @@ impl NativeControl {
         {
             let p = PathBuf::from(custom);
             let _ = fs::create_dir_all(&p);
-            return p.canonicalize().unwrap_or(p);
+            return Self::strip_verbatim_path(p.canonicalize().unwrap_or(p));
         }
         let _ = fs::create_dir_all(&self.default_install_dir);
-        self.default_install_dir
-            .canonicalize()
-            .unwrap_or_else(|_| self.default_install_dir.clone())
+        Self::strip_verbatim_path(
+            self.default_install_dir
+                .canonicalize()
+                .unwrap_or_else(|_| self.default_install_dir.clone()),
+        )
     }
 
     pub fn current_models_folder(&self) -> PathBuf {
@@ -1724,9 +1737,9 @@ impl NativeControl {
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
         {
-            return PathBuf::from(dd);
+            return Self::strip_verbatim_path(PathBuf::from(dd));
         }
-        self.store.models_dir()
+        Self::strip_verbatim_path(self.store.models_dir())
     }
 
     fn save_prefs(&self, patch: Map<String, Value>, remove: &[&str]) {
@@ -2716,7 +2729,7 @@ impl NativeControl {
         if !p.is_dir() {
             bail!("Choose the folder that holds your PolyStrata model configurations.");
         }
-        let canon = p.canonicalize()?;
+        let canon = Self::strip_verbatim_path(p.canonicalize()?);
         let mut patch = Map::new();
         patch.insert(
             "installDir".to_string(),
@@ -2742,7 +2755,7 @@ impl NativeControl {
         if !p.is_dir() {
             bail!("Choose a folder, not a file.");
         }
-        let canon = p.canonicalize()?;
+        let canon = Self::strip_verbatim_path(p.canonicalize()?);
         let _ = self
             .store
             .validate_and_change_models_dir(&canon.to_string_lossy())?;

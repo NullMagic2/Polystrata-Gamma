@@ -115,7 +115,15 @@ impl HostStore {
     }
 
     pub fn models_dir(&self) -> PathBuf {
-        self.models_dir.read().clone()
+        let p = self.models_dir.read().clone();
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+        p
     }
 
     pub fn get_state(&self) -> Value {
@@ -236,11 +244,21 @@ impl HostStore {
         if !expanded.is_absolute() {
             bail!("Enter the full path to an existing folder.");
         }
-        let canon = fs::canonicalize(&expanded).map_err(|_| {
+        let canon_raw = fs::canonicalize(&expanded).map_err(|_| {
             anyhow::anyhow!(
                 "This folder is unavailable or not writable. Check the path and folder permissions."
             )
         })?;
+        let canon = {
+            let s = canon_raw.to_string_lossy();
+            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                PathBuf::from(format!(r"\\{rest}"))
+            } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+                PathBuf::from(rest)
+            } else {
+                canon_raw
+            }
+        };
         if !canon.is_dir() {
             bail!("This folder is unavailable or not writable. Check the path and folder permissions.");
         }
