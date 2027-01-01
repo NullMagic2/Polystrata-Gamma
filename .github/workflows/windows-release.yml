@@ -158,8 +158,8 @@ jobs:
           $rocmBin = Join-Path $env:ROCM_ROOT "bin"
           $dllPatterns = @(
             "amdhip64*.dll", "amd_comgr*.dll", "rocm_kpack*.dll", "hiprtc*.dll",
-            "hipblas*.dll", "libhipblaslt*.dll", "rocblas*.dll", "rocsolver*.dll",
-            "origami*.dll", "Tensile*.dll", "libomp*.dll"
+            "hipblas*.dll", "libhipblaslt*.dll", "*tensile*.dll", "rocblas*.dll",
+            "rocsolver*.dll", "origami*.dll", "libomp*.dll"
           )
           foreach ($pat in $dllPatterns) {
             Get-ChildItem -Path $rocmBin -Filter $pat -ErrorAction SilentlyContinue | ForEach-Object {
