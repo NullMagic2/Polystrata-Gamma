@@ -23,7 +23,7 @@ use strata_core::gguf::poly_arch_spec;
 use tokio::sync::Notify;
 
 use crate::hub::EventHub;
-use crate::util::{now_iso, read_json_or, uid, write_json_atomic};
+use crate::util::{now_iso, read_json_or, rename_replace, uid, write_json_atomic, write_json_atomic_sync};
 
 const HUB_PINS_JSON: &str = include_str!("../data/hub-pins.json");
 const HF_USER_AGENT: &str = "PolyStrata-Host/0.2.28";
@@ -1595,9 +1595,13 @@ impl HubTransferManager {
     }
 
     fn persist_locked(&self, inner: &HubTransferInner) {
+        self.persist_locked_sync(inner, true);
+    }
+
+    fn persist_locked_sync(&self, inner: &HubTransferInner, sync: bool) {
         if let Some(ref act) = inner.active {
             if let Ok(val) = serde_json::to_value(act) {
-                let _ = write_json_atomic(&self.active_file, &val, true);
+                let _ = write_json_atomic_sync(&self.active_file, &val, true, sync);
             }
         } else {
             let _ = fs::remove_file(&self.active_file);
@@ -1606,7 +1610,7 @@ impl HubTransferManager {
         if inner.queue.is_empty() {
             let _ = fs::remove_file(&self.queue_file);
         } else if let Ok(val) = serde_json::to_value(&inner.queue) {
-            let _ = write_json_atomic(&self.queue_file, &val, true);
+            let _ = write_json_atomic_sync(&self.queue_file, &val, true, sync);
         }
     }
 
@@ -1910,23 +1914,56 @@ impl HubTransferManager {
                 .queue
                 .iter()
                 .any(|q| q.repo == repo && q.pack_key == pack_key);
-            if duplicate_active || duplicate_queued {
+            if duplicate_active {
+                let needs_resume = guard
+                    .active
+                    .as_ref()
+                    .map(|a| matches!(a.state.as_str(), "paused" | "error"))
+                    .unwrap_or(false)
+                    || guard.cancel.is_none();
+                if needs_resume {
+                    if let Some(act_id) = guard.active.as_ref().map(|a| a.id.clone()) {
+                        if let Some(tok) = token {
+                            guard.tokens.insert(act_id, tok);
+                        }
+                    }
+                    if let Some(ref mut act) = guard.active {
+                        act.state = "downloading".to_string();
+                        act.error = None;
+                        act.updated_at = now_iso();
+                    }
+                    guard.cancel = Some(CancelToken::new());
+                    self.persist_locked(&guard);
+                    should_launch = true;
+                } else {
+                    return Ok(Self::public_state_locked(&guard).unwrap_or(Value::Null));
+                }
+            } else if duplicate_queued {
                 return Ok(Self::public_state_locked(&guard).unwrap_or(Value::Null));
-            }
-            if let Some(tok) = token {
-                guard.tokens.insert(id.clone(), tok);
-            }
-            if guard.active.is_none() {
-                record.state = "downloading".to_string();
-                let cancel = CancelToken::new();
-                guard.active = Some(record);
-                guard.cancel = Some(cancel);
-                should_launch = true;
             } else {
-                guard.queue.push(record);
-                should_launch = false;
+                if let Some(tok) = token {
+                    guard.tokens.insert(id.clone(), tok);
+                }
+                let active_is_idle = guard
+                    .active
+                    .as_ref()
+                    .map(|a| matches!(a.state.as_str(), "paused" | "error"))
+                    .unwrap_or(false);
+                if guard.active.is_none() || active_is_idle {
+                    if let Some(prev_paused) = guard.active.take() {
+                        guard.queue.push(prev_paused);
+                    }
+                    record.state = "downloading".to_string();
+                    let cancel = CancelToken::new();
+                    guard.active = Some(record);
+                    guard.cancel = Some(cancel);
+                    should_launch = true;
+                } else {
+                    guard.queue.push(record);
+                    should_launch = false;
+                }
+                self.persist_locked(&guard);
             }
-            self.persist_locked(&guard);
         }
 
         if should_launch {
@@ -2160,10 +2197,15 @@ impl HubTransferManager {
         token: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<HubTransferRecord> {
-        let client = reqwest::Client::builder()
-            .user_agent(HF_USER_AGENT)
-            .connect_timeout(Duration::from_secs(20))
-            .build()?;
+        let make_download_client = || -> Result<reqwest::Client> {
+            Ok(reqwest::Client::builder()
+                .user_agent(HF_USER_AGENT)
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(30))
+                .tcp_keepalive(Some(Duration::from_secs(15)))
+                .pool_max_idle_per_host(0)
+                .build()?)
+        };
         let base = hf_base_url();
         let auth = auth_header(token);
         let target_dir = PathBuf::from(&initial.target_dir);
@@ -2171,6 +2213,7 @@ impl HubTransferManager {
 
         let mut files = initial.files.clone();
         let mut last_emit = Instant::now();
+        let mut emitted_first_chunk = false;
         let started_instant = Instant::now();
         let initial_bytes = initial.downloaded_bytes;
 
@@ -2226,11 +2269,14 @@ impl HubTransferManager {
             );
 
             let mut attempt = 0u32;
+            const MAX_ATTEMPTS: u32 = 6;
             loop {
                 attempt += 1;
                 if cancel.is_cancelled() {
                     bail!("Download paused.");
                 }
+                // Build a fresh client per attempt so any wedged TLS/CDN socket on Windows is discarded.
+                let client = make_download_client()?;
                 let mut req = client
                     .get(&url)
                     .header(USER_AGENT, HF_USER_AGENT)
@@ -2242,25 +2288,35 @@ impl HubTransferManager {
                     req = req.header(RANGE, format!("bytes={have}-"));
                 }
 
+                // Bound header/redirect wait (20s on first try, 30s on retries) so a stalled first
+                // Windows connection to Hugging Face's CDN auto-retries instead of hanging at 0%.
+                let head_timeout = Duration::from_secs(if attempt == 1 { 20 } else { 30 });
                 let resp_res = tokio::select! {
                     _ = cancel.cancelled() => bail!("Download paused."),
-                    r = req.send() => r,
+                    r = tokio::time::timeout(head_timeout, req.send()) => r,
                 };
                 let resp = match resp_res {
-                    Ok(r) => r,
-                    Err(_e) if attempt < 4 => {
-                        tokio::time::sleep(Duration::from_secs(attempt as u64)).await;
+                    Ok(Ok(r)) => r,
+                    Ok(Err(_e)) if attempt < MAX_ATTEMPTS => {
+                        tokio::time::sleep(Duration::from_secs((attempt as u64).min(5))).await;
                         continue;
                     }
-                    Err(e) => return Err(e).context("Network error starting Hugging Face file stream"),
+                    Err(_elapsed) if attempt < MAX_ATTEMPTS => {
+                        tokio::time::sleep(Duration::from_secs((attempt as u64).min(3))).await;
+                        continue;
+                    }
+                    Ok(Err(e)) => {
+                        return Err(e).context("Network error starting Hugging Face file stream")
+                    }
+                    Err(_) => bail!("Timed out waiting for Hugging Face download response."),
                 };
 
                 let status = resp.status().as_u16();
                 if status == 401 || status == 403 {
                     bail!("{ACCESS_ERROR}");
                 }
-                if matches!(status, 408 | 429 | 500 | 502 | 503 | 504) && attempt < 4 {
-                    tokio::time::sleep(Duration::from_secs((attempt * 2) as u64)).await;
+                if matches!(status, 408 | 429 | 500 | 502 | 503 | 504) && attempt < MAX_ATTEMPTS {
+                    tokio::time::sleep(Duration::from_secs(((attempt * 2) as u64).min(10))).await;
                     continue;
                 }
                 if status == 416 && files[idx].size > 0 && have == files[idx].size {
@@ -2288,30 +2344,43 @@ impl HubTransferManager {
                     .open(&part_path)?;
 
                 let mut stream = resp.bytes_stream();
-                let mut stream_err = None;
+                let mut stream_err: Option<String> = None;
+                let mut bytes_this_attempt = 0u64;
                 loop {
+                    let chunk_timeout = Duration::from_secs(if bytes_this_attempt == 0 { 20 } else { 30 });
                     let next_chunk = tokio::select! {
                         _ = cancel.cancelled() => {
                             let _ = out.flush();
                             bail!("Download paused.");
                         }
-                        chunk = stream.next() => chunk,
+                        chunk = tokio::time::timeout(chunk_timeout, stream.next()) => chunk,
                     };
-                    let Some(chunk_res) = next_chunk else {
+                    let Some(chunk_res) = (match next_chunk {
+                        Ok(item) => item,
+                        Err(_) => {
+                            stream_err = Some("Download stream stalled waiting for data from Hugging Face.".to_string());
+                            break;
+                        }
+                    }) else {
                         break;
                     };
                     let chunk = match chunk_res {
                         Ok(c) => c,
                         Err(e) => {
-                            stream_err = Some(e);
+                            stream_err = Some(e.to_string());
                             break;
                         }
                     };
+                    if chunk.is_empty() {
+                        continue;
+                    }
                     out.write_all(&chunk)?;
                     have += chunk.len() as u64;
+                    bytes_this_attempt += chunk.len() as u64;
                     files[idx].downloaded = have;
 
-                    if last_emit.elapsed() >= Duration::from_millis(350) {
+                    if !emitted_first_chunk || last_emit.elapsed() >= Duration::from_millis(350) {
+                        emitted_first_chunk = true;
                         last_emit = Instant::now();
                         let downloaded_bytes: u64 = files.iter().map(|f| f.downloaded).sum();
                         let total_bytes: u64 = files.iter().map(|f| f.size).sum();
@@ -2334,7 +2403,7 @@ impl HubTransferManager {
                                     act.speed_bps = speed;
                                     act.eta_sec = eta;
                                     act.updated_at = now_iso();
-                                    self.persist_locked(&guard);
+                                    self.persist_locked_sync(&guard, false);
                                 }
                             }
                         }
@@ -2343,11 +2412,16 @@ impl HubTransferManager {
                 }
                 out.flush()?;
                 if let Some(e) = stream_err {
-                    if attempt < 4 {
-                        tokio::time::sleep(Duration::from_secs(attempt as u64)).await;
+                    // If we made progress before stalling, reset attempt budget so large multi-GB
+                    // downloads survive intermittent ISP/CDN drops without aborting early.
+                    if bytes_this_attempt > 0 && attempt >= 2 {
+                        attempt = 1;
+                    }
+                    if attempt < MAX_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_secs((attempt as u64).min(5))).await;
                         continue;
                     }
-                    return Err(e).context("Stream interrupted while downloading GGUF");
+                    bail!("Stream interrupted while downloading GGUF: {e}");
                 }
                 out.sync_all()?;
                 break;
@@ -2374,7 +2448,7 @@ impl HubTransferManager {
                 }
             }
 
-            fs::rename(&part_path, &final_path)?;
+            rename_replace(&part_path, &final_path)?;
             files[idx].downloaded = fs::metadata(&final_path).map(|m| m.len()).unwrap_or(have);
             if files[idx].size == 0 {
                 files[idx].size = files[idx].downloaded;

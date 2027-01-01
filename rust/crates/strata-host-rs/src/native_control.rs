@@ -1759,7 +1759,7 @@ impl NativeControl {
     pub fn emit(&self) {
         let st = self.state();
         if let Some(jobs) = st.get("jobs") {
-            let _ = write_json_atomic(&self.jobs_file, jobs, true);
+            let _ = crate::util::write_json_atomic_sync(&self.jobs_file, jobs, true, false);
         }
         self.hub.send("native", st);
     }

@@ -120,6 +120,16 @@ pub fn now_ms() -> u64 {
 
 /// Atomic private JSON file writer (`0600` on Unix).
 pub fn write_json_atomic(path: &Path, value: &Value, trailing_newline: bool) -> std::io::Result<()> {
+    write_json_atomic_sync(path, value, trailing_newline, true)
+}
+
+/// Atomic private JSON file writer with explicit `sync_all` control (avoid `fsync` on 350ms progress ticks).
+pub fn write_json_atomic_sync(
+    path: &Path,
+    value: &Value,
+    trailing_newline: bool,
+    sync: bool,
+) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -128,7 +138,35 @@ pub fn write_json_atomic(path: &Path, value: &Value, trailing_newline: bool) -> 
     if trailing_newline {
         bytes.push(b'\n');
     }
-    write_bytes_atomic(path, &bytes, true)
+    write_bytes_atomic(path, &bytes, sync)
+}
+
+/// Rename `src` to `dst`, retrying briefly on Windows where Defender/indexers can momentarily
+/// hold a handle on newly written or destination files.
+pub fn rename_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut last_err = None;
+        for attempt in 0..8 {
+            match fs::rename(src, dst) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    if dst.exists() {
+                        let _ = fs::remove_file(dst);
+                    }
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(40 * (attempt + 1)));
+                }
+            }
+        }
+        return Err(last_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::Other, "rename failed")
+        }));
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst)
+    }
 }
 
 /// Atomic private byte writer (`0600` on Unix), optionally calling `sync_all`.
@@ -163,7 +201,7 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8], sync: bool) -> std::io::Res
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    match fs::rename(&tmp, path) {
+    match rename_replace(&tmp, path) {
         Ok(()) => Ok(()),
         Err(err) => {
             let _ = fs::remove_file(&tmp);
