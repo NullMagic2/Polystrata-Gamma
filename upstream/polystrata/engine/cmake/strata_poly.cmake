@@ -965,7 +965,7 @@ if(STRATA_CARGO_EXECUTABLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/crates/strata
     IMPORTED_LOCATION "${_subquad_lib}"
     INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/crates/strata-subquad/include")
   if(WIN32)
-    target_link_libraries(strata_subquad INTERFACE ws2_32 userenv bcrypt ntdll)
+    target_link_libraries(strata_subquad INTERFACE ws2_32 userenv bcrypt ntdll synchronization)
   else()
     target_link_libraries(strata_subquad INTERFACE Threads::Threads ${CMAKE_DL_LIBS} m)
   endif()
