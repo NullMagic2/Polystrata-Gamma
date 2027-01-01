@@ -133,6 +133,9 @@ jobs:
 
           # 1. Native desktop client, unified Rust host/CLI, UI dist, and metadata
           Copy-Item "app\desktop\src-tauri\target\release\strata-desktop.exe" "$pkg\polystrata-desktop.exe"
+          if (Test-Path "app\desktop\src-tauri\target\release\WebView2Loader.dll") {
+            Copy-Item "app\desktop\src-tauri\target\release\WebView2Loader.dll" "$pkg\WebView2Loader.dll"
+          }
           Copy-Item "rust\target\release\polystrata-rs.exe" "$pkg\polystrata.exe"
           Copy-Item -Recurse "app\host\dist" "$pkg\app\host\dist"
           if (Test-Path "upstream\polystrata\terminal\data") {
@@ -269,7 +272,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
           $zipName = "polystrata-gamma_${version}+windows-x64.zip"
           $zipPath = Join-Path $outDir $zipName
-          7z a -tzip -mx=7 $zipPath "$stageRoot\Polystrata-Gamma"
+          7z a -tzip -mx=5 $zipPath "$stageRoot\Polystrata-Gamma"
           Get-Item $zipPath | Select-Object Name, Length
           "ZIP_PATH=$zipPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "DEFAULT_TAG=v$($version -replace '\+','-')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
