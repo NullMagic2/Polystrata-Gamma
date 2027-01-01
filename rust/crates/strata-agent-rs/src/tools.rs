@@ -123,7 +123,7 @@ fn expand_blocked_forms(folder: &str) -> Vec<String> {
     if !norm.is_empty() {
         forms.insert(norm.clone());
     }
-    if let Ok(canon) = fs::canonicalize(trimmed) {
+    if let Ok(canon) = strata_core::paths::canonicalize_plain(trimmed) {
         let c = normalize_slash_lower(&canon.to_string_lossy());
         if !c.is_empty() {
             forms.insert(c);
@@ -234,7 +234,7 @@ pub fn find_blocked_folder_in_args(
         if let Some(raw_p) = s.strip_prefix("__PATH__:") {
             let resolved = resolve_workspace_path(workspace_path, raw_p);
             prepared.push(normalize_slash_lower(&resolved.to_string_lossy()));
-            if let Ok(canon) = fs::canonicalize(&resolved) {
+            if let Ok(canon) = strata_core::paths::canonicalize_plain(&resolved) {
                 prepared.push(normalize_slash_lower(&canon.to_string_lossy()));
             }
         } else {
@@ -256,10 +256,10 @@ pub fn find_blocked_folder_in_args(
 }
 
 fn is_path_within(parent: &Path, child: &Path) -> bool {
-    let p_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-    let c_canon = fs::canonicalize(child).unwrap_or_else(|_| {
+    let p_canon = strata_core::paths::canonicalize_plain(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let c_canon = strata_core::paths::canonicalize_plain(child).unwrap_or_else(|_| {
         if let Some(par) = child.parent() {
-            if let Ok(par_c) = fs::canonicalize(par) {
+            if let Ok(par_c) = strata_core::paths::canonicalize_plain(par) {
                 if let Some(name) = child.file_name() {
                     return par_c.join(name);
                 }
@@ -1278,7 +1278,7 @@ impl<'a> DeliverableTracker<'a> {
     ) -> Self {
         let root = if workspace_path.is_dir() {
             Some(
-                fs::canonicalize(workspace_path)
+                strata_core::paths::canonicalize_plain(workspace_path)
                     .unwrap_or_else(|_| workspace_path.to_path_buf()),
             )
         } else {
@@ -1389,7 +1389,7 @@ impl<'a> DeliverableTracker<'a> {
     /// Check a specific touched file path and return a `{ "type": "deliverable", ... }` frame when created/changed.
     pub fn check(&mut self, target_path: &Path, explicit: bool) -> Option<Value> {
         let root = self.root.clone()?;
-        let full = fs::canonicalize(target_path).unwrap_or_else(|_| {
+        let full = strata_core::paths::canonicalize_plain(target_path).unwrap_or_else(|_| {
             if target_path.is_absolute() {
                 target_path.to_path_buf()
             } else {

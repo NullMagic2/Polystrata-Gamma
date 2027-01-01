@@ -1374,13 +1374,24 @@ pub fn gpu_environment(cfg: &Value, env: &mut HashMap<String, String>) -> Result
         let _lock = FileLock::acquire_exclusive(&root.join(".prepare.lock"))?;
         ensure_resource(&package, root, "gpu")?;
     }
-    let existing = env.get("LD_LIBRARY_PATH").cloned().unwrap_or_default();
-    let parts: Vec<&str> = existing.split(':').filter(|s| !s.is_empty()).collect();
+    let var_name = if cfg!(windows) { "PATH" } else { "LD_LIBRARY_PATH" };
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let existing = if cfg!(windows) {
+        let key = env.keys().find(|k| k.eq_ignore_ascii_case("path")).cloned();
+        let val = key.as_ref().and_then(|k| env.get(k)).cloned().unwrap_or_default();
+        env.retain(|k, _| !k.eq_ignore_ascii_case("path"));
+        val
+    } else {
+        env.get(var_name).cloned().unwrap_or_default()
+    };
+    let parts: Vec<&str> = existing.split(sep).filter(|s| !s.is_empty()).collect();
     if !parts.contains(&shared.as_str()) {
         let mut next = Vec::with_capacity(parts.len() + 1);
         next.push(shared.as_str());
         next.extend(parts);
-        env.insert("LD_LIBRARY_PATH".to_string(), next.join(":"));
+        env.insert(var_name.to_string(), next.join(&sep.to_string()));
+    } else if cfg!(windows) && !existing.is_empty() {
+        env.insert(var_name.to_string(), existing);
     }
     Ok(())
 }

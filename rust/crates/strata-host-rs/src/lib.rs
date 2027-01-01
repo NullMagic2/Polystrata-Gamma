@@ -1376,7 +1376,7 @@ async fn dispatch_api(
                 format!("Folder not found: {}", dir.display()),
             );
         }
-        let canon = fs::canonicalize(&dir).unwrap_or(dir);
+        let canon = strata_core::paths::canonicalize_plain(&dir).unwrap_or(dir);
         let display_path = |p: &Path| -> String {
             let s = p.to_string_lossy().into_owned();
             #[cfg(windows)]

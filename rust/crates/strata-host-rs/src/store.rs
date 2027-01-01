@@ -244,7 +244,7 @@ impl HostStore {
         if !expanded.is_absolute() {
             bail!("Enter the full path to an existing folder.");
         }
-        let canon_raw = fs::canonicalize(&expanded).map_err(|_| {
+        let canon_raw = strata_core::paths::canonicalize_plain(&expanded).map_err(|_| {
             anyhow::anyhow!(
                 "This folder is unavailable or not writable. Check the path and folder permissions."
             )
@@ -316,13 +316,13 @@ impl HostStore {
             return Some(self.workspace_path_for(Some(id)));
         }
         if let Some(raw_p) = workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
-            let target = fs::canonicalize(raw_p).unwrap_or_else(|_| PathBuf::from(raw_p));
+            let target = strata_core::paths::canonicalize_plain(raw_p).unwrap_or_else(|_| PathBuf::from(raw_p));
             let mut allowed = vec![self.default_workspace.clone()];
             for w in self.workspaces.read().iter() {
                 allowed.push(PathBuf::from(&w.path));
             }
             for base in allowed {
-                let cbase = fs::canonicalize(&base).unwrap_or(base);
+                let cbase = strata_core::paths::canonicalize_plain(&base).unwrap_or(base);
                 if target == cbase || target.starts_with(&cbase) {
                     return Some(target);
                 }
@@ -342,7 +342,7 @@ impl HostStore {
         if !meta.is_dir() {
             bail!("That's a file, not a folder.");
         }
-        let target = fs::canonicalize(&expanded).unwrap_or(expanded);
+        let target = strata_core::paths::canonicalize_plain(&expanded).unwrap_or(expanded);
         let target_str = target.to_string_lossy().into_owned();
 
         let mut guard = self.workspaces.write();
@@ -471,12 +471,12 @@ impl HostStore {
 
     pub fn workspace_file_preview(&self, root_id: Option<&str>, rel_path: &str) -> Result<(u16, Value)> {
         let root = self.workspace_path_for(root_id);
-        let canon_root = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let canon_root = strata_core::paths::canonicalize_plain(&root).unwrap_or_else(|_| root.clone());
         let candidate = root.join(rel_path);
         if !candidate.exists() {
             return Ok((404, json!({ "error": "That file doesn't exist any more." })));
         }
-        let canon_target = fs::canonicalize(&candidate).unwrap_or(candidate);
+        let canon_target = strata_core::paths::canonicalize_plain(&candidate).unwrap_or(candidate);
         if canon_target != canon_root && !canon_target.starts_with(&canon_root) {
             return Ok((400, json!({ "error": "That file is outside the workspace." })));
         }

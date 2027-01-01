@@ -1139,20 +1139,28 @@ impl ExternalVisionEncoder {
         }
 
         if !self.lib_dirs.is_empty() {
+            let var_name = if cfg!(windows) { "PATH" } else { "LD_LIBRARY_PATH" };
+            let sep = if cfg!(windows) { ";" } else { ":" };
             let mut paths: Vec<String> = self
                 .lib_dirs
                 .iter()
-                .map(|p| p.to_string_lossy().into_owned())
+                .map(|p| strata_core::paths::strip_verbatim_path(p.clone()).to_string_lossy().into_owned())
                 .collect();
-            if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
+            if let Ok(existing) = std::env::var(var_name) {
                 if !existing.is_empty() {
                     paths.push(existing);
                 }
             }
-            cmd.env("LD_LIBRARY_PATH", paths.join(":"));
+            cmd.env(var_name, paths.join(sep));
         }
 
-        cmd.current_dir(self.work_dir.path())
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(strata_core::process::win::CREATE_NO_WINDOW);
+        }
+
+        cmd.current_dir(strata_core::paths::strip_verbatim_path(self.work_dir.path().to_path_buf()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

@@ -453,16 +453,21 @@ pub fn prepare_nemochonk(
     }
 
     let exe = nemochonk_engine(root, if k_quant { "nemochonk-maya" } else { family });
+    let lib_var = if cfg!(windows) { "PATH" } else { "LD_LIBRARY_PATH" };
+    let lib_sep = if cfg!(windows) { ";" } else { ":" };
     let mut ld_parts = Vec::new();
+    if let Some(exe_dir) = exe.parent().filter(|p| p.is_dir()) {
+        ld_parts.push(exe_dir.to_string_lossy().into_owned());
+    }
     if !runtime.is_empty() {
         ld_parts.push(runtime.to_string());
     }
-    if let Ok(existing_ld) = env::var("LD_LIBRARY_PATH") {
+    if let Ok(existing_ld) = env::var(lib_var) {
         if !existing_ld.is_empty() {
             ld_parts.push(existing_ld);
         }
     }
-    let ld_library_path = ld_parts.join(":");
+    let ld_library_path = ld_parts.join(lib_sep);
 
     let check_flag = if maya || k_quant {
         "--info"
@@ -472,7 +477,12 @@ pub fn prepare_nemochonk(
     let mut check_cmd = Command::new(&exe);
     check_cmd.arg(check_flag).arg("--model").arg(first);
     if !ld_library_path.is_empty() {
-        check_cmd.env("LD_LIBRARY_PATH", &ld_library_path);
+        check_cmd.env(lib_var, &ld_library_path);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        check_cmd.creation_flags(strata_core::process::win::CREATE_NO_WINDOW);
     }
     let check_out = check_cmd
         .output()
@@ -581,7 +591,12 @@ pub fn prepare_nemochonk(
                     .arg("--drafting")
                     .arg("mtp");
                 if !ld_library_path.is_empty() {
-                    info_cmd.env("LD_LIBRARY_PATH", &ld_library_path);
+                    info_cmd.env(lib_var, &ld_library_path);
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    info_cmd.creation_flags(strata_core::process::win::CREATE_NO_WINDOW);
                 }
                 if let Ok(info_out) = info_cmd.output() {
                     let info_stdout = String::from_utf8_lossy(&info_out.stdout);

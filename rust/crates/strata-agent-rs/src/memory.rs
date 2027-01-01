@@ -96,7 +96,7 @@ pub fn normalize_workspace_key(workspace_path: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let resolved = fs::canonicalize(trimmed)
+    let resolved = strata_core::paths::canonicalize_plain(trimmed)
         .unwrap_or_else(|_| PathBuf::from(trimmed))
         .to_string_lossy()
         .replace('\\', "/")
@@ -1505,7 +1505,7 @@ impl MemoryManager {
         if !workspace_path.exists() {
             return Ok(json!({ "indexedFiles": 0, "updatedFiles": 0, "totalChunks": 0 }));
         }
-        let root_path = fs::canonicalize(workspace_path).unwrap_or_else(|_| workspace_path.to_path_buf());
+        let root_path = strata_core::paths::canonicalize_plain(workspace_path).unwrap_or_else(|_| workspace_path.to_path_buf());
         let ws_key = normalize_workspace_key(&root_path.to_string_lossy());
         if ws_key.is_empty() {
             bail!("A valid workspace folder is required for workspace_search.");
@@ -1765,7 +1765,7 @@ impl MemoryManager {
             bail!("Enter a search query for workspace_search.");
         }
         let root_path =
-            fs::canonicalize(workspace_path).unwrap_or_else(|_| workspace_path.to_path_buf());
+            strata_core::paths::canonicalize_plain(workspace_path).unwrap_or_else(|_| workspace_path.to_path_buf());
         if is_blocked_path(&root_path, blocked_folders) {
             bail!("This folder is blocked in Settings → Tools.");
         }

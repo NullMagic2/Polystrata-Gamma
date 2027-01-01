@@ -2925,7 +2925,7 @@ impl NativeControl {
         if !target.exists() {
             bail!("That folder or model file does not exist.");
         }
-        let canon = fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+        let canon = strata_core::paths::canonicalize_plain(&target).unwrap_or_else(|_| target.clone());
         let display_path = |p: &Path| -> String {
             let s = p.to_string_lossy().into_owned();
             #[cfg(windows)]

@@ -345,10 +345,10 @@ pub fn validate_browser_target(
 
     if let Some(ws) = workspace_path {
         if !has_scheme && !input.starts_with("//") {
-            if let Ok(root) = fs::canonicalize(ws) {
+            if let Ok(root) = strata_core::paths::canonicalize_plain(ws) {
                 let candidate = root.join(input);
                 if candidate.exists() {
-                    let real = fs::canonicalize(&candidate)?;
+                    let real = strata_core::paths::canonicalize_plain(&candidate)?;
                     if !real.starts_with(&root) {
                         bail!("Browser access outside the current workspace folder is blocked.");
                     }
@@ -371,11 +371,11 @@ pub fn validate_browser_target(
         let Some(ws) = workspace_path else {
             bail!("Local file:// URLs require an active workspace folder.");
         };
-        let root = fs::canonicalize(ws)?;
+        let root = strata_core::paths::canonicalize_plain(ws)?;
         let target_path = parsed
             .to_file_path()
             .map_err(|_| anyhow::anyhow!("Invalid file:// URL"))?;
-        let real = fs::canonicalize(&target_path).context("That local file does not exist.")?;
+        let real = strata_core::paths::canonicalize_plain(&target_path).context("That local file does not exist.")?;
         if !real.starts_with(&root) {
             bail!("Browser file:// access outside the chat workspace folder is blocked.");
         }
@@ -2006,9 +2006,9 @@ impl VisualBrowserManager {
                 // Local workspace HTML file -> stage directly
                 if let Some(ws) = workspace_path {
                     if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
-                        if let Ok(root) = fs::canonicalize(ws) {
+                        if let Ok(root) = strata_core::paths::canonicalize_plain(ws) {
                             let candidate = root.join(raw_url);
-                            if let Ok(real) = fs::canonicalize(&candidate) {
+                            if let Ok(real) = strata_core::paths::canonicalize_plain(&candidate) {
                                 let ext = real
                                     .extension()
                                     .and_then(|e| e.to_str())
@@ -2338,10 +2338,10 @@ impl VisualBrowserManager {
                     workspace_path,
                 ) {
                     if mode != "plan" && !fp.trim().is_empty() {
-                        if let Ok(root) = fs::canonicalize(ws) {
+                        if let Ok(root) = strata_core::paths::canonicalize_plain(ws) {
                             let full = root.join(fp.trim());
                             if let Some(parent) = full.parent() {
-                                if let Ok(real_parent) = fs::canonicalize(parent) {
+                                if let Ok(real_parent) = strata_core::paths::canonicalize_plain(parent) {
                                     if real_parent.starts_with(&root) {
                                         fs::write(&full, html)?;
                                         saved_rel = Some(fp.trim().to_string());

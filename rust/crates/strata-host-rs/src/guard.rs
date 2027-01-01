@@ -498,7 +498,7 @@ pub fn serve_static_asset(
     }
 
     // Verify canonical containment inside `dist_dir` when resolvable.
-    if let (Ok(canon_dist), Ok(canon_file)) = (fs::canonicalize(dist_dir), fs::canonicalize(&file_path)) {
+    if let (Ok(canon_dist), Ok(canon_file)) = (strata_core::paths::canonicalize_plain(dist_dir), strata_core::paths::canonicalize_plain(&file_path)) {
         if !canon_file.starts_with(&canon_dist) {
             return err_resp(StatusCode::FORBIDDEN, "Forbidden");
         }

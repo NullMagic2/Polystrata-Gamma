@@ -771,7 +771,7 @@ impl ChatFolders {
         if !meta.is_dir() {
             bail!("That's a file, not a folder.");
         }
-        let resolved = fs::canonicalize(&target).unwrap_or(target);
+        let resolved = strata_core::paths::canonicalize_plain(&target).unwrap_or(target);
         if let Some(reason) = refused_chat_folder(&resolved) {
             bail!("{reason}");
         }
@@ -880,9 +880,9 @@ pub fn resolve_chat_file(root: &Path, raw_path: Option<&str>) -> Result<PathBuf,
     } else {
         root.join(given)
     };
-    let real = fs::canonicalize(&full)
+    let real = strata_core::paths::canonicalize_plain(&full)
         .map_err(|_| FileOpError::bad("file-missing", "That file is no longer there."))?;
-    let real_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let real_root = strata_core::paths::canonicalize_plain(root).unwrap_or_else(|_| root.to_path_buf());
     if real != real_root && !real.starts_with(&real_root) {
         return Err(FileOpError::outside(
             "That file is outside this chat's folder, so it was not opened.",

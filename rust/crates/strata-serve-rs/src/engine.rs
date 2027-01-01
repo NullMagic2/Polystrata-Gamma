@@ -236,11 +236,25 @@ pub fn apply_runtime_library_env(
     if !dirs.is_empty() {
         let var_name = if cfg!(windows) { "PATH" } else { "LD_LIBRARY_PATH" };
         let sep = if cfg!(windows) { ";" } else { ":" };
-        let inherited = env
-            .get(var_name)
-            .cloned()
-            .or_else(|| std::env::var(var_name).ok())
-            .unwrap_or_default();
+        let inherited = if cfg!(windows) {
+            let existing_key = env
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case("path"))
+                .cloned();
+            let val = existing_key
+                .as_ref()
+                .and_then(|k| env.get(k))
+                .cloned()
+                .or_else(|| std::env::var("PATH").ok())
+                .unwrap_or_default();
+            env.retain(|k, _| !k.eq_ignore_ascii_case("path"));
+            val
+        } else {
+            env.get(var_name)
+                .cloned()
+                .or_else(|| std::env::var(var_name).ok())
+                .unwrap_or_default()
+        };
         if !inherited.is_empty() {
             dirs.push(inherited);
         }
@@ -1098,11 +1112,11 @@ impl EngineConfig {
             .get("exe")
             .and_then(|v| v.as_str())
             .context("run config is missing 'exe'")?;
-        let cwd = obj
+        let mut cwd = obj
             .get("cwd")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
+            .map(|s| strata_core::paths::strip_verbatim_path(PathBuf::from(s)));
         let raw_args: Vec<String> = obj
             .get("args")
             .and_then(|v| v.as_array())
@@ -1131,6 +1145,12 @@ impl EngineConfig {
             .unwrap_or_default();
         let mut args = merge_user_and_clean_args(raw_args, &user_args);
         let exe = resolve_engine_executable(raw_exe, obj, &args, cwd.as_deref())?;
+        if !cwd.as_ref().map(|p| p.is_dir()).unwrap_or(false) {
+            cwd = Path::new(&exe)
+                .parent()
+                .filter(|p| p.is_dir())
+                .map(|p| strata_core::paths::strip_verbatim_path(p.to_path_buf()));
+        }
 
         let parse_opt_args = |key: &str| -> Option<Vec<String>> {
             obj.get(key).and_then(|v| v.as_array()).map(|arr| {
@@ -1411,8 +1431,8 @@ impl EngineConfig {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let abs = fs::canonicalize(conv_dir)
-                    .unwrap_or_else(|_| PathBuf::from(conv_dir))
+                let abs = strata_core::paths::canonicalize_plain(Path::new(conv_dir))
+                    .unwrap_or_else(|_| strata_core::paths::strip_verbatim_path(PathBuf::from(conv_dir)))
                     .to_string_lossy()
                     .into_owned();
                 args = strip_flag_with_val(&args, "--conversation-cache-dir");
@@ -2056,7 +2076,14 @@ impl StrataEngine {
             cmd.env(k, v);
         }
         if let Some(ref cwd) = cfg.cwd {
-            cmd.current_dir(cwd);
+            let clean_cwd = strata_core::paths::strip_verbatim_path(cwd.clone());
+            if clean_cwd.is_dir() {
+                cmd.current_dir(&clean_cwd);
+            } else if let Some(parent) = Path::new(&cfg.exe).parent().filter(|p| p.is_dir()) {
+                cmd.current_dir(strata_core::paths::strip_verbatim_path(parent.to_path_buf()));
+            }
+        } else if let Some(parent) = Path::new(&cfg.exe).parent().filter(|p| p.is_dir()) {
+            cmd.current_dir(strata_core::paths::strip_verbatim_path(parent.to_path_buf()));
         }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
 

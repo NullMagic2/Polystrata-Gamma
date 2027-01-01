@@ -16,8 +16,8 @@ pub fn strip_verbatim_path(p: PathBuf) -> PathBuf {
     p
 }
 
-pub fn canonicalize_plain(p: &Path) -> io::Result<PathBuf> {
-    fs::canonicalize(p).map(strip_verbatim_path)
+pub fn canonicalize_plain<P: AsRef<Path>>(p: P) -> io::Result<PathBuf> {
+    fs::canonicalize(p.as_ref()).map(strip_verbatim_path)
 }
 
 pub fn home_dir() -> PathBuf {
@@ -114,7 +114,29 @@ pub fn profiles_dir() -> io::Result<PathBuf> {
 
 pub fn package_root() -> PathBuf {
     if let Some(p) = env::var_os("POLYSTRATA_PACKAGE_ROOT") {
-        return PathBuf::from(p);
+        let pb = strip_verbatim_path(PathBuf::from(p));
+        if !pb.as_os_str().is_empty() {
+            return pb;
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        let exe = strip_verbatim_path(exe);
+        if let Some(dir) = exe.parent() {
+            if dir.join("engines").is_dir() || dir.join("app").join("host").is_dir() {
+                return dir.to_path_buf();
+            }
+            if let Some(up) = dir.parent() {
+                if up.join("engines").is_dir() || up.join("app").join("host").is_dir() {
+                    return up.to_path_buf();
+                }
+            }
+            if cfg!(windows) {
+                return dir.to_path_buf();
+            }
+        }
+    }
+    if cfg!(windows) {
+        return state_base();
     }
     PathBuf::from("/usr/lib/polystrata")
 }
@@ -149,7 +171,7 @@ fn link_bundled_engines(package: &Path, root: &Path) {
             let src = entry.path();
             let dest = root.join(&name);
             if dest.is_symlink() {
-                if let (Ok(a), Ok(b)) = (fs::canonicalize(&dest), fs::canonicalize(&src)) {
+                if let (Ok(a), Ok(b)) = (canonicalize_plain(&dest), canonicalize_plain(&src)) {
                     if a == b {
                         continue;
                     }
