@@ -2,6 +2,7 @@
 //! extractor + Byte-BPE/SentencePiece encoder, DF2P drafter packer, and Slate/HIP policy.
 
 pub mod paths;
+pub mod process;
 pub mod hardware;
 pub mod gguf;
 pub mod tokenizer;

@@ -300,7 +300,15 @@ pub fn current_parent_pid() -> Option<u32> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn current_parent_pid() -> Option<u32> {
+    std::env::var("STRATA_PARENT_PID")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .or_else(strata_core::process::win::parent_pid)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn current_parent_pid() -> Option<u32> {
     std::env::var("STRATA_PARENT_PID")
         .ok()
@@ -326,24 +334,7 @@ pub fn is_parent_gone(initial_ppid: u32) -> bool {
 
 #[cfg(windows)]
 pub fn is_parent_gone(initial_ppid: u32) -> bool {
-    use std::ffi::c_void;
-    const SYNCHRONIZE: u32 = 0x0010_0000;
-    const WAIT_OBJECT_0: u32 = 0;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> *mut c_void;
-        fn WaitForSingleObject(hHandle: *mut c_void, dwMilliseconds: u32) -> u32;
-        fn CloseHandle(hObject: *mut c_void) -> i32;
-    }
-    unsafe {
-        let handle = OpenProcess(SYNCHRONIZE, 0, initial_ppid);
-        if handle.is_null() {
-            return true;
-        }
-        let res = WaitForSingleObject(handle, 0);
-        CloseHandle(handle);
-        res == WAIT_OBJECT_0
-    }
+    !strata_core::process::win::pid_is_alive(initial_ppid)
 }
 
 #[cfg(not(any(unix, windows)))]

@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -53,6 +53,8 @@ pub struct SseFrame {
 #[derive(Clone)]
 pub struct EventHub {
     tx: broadcast::Sender<SseFrame>,
+    close_tx: broadcast::Sender<()>,
+    closed: Arc<AtomicBool>,
     clients: Arc<AtomicUsize>,
 }
 
@@ -65,10 +67,19 @@ impl Default for EventHub {
 impl EventHub {
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(512);
+        let (close_tx, _) = broadcast::channel(4);
         Self {
             tx,
+            close_tx,
+            closed: Arc::new(AtomicBool::new(false)),
             clients: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// Close all active `/api/events` SSE streams immediately so graceful HTTP shutdown never blocks.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = self.close_tx.send(());
     }
 
     pub fn client_count(&self) -> usize {
@@ -111,6 +122,8 @@ impl EventHub {
 
         let stream = SseClientStream {
             rx,
+            close_rx: BroadcastStream::new(self.close_tx.subscribe()),
+            closed: self.closed.clone(),
             clients: self.clients.clone(),
             sent_connected: false,
             first_ping_skipped: false,
@@ -139,6 +152,8 @@ impl EventHub {
 
 struct SseClientStream {
     rx: BroadcastStream<SseFrame>,
+    close_rx: BroadcastStream<()>,
+    closed: Arc<AtomicBool>,
     clients: Arc<AtomicUsize>,
     sent_connected: bool,
     first_ping_skipped: bool,
@@ -155,6 +170,12 @@ impl Stream for SseClientStream {
     type Item = Result<Bytes, Infallible>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Poll::Ready(None);
+        }
+        if Pin::new(&mut self.close_rx).poll_next(cx).is_ready() {
+            return Poll::Ready(None);
+        }
         if !self.sent_connected {
             self.sent_connected = true;
             return Poll::Ready(Some(Ok(Bytes::from_static(b": connected\n\n"))));

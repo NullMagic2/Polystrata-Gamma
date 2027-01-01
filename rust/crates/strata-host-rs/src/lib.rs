@@ -253,6 +253,7 @@ impl HostState {
     }
 
     pub fn trigger_shutdown(&self) {
+        self.hub.close();
         let _ = self.shutdown_tx.send(true);
     }
 
@@ -437,11 +438,23 @@ async fn serve_with_lifecycle(
     if env::var("STRATA_EXIT_WITH_PARENT").ok().as_deref() == Some("1") {
         if let Some(ppid) = current_parent_pid() {
             let st_watch = state.clone();
+            #[cfg(windows)]
+            let initial_parent_tok = strata_core::process::win::proc_start_token(ppid);
             tokio::spawn(async move {
                 let mut ticker = tokio::time::interval(Duration::from_secs(2));
                 loop {
                     ticker.tick().await;
-                    if is_parent_gone(ppid) {
+                    #[cfg(windows)]
+                    let gone = match initial_parent_tok.as_deref() {
+                        Some(exp) => {
+                            strata_core::process::win::proc_start_token(ppid).as_deref()
+                                != Some(exp)
+                        }
+                        None => is_parent_gone(ppid),
+                    };
+                    #[cfg(not(windows))]
+                    let gone = is_parent_gone(ppid);
+                    if gone {
                         st_watch.trigger_shutdown();
                         break;
                     }
@@ -451,21 +464,34 @@ async fn serve_with_lifecycle(
     }
 
     let mut shutdown_rx = state.shutdown_tx.subscribe();
+    let mut shutdown_rx2 = state.shutdown_tx.subscribe();
+    let st_ctrlc = state.clone();
     let make_svc = router.into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, make_svc)
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = async {
-                    while !*shutdown_rx.borrow() {
-                        if shutdown_rx.changed().await.is_err() {
-                            break;
-                        }
-                    }
-                } => {}
+    let server = axum::serve(listener, make_svc).with_graceful_shutdown(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                st_ctrlc.trigger_shutdown();
             }
-        })
-        .await?;
+            _ = async {
+                while !*shutdown_rx.borrow() {
+                    if shutdown_rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            } => {}
+        }
+    });
+    tokio::select! {
+        res = server => { res?; }
+        _ = async move {
+            while !*shutdown_rx2.borrow() {
+                if shutdown_rx2.changed().await.is_err() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        } => {}
+    }
 
     state.cleanup().await;
     Ok(())
@@ -483,7 +509,9 @@ pub fn run_host_cli(args: &[String], make_agent: AgentFactory) -> Result<i32> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    rt.block_on(run_host_with_factory(opts, make_agent))?;
+    let res = rt.block_on(run_host_with_factory(opts, make_agent));
+    rt.shutdown_timeout(Duration::from_secs(2));
+    res?;
     Ok(0)
 }
 

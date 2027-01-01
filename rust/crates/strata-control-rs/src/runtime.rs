@@ -362,7 +362,11 @@ pub fn proc_start_token(pid: u32) -> Option<String> {
         }
         return None;
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        strata_core::process::win::proc_start_token(pid)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         None
     }
@@ -793,6 +797,11 @@ pub fn runtime_start(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(strata_core::process::win::CREATE_NO_WINDOW);
+    }
 
     let mut child = cmd
         .spawn()
@@ -955,6 +964,10 @@ pub fn runtime_stop(profile: &str, wait_secs: f64) -> Result<Value> {
     unsafe {
         let _ = libc::kill(st.pid as i32, libc::SIGTERM);
     }
+    #[cfg(windows)]
+    {
+        strata_core::process::win::terminate_pid_tree(st.pid);
+    }
 
     let term_budget = (wait_secs * 0.8).clamp(1.0, wait_secs.max(1.0));
     let term_deadline = Instant::now() + Duration::from_secs_f64(term_budget);
@@ -964,6 +977,8 @@ pub fn runtime_stop(profile: &str, wait_secs: f64) -> Result<Value> {
             escalated = true;
             #[cfg(unix)]
             signal_process_group(st.pid, libc::SIGKILL);
+            #[cfg(windows)]
+            strata_core::process::win::terminate_pid_tree(st.pid);
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -1044,12 +1059,18 @@ pub fn runtime_cleanup(profile_filter: Option<&str>) -> Result<Value> {
             unsafe {
                 let _ = libc::kill(st.pid as i32, libc::SIGTERM);
             }
+            #[cfg(windows)]
+            strata_core::process::win::terminate_pid_tree(st.pid);
             let deadline = Instant::now() + Duration::from_secs(5);
             while proc_alive(st.pid, st.start_token.as_deref()) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(100));
             }
             #[cfg(unix)]
             signal_process_group(st.pid, libc::SIGKILL);
+            #[cfg(windows)]
+            if proc_alive(st.pid, st.start_token.as_deref()) {
+                strata_core::process::win::terminate_pid_tree(st.pid);
+            }
             if proc_alive(st.pid, st.start_token.as_deref()) {
                 std::thread::sleep(Duration::from_millis(200));
             }

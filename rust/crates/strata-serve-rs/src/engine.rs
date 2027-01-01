@@ -2049,6 +2049,8 @@ impl StrataEngine {
     ) -> std::result::Result<RunningProcess, (String, bool, Option<i32>, String)> {
         let mut cmd = Command::new(&cfg.exe);
         cmd.arg("--serve").args(launch_args);
+        #[cfg(windows)]
+        cmd.creation_flags(strata_core::process::win::CREATE_NO_WINDOW);
         cmd.env_clear();
         for (k, v) in launch_env {
             cmd.env(k, v);

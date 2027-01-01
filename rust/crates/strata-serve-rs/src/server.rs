@@ -1814,10 +1814,22 @@ pub async fn run_server(opts: ServeOptions) -> Result<()> {
     // Optional `--die-with-pid` parent process lifeline watchdog
     if let Some(parent_pid) = opts.die_with_pid {
         let tok = stop_requested.clone();
+        #[cfg(windows)]
+        let initial_token = strata_core::process::win::proc_start_token(parent_pid);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                if !pid_is_alive(parent_pid) {
+                #[cfg(windows)]
+                let alive = match initial_token.as_deref() {
+                    Some(exp) => {
+                        strata_core::process::win::proc_start_token(parent_pid).as_deref()
+                            == Some(exp)
+                    }
+                    None => pid_is_alive(parent_pid),
+                };
+                #[cfg(not(windows))]
+                let alive = pid_is_alive(parent_pid);
+                if !alive {
                     tok.cancel();
                     break;
                 }
@@ -1961,11 +1973,17 @@ pub async fn run_server(opts: ServeOptions) -> Result<()> {
 
     let router = build_router(Arc::clone(&state));
     let shut_wait = axum_stop.clone();
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            shut_wait.cancelled().await;
-        })
-        .await?;
+    let shut_force = axum_stop.clone();
+    let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+        shut_wait.cancelled().await;
+    });
+    tokio::select! {
+        res = server => { res?; }
+        _ = async move {
+            shut_force.cancelled().await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        } => {}
+    }
 
     state.engine.unload().await;
     if let Some(ref ev) = state.ext_vision {
@@ -2240,7 +2258,9 @@ pub fn run_server_cli(args: &[String]) -> Result<i32> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    rt.block_on(run_server(opts))?;
+    let res = rt.block_on(run_server(opts));
+    rt.shutdown_timeout(Duration::from_secs(2));
+    res?;
     Ok(0)
 }
 
@@ -2256,7 +2276,11 @@ fn pid_is_alive(pid: u32) -> bool {
         }
         std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        strata_core::process::win::pid_is_alive(pid)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         true
