@@ -5749,9 +5749,9 @@ void Engine::fill_expert_cache() {
     if (!opt_.gpu_experts || n_moe_ == 0) return;
     size_t free_b = 0, total_b = 0;
     ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
-    // On Windows WDDM, clamp free_b to DXGI CurrentBudget - CurrentUsage even without --vram-pool so 8 GB cards
-    // never overshoot the WDDM budget into shared system RAM (unless --vram-physical or STRATA_GPU_EXPERTS).
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL)
+    // On Windows WDDM (CUDA & AMD HIP), clamp free_b to DXGI CurrentBudget - CurrentUsage even without --vram-pool
+    // so 8 GB cards (e.g. RX 6600/6600M, RTX 4060/5060) never overshoot WDDM budget into shared system RAM.
     if (post_cache_budget_ && !vram_physical_ && expert_cap_ < 0 && luid_valid_) {
         uint64_t dxgi_b = 0, dxgi_u = 0;
         std::string why;
@@ -5779,8 +5779,8 @@ void Engine::fill_expert_cache() {
                    opt_.metal_balanced ? 256 :
 #endif
                    default_reserve_mib(total_b, ram_tight_);
-#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
-    // On <= 10 GiB Windows WDDM GPUs (e.g. 8 GB RTX 5060 Laptop), enforce an auto reserve floor below DXGI budget.
+#if defined(_WIN32) && !defined(STRATA_GPU_METAL)
+    // On <= 10 GiB Windows WDDM GPUs (e.g. 8 GB RX 6600M, RTX 5060 Laptop), enforce an auto reserve floor below DXGI budget.
     // Measured on RTX 5060 Laptop 8 GB: 384 MiB packs +132 more GPU experts than 512 MiB without triggering WDDM
     // paging (~309 MiB free at end), winning over both 320 MiB and 512 MiB.
     if (post_cache_budget_ && opt_.vram_reserve_mib < 0 && expert_cap_ < 0 && total_b <= (size_t(10) << 30)) {

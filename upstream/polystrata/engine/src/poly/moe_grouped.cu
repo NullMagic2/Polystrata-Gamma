@@ -109,9 +109,22 @@ __device__ __forceinline__ void k_scale_min_hdr(uint4 hdr, int bq8_offset, half2
 }
 #endif
 
-__device__ __forceinline__ float moe_dpp_xor_f(float v, int offset) {
 #if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
     defined(__gfx1150__) || defined(__gfx1151__)
+#define MOE_RDNA3_DPP 1
+#else
+#define MOE_RDNA3_DPP 0
+#endif
+
+#if defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1033__) || \
+    defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__)
+#define MOE_RDNA2_DPP 1
+#else
+#define MOE_RDNA2_DPP 0
+#endif
+
+__device__ __forceinline__ float moe_dpp_xor_f(float v, int offset) {
+#if MOE_RDNA3_DPP
     int bits = __float_as_int(v);
     int res;
     if (offset == 1) res = __builtin_amdgcn_mov_dpp(bits, 0xB1, 0xF, 0xF, false);
@@ -120,14 +133,22 @@ __device__ __forceinline__ float moe_dpp_xor_f(float v, int offset) {
     else if (offset == 8) res = __builtin_amdgcn_update_dpp(bits, bits, 0x168, 0xF, 0xF, false);
     else res = __builtin_amdgcn_permlanex16(bits, bits, 0x76543210u, 0xFEDCBA98u, false, false);
     return __int_as_float(res);
+#elif MOE_RDNA2_DPP
+    int bits = __float_as_int(v);
+    int res;
+    if (offset == 1) res = __builtin_amdgcn_mov_dpp(bits, 0xB1, 0xF, 0xF, false);
+    else if (offset == 2) res = __builtin_amdgcn_mov_dpp(bits, 0x4E, 0xF, 0xF, false);
+    else if (offset == 4) res = __builtin_amdgcn_permlane16(bits, bits, 0x32107654u, 0xBA98FEDCu, false, false);
+    else if (offset == 8) res = __builtin_amdgcn_permlane16(bits, bits, 0xFEDCBA98u, 0x76543210u, false, false);
+    else res = __builtin_amdgcn_permlanex16(bits, bits, 0x76543210u, 0xFEDCBA98u, false, false);
+    return __int_as_float(res);
 #else
     return __shfl_xor_sync(0xffffffffu, v, offset);
 #endif
 }
 
 __device__ __forceinline__ float warp_sum(float v) {
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if MOE_RDNA3_DPP || MOE_RDNA2_DPP
     // Materialize `v` before the reduction so LLVM does not contract a preceding single-term multiply into v_fmac_f32
     // across the first DPP shuffle (keeps 0-ULP parity across MAX_CN specializations and with native_mmvq_ids).
     asm("" : "+v"(v));
@@ -1259,8 +1280,7 @@ poly_gu_fused_kernel(const void* const* table_, const int32_t* ids_, const PolyM
         }
         __syncthreads();
 
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if MOE_RDNA3_DPP || MOE_RDNA2_DPP
         __builtin_amdgcn_s_setprio(3);
 #endif
         for (int p = 0; p < kPasses; ++p) {
@@ -1479,8 +1499,7 @@ poly_gu_fused_kernel(const void* const* table_, const int32_t* ids_, const PolyM
 #endif
             }
         }
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if MOE_RDNA3_DPP || MOE_RDNA2_DPP
         __builtin_amdgcn_s_setprio(0);
 #endif
 
@@ -1570,8 +1589,7 @@ poly_down_lds_kernel(const void* const* table_, const int32_t* ids_, const PolyM
         __syncthreads();
 
         if (use_sub16) {
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if MOE_RDNA3_DPP || MOE_RDNA2_DPP
             __builtin_amdgcn_s_setprio(3);
 #endif
             const int sub_row = tid >> 4;
@@ -1705,15 +1723,13 @@ poly_down_lds_kernel(const void* const* table_, const int32_t* ids_, const PolyM
                 }
             }
 #endif
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if MOE_RDNA3_DPP || MOE_RDNA2_DPP
             __builtin_amdgcn_s_setprio(0);
 #endif
             continue;
         }
 
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if MOE_RDNA3_DPP || MOE_RDNA2_DPP
         __builtin_amdgcn_s_setprio(3);
 #endif
         for (int p = 0; p < kLdsRb / (2 * kWarps); ++p) {
@@ -1920,8 +1936,7 @@ poly_down_lds_kernel(const void* const* table_, const int32_t* ids_, const PolyM
             }
             }
         }
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if MOE_RDNA3_DPP || MOE_RDNA2_DPP
         __builtin_amdgcn_s_setprio(0);
 #endif
     }

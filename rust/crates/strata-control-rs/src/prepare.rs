@@ -710,6 +710,15 @@ pub fn prepare_nemochonk(
     }))
 }
 
+fn primary_gpu_vram_gb(hw: &Value, gpu_idx: usize) -> Option<f64> {
+    let gpus = hw.get("gpus").and_then(|v| v.as_array())?;
+    let entry = gpus
+        .iter()
+        .find(|g| g.get("index").and_then(|v| v.as_u64()) == Some(gpu_idx as u64))
+        .or_else(|| gpus.first())?;
+    entry.get("vram_gb").and_then(|v| v.as_f64())
+}
+
 /// Exact port of `poly_gguf.py::prepare(root, install, hw, args, runtime)` (also covers `muse_glimmer.py::prepare`).
 pub fn prepare_poly_gguf(
     root: &Path,
@@ -753,15 +762,29 @@ pub fn prepare_poly_gguf(
     };
 
     let base_spec = poly_arch_spec(allowed_archs[0]).expect("valid base arch");
+    let tight_vram = backend != "cpu"
+        && primary_gpu_vram_gb(hw, gpu)
+            .map(|gb| gb > 0.0 && gb <= 8.5)
+            .unwrap_or(false);
+    let default_ctx = if tight_vram {
+        base_spec.default_context.min(16384)
+    } else {
+        base_spec.default_context
+    };
     let context = args
         .get("context")
         .and_then(|v| v.as_u64())
-        .unwrap_or(base_spec.default_context);
+        .unwrap_or(default_ctx);
     if context < 1024 {
         bail!("Invalid context length.");
     }
 
-    let kv_raw = args.get("kv").and_then(|v| v.as_str()).unwrap_or("int8");
+    let default_kv = if tight_vram && resolve_poly_kv_flag(&base_spec, "q4_0").is_ok() {
+        "q4_0"
+    } else {
+        "int8"
+    };
+    let kv_raw = args.get("kv").and_then(|v| v.as_str()).unwrap_or(default_kv);
     let confirm = args
         .get("confirm")
         .and_then(|v| v.as_bool())
@@ -892,6 +915,9 @@ pub fn prepare_poly_gguf(
     cfg.insert("mtp".to_string(), json!(mtp_enabled));
     cfg.insert("drafting".to_string(), json!(drafting));
     cfg.insert("vram_elastic".to_string(), json!(true));
+    if tight_vram {
+        cfg.insert("ui_vision_enabled".to_string(), json!(false));
+    }
     cfg.insert("own_gguf_dir".to_string(), json!(folder.to_string_lossy()));
     cfg.insert("ui_context_chosen".to_string(), json!(true));
     cfg.insert(

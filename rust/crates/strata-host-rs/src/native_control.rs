@@ -3278,19 +3278,32 @@ impl NativeControl {
         let install_root = self.install_root();
         let models_dir = self.current_models_folder();
         let hw = self.monitor.raw_hardware_report(&models_dir, false);
+        let tight_vram = hw
+            .gpus
+            .first()
+            .map(|g| g.vram_gb > 0.0 && g.vram_gb <= 8.5)
+            .unwrap_or(false);
+        let effective_ctx = if tight_vram {
+            default_context.min(16384)
+        } else {
+            default_context
+        };
+        let mut install_args = json!({
+            "family": family,
+            "model": model_tag,
+            "gguf_dir": target_dir.to_string_lossy(),
+            "custom_label": label,
+            "context": effective_ctx,
+            "confirm": true,
+        });
+        if !tight_vram {
+            install_args["kv"] = json!("int8");
+        }
         let mut bridge = PolyBridge::with_hardware(control_root, install_root, hw);
         let resp = bridge.handle_request(&json!({
             "id": 1,
             "name": "strata_install",
-            "args": {
-                "family": family,
-                "model": model_tag,
-                "gguf_dir": target_dir.to_string_lossy(),
-                "custom_label": label,
-                "context": default_context,
-                "kv": "int8",
-                "confirm": true,
-            },
+            "args": install_args,
         }));
         if let Some(err) = resp.get("error").and_then(|v| v.as_str()) {
             bail!("{err}");

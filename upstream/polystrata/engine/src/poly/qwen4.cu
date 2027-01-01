@@ -45,13 +45,33 @@ void launched(const char* what) {
 
 __device__ __forceinline__ float q4_sigmoid(float x) { return 1.0f / (1.0f + expf(-x)); }
 
-__device__ __forceinline__ int q4_xor_lane_i(int v, int offset) {
 #if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
     defined(__gfx1150__) || defined(__gfx1151__)
+#define Q4_RDNA3_DPP 1
+#else
+#define Q4_RDNA3_DPP 0
+#endif
+
+#if defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1033__) || \
+    defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__)
+#define Q4_RDNA2_DPP 1
+#else
+#define Q4_RDNA2_DPP 0
+#endif
+
+__device__ __forceinline__ int q4_xor_lane_i(int v, int offset) {
+#if Q4_RDNA3_DPP
     if (offset == 1) return __builtin_amdgcn_mov_dpp(v, 0xB1, 0xF, 0xF, false);
     if (offset == 2) return __builtin_amdgcn_mov_dpp(v, 0x4E, 0xF, 0xF, false);
     if (offset == 4) return __builtin_amdgcn_update_dpp(v, v, 0x164, 0xF, 0xF, false);
     if (offset == 8) return __builtin_amdgcn_update_dpp(v, v, 0x168, 0xF, 0xF, false);
+    if (offset == 16) return __builtin_amdgcn_permlanex16(v, v, 0x76543210u, 0xFEDCBA98u, false, false);
+    return __shfl_xor_sync(0xffffffffu, v, offset, WARP);
+#elif Q4_RDNA2_DPP
+    if (offset == 1) return __builtin_amdgcn_mov_dpp(v, 0xB1, 0xF, 0xF, false);
+    if (offset == 2) return __builtin_amdgcn_mov_dpp(v, 0x4E, 0xF, 0xF, false);
+    if (offset == 4) return __builtin_amdgcn_permlane16(v, v, 0x32107654u, 0xBA98FEDCu, false, false);
+    if (offset == 8) return __builtin_amdgcn_permlane16(v, v, 0xFEDCBA98u, 0x76543210u, false, false);
     if (offset == 16) return __builtin_amdgcn_permlanex16(v, v, 0x76543210u, 0xFEDCBA98u, false, false);
     return __shfl_xor_sync(0xffffffffu, v, offset, WARP);
 #else
@@ -64,8 +84,7 @@ __device__ __forceinline__ float q4_xor_lane_f(float v, int offset) {
 }
 
 __device__ __forceinline__ float warp_sum(float v) {
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if Q4_RDNA3_DPP || Q4_RDNA2_DPP
     v += q4_xor_lane_f(v, 1);
     v += q4_xor_lane_f(v, 2);
     v += q4_xor_lane_f(v, 4);
@@ -80,8 +99,7 @@ __device__ __forceinline__ float warp_sum(float v) {
 }
 
 __device__ __forceinline__ float warp_max(float v) {
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if Q4_RDNA3_DPP || Q4_RDNA2_DPP
     v = fmaxf(v, q4_xor_lane_f(v, 1));
     v = fmaxf(v, q4_xor_lane_f(v, 2));
     v = fmaxf(v, q4_xor_lane_f(v, 4));

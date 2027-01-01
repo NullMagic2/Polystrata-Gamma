@@ -56,13 +56,33 @@ constexpr int KDA_TERMS = 16, KDA_COLUMNS = 16;   // kda_state_kernel: a thread'
 // the indexer: a key's values; idx_score_kernel's keys a tile and tokens a block; idx_select_kernel's threads
 constexpr int IDX_DIM = 128, IDX_TILE = 32, IDX_WARPS = 8, IDX_SELECT = 1024;
 
-__device__ __forceinline__ int hip_xor_lane_i(int bits, int offset) {
 #if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
     defined(__gfx1150__) || defined(__gfx1151__)
+#define KERN_RDNA3_DPP 1
+#else
+#define KERN_RDNA3_DPP 0
+#endif
+
+#if defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1033__) || \
+    defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__)
+#define KERN_RDNA2_DPP 1
+#else
+#define KERN_RDNA2_DPP 0
+#endif
+
+__device__ __forceinline__ int hip_xor_lane_i(int bits, int offset) {
+#if KERN_RDNA3_DPP
     if (offset == 1) return __builtin_amdgcn_mov_dpp(bits, 0xB1, 0xF, 0xF, false);
     if (offset == 2) return __builtin_amdgcn_mov_dpp(bits, 0x4E, 0xF, 0xF, false);
     if (offset == 4) return __builtin_amdgcn_update_dpp(bits, bits, 0x164, 0xF, 0xF, false);
     if (offset == 8) return __builtin_amdgcn_update_dpp(bits, bits, 0x168, 0xF, 0xF, false);
+    if (offset == 16) return __builtin_amdgcn_permlanex16(bits, bits, 0x76543210u, 0xFEDCBA98u, false, false);
+    return __shfl_xor_sync(0xffffffff, bits, offset, WARP);
+#elif KERN_RDNA2_DPP
+    if (offset == 1) return __builtin_amdgcn_mov_dpp(bits, 0xB1, 0xF, 0xF, false);
+    if (offset == 2) return __builtin_amdgcn_mov_dpp(bits, 0x4E, 0xF, 0xF, false);
+    if (offset == 4) return __builtin_amdgcn_permlane16(bits, bits, 0x32107654u, 0xBA98FEDCu, false, false);
+    if (offset == 8) return __builtin_amdgcn_permlane16(bits, bits, 0xFEDCBA98u, 0x76543210u, false, false);
     if (offset == 16) return __builtin_amdgcn_permlanex16(bits, bits, 0x76543210u, 0xFEDCBA98u, false, false);
     return __shfl_xor_sync(0xffffffff, bits, offset, WARP);
 #else
@@ -71,8 +91,7 @@ __device__ __forceinline__ int hip_xor_lane_i(int bits, int offset) {
 }
 
 __device__ __forceinline__ float hip_xor_lane_f(float v, int offset) {
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if KERN_RDNA3_DPP || KERN_RDNA2_DPP
     return __int_as_float(hip_xor_lane_i(__float_as_int(v), offset));
 #else
     return __shfl_xor_sync(0xffffffff, v, offset, WARP);
@@ -80,8 +99,7 @@ __device__ __forceinline__ float hip_xor_lane_f(float v, int offset) {
 }
 
 __device__ __forceinline__ float warp_sum(float x) {
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if KERN_RDNA3_DPP || KERN_RDNA2_DPP
     x += hip_xor_lane_f(x, 1);
     x += hip_xor_lane_f(x, 2);
     x += hip_xor_lane_f(x, 4);
@@ -114,8 +132,7 @@ __device__ __forceinline__ float lanes_sum(float x, int lanes) {
 }
 
 __device__ __forceinline__ float block_max(float x, float* part) {
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if KERN_RDNA3_DPP || KERN_RDNA2_DPP
     x = fmaxf(x, hip_xor_lane_f(x, 1));
     x = fmaxf(x, hip_xor_lane_f(x, 2));
     x = fmaxf(x, hip_xor_lane_f(x, 4));
@@ -561,8 +578,7 @@ gemv_hip_vec_kernel(const W* __restrict__ w1, const W* __restrict__ w2, const fl
     const bool pow2 = (n8 >= 128) && ((n8 & (n8 - 1)) == 0);
     const int mask = pow2 ? (n8 - 1) : 0;
     const int rot = pow2 ? (((int(blockIdx.x) + wave) * 32) & mask) : 0;
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if KERN_RDNA3_DPP || KERN_RDNA2_DPP
     __builtin_amdgcn_s_setprio(3);
 #endif
     if constexpr (sizeof(W) == 2) {
@@ -657,8 +673,7 @@ gemv_hip_vec_kernel(const W* __restrict__ w1, const W* __restrict__ w2, const fl
             }
         }
     }
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__)
+#if KERN_RDNA3_DPP || KERN_RDNA2_DPP
     __builtin_amdgcn_s_setprio(0);
 #endif
 #pragma unroll
