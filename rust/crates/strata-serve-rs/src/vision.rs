@@ -1261,13 +1261,26 @@ impl ExternalVisionEncoder {
             encoded.push(self.encode_one(img)?);
         }
 
-        // Resolve image pad token ID (`<|image_pad|>` -> `<|image|>` -> `[IMG]`)
-        let pad_tok = ["<|image_pad|>", "<|image|>", "[IMG]"]
+        // Resolve image pad token ID, preferring whichever single-token marker actually appears
+        // in `ids` with the expected image count (`<|image_pad|>`, `<|image|>`, `<|image_soft_token|>`, `[IMG]`).
+        let candidates: Vec<i32> = ["<|image_pad|>", "<|image|>", "<|image_soft_token|>", "[IMG]"]
             .iter()
-            .find_map(|s| {
+            .filter_map(|s| {
                 let v = tokenizer.encode(s, true, &[]);
                 (v.len() == 1).then(|| v[0])
             })
+            .collect();
+        let pad_tok = candidates
+            .iter()
+            .copied()
+            .find(|&tok| ids.iter().filter(|&&t| t == tok).count() == encoded.len())
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|&tok| ids.contains(&tok))
+            })
+            .or_else(|| candidates.first().copied())
             .context("Tokenizer has no single-token image pad marker (<|image_pad|> / <|image|>)")?;
 
         let mut expanded = Vec::with_capacity(

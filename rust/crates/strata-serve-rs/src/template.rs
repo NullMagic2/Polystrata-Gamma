@@ -379,6 +379,17 @@ impl ChatTemplate {
         add_generation_prompt: bool,
         kwargs: &Map<String, Value>,
     ) -> Result<String, TemplateError> {
+        self.render_with_tokenizer(messages, tools, add_generation_prompt, kwargs, None)
+    }
+
+    fn render_with_tokenizer(
+        &self,
+        messages: &[Value],
+        tools: Option<&[Value]>,
+        add_generation_prompt: bool,
+        kwargs: &Map<String, Value>,
+        tokenizer: Option<&Tokenizer>,
+    ) -> Result<String, TemplateError> {
         let mut msgs = filter_empty_assistant_turns(messages);
         if self.compact_think {
             msgs = split_inline_think(&msgs);
@@ -461,46 +472,87 @@ impl ChatTemplate {
             ));
         }
 
+        let expected_images = collect_message_images(&msgs).len();
+        let img_placeholder =
+            resolve_image_placeholder(self.dialect, &self.source, tokenizer);
+
         if self.has_jinja {
             if let Ok(tpl) = self.env.get_template("chat") {
-                let mut ctx = Map::new();
-                ctx.insert("messages".into(), Value::Array(msgs.clone()));
-                if let Some(ref tl) = normalized_tools {
-                    ctx.insert("tools".into(), Value::Array(tl.clone()));
-                } else {
-                    ctx.insert("tools".into(), Value::Null);
-                }
-                ctx.insert(
-                    "add_generation_prompt".into(),
-                    Value::Bool(add_generation_prompt),
-                );
-                ctx.insert("bos_token".into(), json!(self.default_bos_token()));
-                ctx.insert("eos_token".into(), json!(self.default_eos_token()));
-                for (k, v) in &kw {
-                    ctx.insert(k.clone(), v.clone());
-                }
+                let render_attempt = |attempt_msgs: Vec<Value>| -> Result<Option<String>, TemplateError> {
+                    let mut ctx = Map::new();
+                    ctx.insert("messages".into(), Value::Array(attempt_msgs));
+                    if let Some(ref tl) = normalized_tools {
+                        ctx.insert("tools".into(), Value::Array(tl.clone()));
+                    } else {
+                        ctx.insert("tools".into(), Value::Null);
+                    }
+                    ctx.insert(
+                        "add_generation_prompt".into(),
+                        Value::Bool(add_generation_prompt),
+                    );
+                    ctx.insert("bos_token".into(), json!(self.default_bos_token()));
+                    ctx.insert("eos_token".into(), json!(self.default_eos_token()));
+                    for (k, v) in &kw {
+                        ctx.insert(k.clone(), v.clone());
+                    }
 
-                match tpl.render(MjValue::from_serialize(&ctx)) {
-                    Ok(rendered) => return Ok(rendered),
-                    Err(err) => {
-                        let msg = err.to_string();
-                        if msg.contains("TemplateRequestError:") {
-                            let clean = msg
-                                .split("TemplateRequestError:")
-                                .nth(1)
-                                .unwrap_or(&msg)
-                                .trim()
-                                .to_string();
-                            return Err(TemplateError::BadRequest(clean));
+                    match tpl.render(MjValue::from_serialize(&ctx)) {
+                        Ok(rendered) => Ok(Some(rendered)),
+                        Err(err) => {
+                            let msg = err.to_string();
+                            if msg.contains("TemplateRequestError:") {
+                                let clean = msg
+                                    .split("TemplateRequestError:")
+                                    .nth(1)
+                                    .unwrap_or(&msg)
+                                    .trim()
+                                    .to_string();
+                                return Err(TemplateError::BadRequest(clean));
+                            }
+                            Ok(None)
                         }
-                        // Fallback to native dialect formatter if exotic Jinja expression failed
+                    }
+                };
+
+                if expected_images == 0 {
+                    if let Some(rendered) = render_attempt(msgs.clone())? {
+                        return Ok(rendered);
+                    }
+                } else {
+                    let template_handles_images = self.source.contains("<|image_pad|>")
+                        || self.source.contains("<|image|>")
+                        || self.source.contains("<|image_soft_token|>")
+                        || self.source.contains("[IMG]");
+                    if template_handles_images {
+                        if let Some(rendered) =
+                            render_attempt(enrich_jinja_image_parts(&msgs))?
+                        {
+                            if count_unmarked_image_markers(&rendered) == expected_images {
+                                return Ok(rendered);
+                            }
+                        }
+                    }
+                    // Flatten multimodal content arrays into strings containing the exact model
+                    // image placeholder (after PUA literal protection has already wrapped user text)
+                    // so text-only or quirky GGUF Jinja templates still emit all image placeholders.
+                    if let Some(rendered) =
+                        render_attempt(flatten_message_images(&msgs, &img_placeholder))?
+                    {
+                        if count_unmarked_image_markers(&rendered) == expected_images {
+                            return Ok(rendered);
+                        }
                     }
                 }
             }
         }
 
+        let fallback_msgs = if expected_images > 0 {
+            flatten_message_images(&msgs, &img_placeholder)
+        } else {
+            msgs
+        };
         Ok(self.render_fallback(
-            &msgs,
+            &fallback_msgs,
             normalized_tools.as_deref(),
             add_generation_prompt,
             &kw,
@@ -566,11 +618,12 @@ impl ChatTemplate {
         let literals = collect_protected_literals(tokenizer);
         let (marked_msgs, marked_tools, changed) =
             mark_literals_in_payload(messages, tools, &literals);
-        let rendered = self.render(
+        let rendered = self.render_with_tokenizer(
             &marked_msgs,
             marked_tools.as_deref(),
             true,
             kwargs,
+            Some(tokenizer),
         )?;
         let (clean_prompt, plain_spans) = if changed {
             unmark_literals(&rendered)
@@ -726,6 +779,145 @@ fn lcp_len(a: &[i32], b: &[i32]) -> usize {
 // ============================================================================
 // Fallback Prompt Formatters (ChatML, NemoChonk/Tekken, Muse-Glimmer, Gemma-4)
 // ============================================================================
+
+fn resolve_image_placeholder(
+    dialect: ParserDialect,
+    template_src: &str,
+    tokenizer: Option<&Tokenizer>,
+) -> String {
+    let has_tok = |s: &str| -> bool {
+        tokenizer
+            .map(|t| t.encode(s, true, &[]).len() == 1)
+            .unwrap_or(false)
+    };
+    if tokenizer.is_some() {
+        if (dialect == ParserDialect::NemoChonk || template_src.contains("[IMG]")) && has_tok("[IMG]")
+        {
+            return "[IMG]".to_string();
+        }
+        if matches!(dialect, ParserDialect::Gemma4 | ParserDialect::MuseGlimmer) {
+            if has_tok("<|image|>") {
+                return "<|image|>".to_string();
+            }
+            if has_tok("<|image_soft_token|>") {
+                return "<|image_soft_token|>".to_string();
+            }
+        }
+        if has_tok("<|image_pad|>") {
+            if has_tok("<|vision_start|>") && has_tok("<|vision_end|>") {
+                return "<|vision_start|><|image_pad|><|vision_end|>".to_string();
+            }
+            return "<|image_pad|>".to_string();
+        }
+        if has_tok("<|image|>") {
+            return "<|image|>".to_string();
+        }
+        if has_tok("<|image_soft_token|>") {
+            return "<|image_soft_token|>".to_string();
+        }
+        if has_tok("[IMG]") {
+            return "[IMG]".to_string();
+        }
+    }
+    if template_src.contains("<|vision_start|>") && template_src.contains("<|image_pad|>") {
+        "<|vision_start|><|image_pad|><|vision_end|>".to_string()
+    } else if template_src.contains("<|image_pad|>") {
+        "<|image_pad|>".to_string()
+    } else if template_src.contains("[IMG]") || dialect == ParserDialect::NemoChonk {
+        "[IMG]".to_string()
+    } else if template_src.contains("<|image_soft_token|>") {
+        "<|image_soft_token|>".to_string()
+    } else if template_src.contains("<|image|>")
+        || matches!(dialect, ParserDialect::Gemma4 | ParserDialect::MuseGlimmer)
+    {
+        "<|image|>".to_string()
+    } else {
+        "<|vision_start|><|image_pad|><|vision_end|>".to_string()
+    }
+}
+
+fn enrich_jinja_image_parts(messages: &[Value]) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|m| {
+            let Some(obj) = m.as_object() else {
+                return m.clone();
+            };
+            let Some(arr) = obj.get("content").and_then(|v| v.as_array()) else {
+                return m.clone();
+            };
+            let mut out_obj = obj.clone();
+            let enriched: Vec<Value> = arr
+                .iter()
+                .map(|part| {
+                    let Some(pobj) = part.as_object() else {
+                        return part.clone();
+                    };
+                    if pobj.get("type").and_then(|v| v.as_str()) == Some("image") {
+                        let mut p = pobj.clone();
+                        if let Some(src) = p.get("source").and_then(|v| v.as_str()).map(String::from)
+                        {
+                            p.entry("image").or_insert_with(|| json!(src));
+                            p.entry("image_url").or_insert_with(|| json!({ "url": src }));
+                        }
+                        Value::Object(p)
+                    } else {
+                        part.clone()
+                    }
+                })
+                .collect();
+            out_obj.insert("content".to_string(), Value::Array(enriched));
+            Value::Object(out_obj)
+        })
+        .collect()
+}
+
+fn flatten_message_images(messages: &[Value], placeholder: &str) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|m| {
+            let Some(obj) = m.as_object() else {
+                return m.clone();
+            };
+            if !obj.get("content").map(|v| v.is_array()).unwrap_or(false) {
+                return m.clone();
+            }
+            let mut out_obj = obj.clone();
+            let text = content_as_prompt_text(obj.get("content"), placeholder);
+            out_obj.insert("content".to_string(), Value::String(text));
+            Value::Object(out_obj)
+        })
+        .collect()
+}
+
+fn count_unmarked_image_markers(rendered: &str) -> usize {
+    const MARKERS: [&str; 4] = ["<|image_pad|>", "<|image|>", "<|image_soft_token|>", "[IMG]"];
+    let mut count = 0usize;
+    let mut pos = 0usize;
+    let mut inside_pua = false;
+    while pos < rendered.len() {
+        let ch = rendered[pos..].chars().next().unwrap();
+        if ch == PUA_OPEN {
+            inside_pua = true;
+            pos += ch.len_utf8();
+            continue;
+        }
+        if ch == PUA_CLOSE {
+            inside_pua = false;
+            pos += ch.len_utf8();
+            continue;
+        }
+        if !inside_pua {
+            if let Some(m) = MARKERS.iter().find(|&&m| rendered[pos..].starts_with(m)) {
+                count += 1;
+                pos += m.len();
+                continue;
+            }
+        }
+        pos += ch.len_utf8();
+    }
+    count
+}
 
 fn content_as_prompt_text(content: Option<&Value>, img_placeholder: &str) -> String {
     let Some(val) = content else {
@@ -1148,6 +1340,8 @@ fn collect_protected_literals(tokenizer: &Tokenizer) -> Vec<String> {
         "<|vision_start|>",
         "<|image_pad|>",
         "<|vision_end|>",
+        "<|image|>",
+        "<|image_soft_token|>",
         "[IMG]",
     ] {
         set.insert(s.to_string());
@@ -2402,5 +2596,58 @@ mod tests {
         assert!(tpl
             .resolve_prefix(&json!({"bad": 1}), &tok, &msgs, None, &kw, &ids, false)
             .is_err());
+    }
+
+    #[test]
+    fn test_multimodal_images_with_text_only_and_vlm_jinja_templates() {
+        let (b2u, _) = bytes_to_unicode_tables();
+        let mut tokens: Vec<String> = (0..256).map(|b| b2u[b].to_string()).collect();
+        let mut types = vec![1i32; 256];
+        for ctrl in [
+            "<|im_start|>",
+            "<|im_end|>",
+            "<think>",
+            "</think>",
+            "<|vision_start|>",
+            "<|image_pad|>",
+            "<|vision_end|>",
+        ] {
+            tokens.push(ctrl.to_string());
+            types.push(3);
+        }
+        let tok = Tokenizer::new(tokens, vec![], Some(types), "qwen35", HashMap::new(), None)
+            .unwrap();
+        let pad_id = tok.ids["<|image_pad|>"];
+
+        // 1. Text-only Jinja template that ignores list content (common in community/abliterated GGUFs)
+        let text_only_jinja = "{%- for m in messages -%}<|im_start|>{{ m.role }}\n{%- if m.content is string %}{{ m.content }}{% endif %}<|im_end|>\n{%- endfor -%}<|im_start|>assistant\n";
+        let tpl = ChatTemplate::new(Some(text_only_jinja), "qwen36", "qwen36", "qwen3.6");
+        let msgs = vec![json!({
+            "role": "user",
+            "content": [
+                {"type": "image", "source": "data:image/png;base64,AAAA"},
+                {"type": "text", "text": "Describe this image (literal <|image_pad|> should stay text)."}
+            ]
+        })];
+        let (ids, _) = tpl
+            .encode_prompt(&tok, None, &msgs, None, &Map::new(), false)
+            .unwrap();
+        assert_eq!(
+            ids.iter().filter(|&&id| id == pad_id).count(),
+            1,
+            "text-only Jinja template must still emit exactly 1 real image pad token"
+        );
+
+        // 2. Multimodal Jinja template checking `item.image` / `item.image_url`
+        let vlm_jinja = "{%- for m in messages -%}<|im_start|>{{ m.role }}\n{%- if m.content is string %}{{ m.content }}{%- else -%}{%- for it in m.content -%}{%- if it.image is defined %}<|vision_start|><|image_pad|><|vision_end|>{%- elif it.text is defined %}{{ it.text }}{%- endif -%}{%- endfor -%}{%- endif -%}<|im_end|>\n{%- endfor -%}<|im_start|>assistant\n";
+        let tpl2 = ChatTemplate::new(Some(vlm_jinja), "qwen36", "qwen36", "qwen3.6");
+        let (ids2, _) = tpl2
+            .encode_prompt(&tok, None, &msgs, None, &Map::new(), false)
+            .unwrap();
+        assert_eq!(
+            ids2.iter().filter(|&&id| id == pad_id).count(),
+            1,
+            "multimodal Jinja template checking item.image must emit exactly 1 real image pad token"
+        );
     }
 }
