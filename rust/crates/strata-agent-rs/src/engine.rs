@@ -60,8 +60,6 @@ use crate::visual_browser::VisualBrowserManager;
 use crate::web::WebClient;
 
 const MAX_TOOL_FIXES: usize = 2;
-const MAX_STEPS_NORMAL: usize = 200;
-const MAX_STEPS_GOAL: usize = 500;
 const MAX_RING_FRAMES: usize = 2_048;
 const MAX_RECENT_TURNS: usize = 16;
 
@@ -1532,11 +1530,6 @@ async fn execute_turn_pipeline(
     );
     let configured_ram_rag_budget = compaction_policy.ram_rag_budget;
 
-    let max_steps = if is_goal_cmd {
-        MAX_STEPS_GOAL
-    } else {
-        MAX_STEPS_NORMAL
-    };
     const MAX_PARALLEL_SUBAGENTS: usize = 8;
     let helper_slots = Arc::new(Semaphore::new(MAX_PARALLEL_SUBAGENTS));
     let llm_concurrency = if req.endpoint.remote_model {
@@ -1565,12 +1558,11 @@ async fn execute_turn_pipeline(
     let mut collected_tool_records: Vec<Value> = Vec::new();
     let mut final_assistant_text = String::new();
     let mut finish_reason = "stop".to_string();
-    let mut completed_cleanly = false;
     let mut pending_vision_images: Vec<String> = Vec::new();
 
-    // 6. Main Multi-Turn Agent Execution Loop
+    // 6. Main Multi-Turn Agent Execution Loop (unbounded; stops when the model finishes or user cancels)
     let loop_result: Result<()> = async {
-        for step_idx in 0..max_steps {
+        for step_idx in 0usize.. {
             if turn.turn_cancel.is_cancelled() {
                 finish_reason = "aborted".to_string();
                 break;
@@ -1929,7 +1921,6 @@ async fn execute_turn_pipeline(
                 } else {
                     "stop".to_string()
                 };
-                completed_cleanly = true;
                 break;
             }
 
@@ -2330,20 +2321,8 @@ async fn execute_turn_pipeline(
                     "key": guard_msg,
                 }));
                 final_assistant_text.push_str(&format!("\n\n{guard_msg}"));
-                completed_cleanly = true;
                 break;
             }
-        }
-        if !completed_cleanly && !turn.turn_cancel.is_cancelled() {
-            let cap_note = format!(
-                "\n\nReached the {max_steps}-step turn limit. Send \"continue\" to keep going from here."
-            );
-            turn.emit(json!({
-                "type": "delta",
-                "own": true,
-                "text": cap_note,
-            }));
-            final_assistant_text.push_str(&cap_note);
         }
         Ok(())
     }
@@ -3680,7 +3659,7 @@ async fn run_bounded_subagent(
 
     let work = async {
         let mut final_reply = String::new();
-        for sub_step_idx in 0..MAX_STEPS_NORMAL {
+        for sub_step_idx in 0usize.. {
             if parent_turn.turn_cancel.is_cancelled() || helper_cancel.is_cancelled() {
                 bail!("Helper stopped.");
             }
