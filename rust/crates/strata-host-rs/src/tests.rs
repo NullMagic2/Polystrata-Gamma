@@ -625,6 +625,30 @@ async fn test_chat_store_conflicts_verbatim_edits_and_uploads() {
     );
     assert_eq!(fetched_png.bytes().await.unwrap().as_ref(), png.as_slice());
 
+    // Durable photoId round-trip: upload with client photoId, verify GET returns it, and DELETE chat cleans it up
+    let durable_id = "photo-durable-12345678";
+    let up_durable = client
+        .post(format!(
+            "{}/api/chat/upload?sessionId={chat_id}&name=thumb.png&photoId={durable_id}",
+            host.base_url
+        ))
+        .header("content-type", "image/png")
+        .body(png.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up_durable.status(), reqwest::StatusCode::OK);
+    let up_durable_json: Value = up_durable.json().await.unwrap();
+    assert_eq!(up_durable_json["files"][0].get("id"), Some(&json!(durable_id)));
+    host.state.uploads.sweep_old(&host.state.chats.ids());
+    let fetched_durable = client
+        .get(format!("{}/api/chat/upload/{durable_id}", host.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fetched_durable.status(), reqwest::StatusCode::OK);
+    assert_eq!(fetched_durable.bytes().await.unwrap().as_ref(), png.as_slice());
+
     // Upload DOCX, SDLPPX, XLSX, PPTX, PSD (`image/vnd.adobe.photoshop`), and binary `.bin`
     let attachment_cases: &[(&str, &str, &[u8])] = &[
         (
@@ -727,6 +751,13 @@ async fn test_chat_store_conflicts_verbatim_edits_and_uploads() {
     assert!(tracker.forgotten.lock().contains(chat_id));
     let remaining_conflicts: Vec<_> = fs::read_dir(&conflicts_dir).unwrap().flatten().collect();
     assert_eq!(remaining_conflicts.len(), 0);
+    // Deleting the chat also cleans up its durable uploaded photos
+    let gone_durable = client
+        .get(format!("{}/api/chat/upload/{durable_id}", host.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone_durable.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
 // ============================================================================

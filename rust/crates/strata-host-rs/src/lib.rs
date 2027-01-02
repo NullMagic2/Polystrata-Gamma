@@ -315,7 +315,7 @@ fn build_host_router_inner(
     let helper_records = Arc::new(HelperRecords::new(&chats.root));
     let attachments = Arc::new(ChatAttachments::new());
     let uploads = Arc::new(ChatUploads::new(data_dir.join("uploads")));
-    uploads.sweep_old();
+    uploads.sweep_old(&chats.ids());
     let drops = Arc::new(NativeDrops::new());
     let chat_folders = Arc::new(ChatFolders::new(data_dir.join("chat-folders.json")));
     let user_rules = Arc::new(UserRules::new(&data_dir));
@@ -1023,6 +1023,7 @@ async fn dispatch_api(
             Method::DELETE => match state.chats.remove(&chat_id) {
                 Ok(removed) => {
                     state.helper_records.forget(&chat_id);
+                    state.uploads.remove_for_chat(&chat_id);
                     state.agent.forget(&chat_id);
                     state.hub.send(
                         "chats",
@@ -1840,6 +1841,7 @@ async fn dispatch_api(
         }
         let as_file = query.get("asFile").map(String::as_str) == Some("1");
         let qname = query.get("name").map(String::as_str);
+        let photo_id = query.get("photoId").map(String::as_str);
         let ct = headers
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
@@ -1854,6 +1856,7 @@ async fn dispatch_api(
             &raw,
             ct.as_deref(),
             qname,
+            photo_id,
             as_file,
             &root,
             &state.attachments,
@@ -1863,15 +1866,21 @@ async fn dispatch_api(
         };
     }
     if let Some(up_id) = path.strip_prefix("/api/chat/upload/") {
-        if *method == Method::GET && !up_id.contains('/') {
-            let Some((bytes, mime, _name, _chat)) = state.uploads.get_image(up_id) else {
-                return err_resp(StatusCode::NOT_FOUND, "That picture is no longer available.");
-            };
-            let len = bytes.len();
-            let mut resp = Response::new(Body::from(bytes));
-            *resp.status_mut() = StatusCode::OK;
-            apply_file_response_headers(resp.headers_mut(), &mime, len);
-            return resp;
+        if !up_id.contains('/') {
+            if *method == Method::GET {
+                let Some((bytes, mime, _name, _chat)) = state.uploads.get_image(up_id) else {
+                    return err_resp(StatusCode::NOT_FOUND, "That picture is no longer available.");
+                };
+                let len = bytes.len();
+                let mut resp = Response::new(Body::from(bytes));
+                *resp.status_mut() = StatusCode::OK;
+                apply_file_response_headers(resp.headers_mut(), &mime, len);
+                return resp;
+            }
+            if *method == Method::DELETE {
+                let deleted = state.uploads.remove_image(up_id);
+                return json_resp(StatusCode::OK, json!({ "deleted": deleted }));
+            }
         }
     }
 

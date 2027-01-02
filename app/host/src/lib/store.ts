@@ -24,7 +24,7 @@ import { forkFields, isForkJob, TIME_SKIP_DURATION, timeSkipPrompt, timeSkipTabI
 import { PREVIEW_EXAMPLES, type PreviewArtifact } from './artifacts';
 import { lifecyclePolicy } from './lifecycle';
 import { newestServingState } from './serving-state';
-import { photoData, uploadChatPhotos, photoHistorySlots, pendingChatPhotos, takeChatPhotos, deleteStoredChatPhotos, dropChatPhotoQueue } from './chat-photos';
+import { photoData, uploadChatPhotos, photoHistorySlots, pendingChatPhotos, takeChatPhotos, deleteStoredChatPhotos, dropChatPhotoQueue, type ChatPhoto } from './chat-photos';
 import { localHistoryWindow } from './local-history';
 import { readHistoryPictures, lostPicturesNote } from './history-pictures';
 import { applyNativeEvent, nativeState } from './native';
@@ -807,7 +807,7 @@ function recordAgentFollowUp(sessionId: string, value: { id?: unknown; text?: un
     const continuation: ChatMessage = { id: continuationId, role: 'assistant', content: '', at, streaming: true };
     recorded = true;
     return { ...session, updatedAt: new Date().toISOString(), messages: [...session.messages.slice(0, replyIndex), { ...reply, streaming: false }, next, continuation, ...session.messages.slice(replyIndex + 1)] };
-  });
+  }, false);
   return recorded ? continuationId : null;
 }
 
@@ -1547,8 +1547,8 @@ let saveToast: string | null = null;
 
 const sessionWriter = createSessionWriter({
   transport: chatTransport,
-  delayMs: 15_000,
-  maxDelayMs: 30_000,
+  delayMs: 2_000,
+  maxDelayMs: 5_000,
   enabled: false,   // on once the host's chats have been read (loadChatsFromHost), so an older copy here never replaces a newer file
   // Nothing is trimmed to fit (#5192). A chat the host cannot write keeps its last file and stays whole here; it is reported and
   // tried again. A host that does not answer is retried quietly: that is the app being down, not a full disk.
@@ -1594,21 +1594,30 @@ export function flushSessions(): Promise<SaveResult> {
   return sessionWriter.flush();
 }
 
-/** The page is going away: send what can still be sent, and keep a last-moment copy of what the host has not confirmed (taken back at the next start). */
-function leavingPage() {
+const activeTokenFlushers = new Set<() => void>();
+const turnEndWaiters = new Map<string, (() => void)[]>();
+
+/** The page is going away: flush buffered tokens, send what can still be sent (synchronously on unload), and keep a last-moment copy of what the host has not confirmed. */
+function leavingPage(sync = false) {
+  for (const fn of [...activeTokenFlushers]) {
+    try { fn(); } catch { /* best effort */ }
+  }
   saveUiResumeSnapshot({
     activeSession: state.activeSession,
     remoteModel: state.remoteModel,
     previewOpen: state.sessions.find(s => s.id === state.activeSession)?.previewOpen ?? null,
   });
+  sessionWriter.schedule(state.sessions);
+  if (sync) sessionWriter.flushSync();
   void sessionWriter.flush();
   const unconfirmed = sessionWriter.notOnHost();
   if (unconfirmed.length) keepLastMomentCopy(browserStorage, unconfirmed);
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && window.addEventListener) {
-  window.addEventListener('pagehide', leavingPage);
-  document.addEventListener?.('visibilitychange', () => { if (document.visibilityState === 'hidden') leavingPage(); });
+  window.addEventListener('beforeunload', () => leavingPage(true));
+  window.addEventListener('pagehide', () => leavingPage(true));
+  document.addEventListener?.('visibilitychange', () => { if (document.visibilityState === 'hidden') leavingPage(false); });
   const archiveSweep = setInterval(() => { pruneExpiredArchivedSessions(); }, 60 * 60 * 1000);
   (archiveSweep as unknown as { unref?: () => void }).unref?.();
 }
@@ -2045,10 +2054,40 @@ function markTurn(sessionId: string, turn: { abort: AbortController; agent: bool
   if (turn) liveTurns.set(sessionId, turn); else liveTurns.delete(sessionId);
   set({ streaming: !!state.activeSession && liveTurns.has(state.activeSession), liveChats: liveTurns.size });
   document.documentElement.dataset.streaming = liveTurns.size ? 'true' : 'false';
+  if (!turn) {
+    const waiters = turnEndWaiters.get(sessionId);
+    if (waiters) {
+      turnEndWaiters.delete(sessionId);
+      for (const resolve of waiters) resolve();
+    }
+  }
+}
+
+/** Stop the active turn on `sessionId`, wait briefly for it to settle and persist its partial output, then run `next`. */
+export async function interruptAndSend(sessionId: string, next: () => Promise<void>): Promise<void> {
+  const active = liveTurns.get(sessionId);
+  if (active) {
+    const settled = new Promise<void>(resolve => {
+      const list = turnEndWaiters.get(sessionId) ?? [];
+      list.push(resolve);
+      turnEndWaiters.set(sessionId, list);
+    });
+    stopSession(sessionId);
+    const guard = setTimeout(() => {
+      if (liveTurns.get(sessionId) === active) active.abort.abort();
+    }, 2_500);
+    await settled;
+    clearTimeout(guard);
+  }
+  await next();
 }
 
 /** Stop a specific chat's turn (used by QuestionCard's Stop button and stopStreaming). */
 export function stopSession(sessionId: string) {
+  for (const fn of [...activeTokenFlushers]) {
+    try { fn(); } catch { /* best effort */ }
+  }
+  void flushSessions();
   const turn = liveTurns.get(sessionId);
   if (!sessionId || !turn) {
     removeAgentAsk(sessionId);
@@ -2368,7 +2407,7 @@ export async function approvePlan(sessionId: string, planId: string) {
 /** "Start as goal" (and Resume on a paused plan): the host streams the run like any chat turn. */
 export async function startPlanGoal(planId: string) { await sendMessage('', { planId }); }
 
-export async function sendMessage(text: string, options: { parked?: boolean; fromLoop?: boolean; goalAction?: 'resume'; planId?: string; shown?: string; title?: string; markdown?: boolean; reattach?: string; requestId?: string; wake?: boolean } = {}) {
+export async function sendMessage(text: string, options: { parked?: boolean; fromLoop?: boolean; goalAction?: 'resume'; planId?: string; shown?: string; title?: string; markdown?: boolean; reattach?: string; requestId?: string; wake?: boolean; photos?: ChatPhoto[]; sessionId?: string } = {}) {
   // `reattach`: a turn the host is still running for this chat (or finished while the page was away) is taken over again after a reload, not started.
   const reattach = options.reattach;
   if (state.streaming && !reattach) {
@@ -2400,12 +2439,14 @@ export async function sendMessage(text: string, options: { parked?: boolean; fro
   }
   const pictureCheck=pictureStatus(nativeState(),state.remoteModel,state.providers);
   const useDraftPictures=!reattach && !options.parked && !options.fromLoop && !resume && !planStart;
-  if(useDraftPictures&&pendingChatPhotos(state.activeSession).length&&!pictureCheck.ok){pushToast('error','This model cannot read pictures',tr(pictureCheck.message));return;}
-  const pictures=useDraftPictures?takeChatPhotos(state.activeSession):[];
+  const draftTargetId = options.sessionId ?? state.activeSession;
+  const hasQueuedPictures = (options.photos?.length ?? 0) > 0 || (useDraftPictures && pendingChatPhotos(draftTargetId).length > 0);
+  if(hasQueuedPictures&&!pictureCheck.ok){pushToast('error','This model cannot read pictures',tr(pictureCheck.message));return;}
+  const pictures=options.photos ?? (useDraftPictures?takeChatPhotos(draftTargetId):[]);
   const body=text.trim()||(pictures.length?'Describe this picture.':'');
   if(!body&&!resume&&!planStart&&!reattach)return;
 
-  let sessionId = reattach ?? state.activeSession;
+  let sessionId = reattach ?? options.sessionId ?? state.activeSession;
   if (!sessionId) sessionId = newSession().id;
 
   const quoteSources = takeQuoteSources(body);   // #5993: the numbers of a numbered quote and the messages they came from
@@ -2456,7 +2497,7 @@ export async function sendMessage(text: string, options: { parked?: boolean; fro
     title: s.messages.length === 0 && !resume && !planStart ? (options.title ?? (shortTitle(body))) : s.title,
     updatedAt: new Date().toISOString(),
     messages: [...s.messages, ...(resume || planStart ? [] : [userMsg]), assistantMsg],
-  }));
+  }), false);
 
   const turnAbort = new AbortController();
   markTurn(sessionId, { abort: turnAbort, agent: false });
@@ -2485,6 +2526,7 @@ export async function sendMessage(text: string, options: { parked?: boolean; fro
     if (waitingTimer !== null) { clearTimeout(waitingTimer); waitingTimer = null; }
     for (const [kind, text] of waiting.splice(0)) if (kind === 'delta') applyDelta(text); else applyReasoning(text);
   };
+  activeTokenFlushers.add(flushWaiting);
   const queueText = (kind: 'reasoning' | 'delta', text: string) => {
     const last = waiting[waiting.length - 1];
     if (last && last[0] === kind) last[1] += text; else waiting.push([kind, text]);
@@ -2632,11 +2674,16 @@ export async function sendMessage(text: string, options: { parked?: boolean; fro
           }
         } else if (type === 'agent-tool') {
           const tool = frame.tool as ToolCall;
-          patchAssistant(m => {
-            const existing = m.tools?.find(t => t.id === tool.id);
-            const next: ToolCall = { ...existing, ...tool, live: true };
-            return { ...m, tools: existing ? m.tools!.map(t => t.id === tool.id ? next : t) : [...(m.tools ?? []), next] };
-          });
+          patchSession(sessionId, (s) => ({
+            ...s,
+            updatedAt: new Date().toISOString(),
+            messages: s.messages.map((m) => {
+              if (m.id !== assistantId) return m;
+              const existing = m.tools?.find(t => t.id === tool.id);
+              const next: ToolCall = { ...existing, ...tool, live: true };
+              return { ...m, tools: existing ? m.tools!.map(t => t.id === tool.id ? next : t) : [...(m.tools ?? []), next] };
+            }),
+          }), !(tool.state === 'done' || tool.state === 'error' || tool.state === 'denied'));
         } else if (type === 'agent') {
           const id = typeof (frame.agent as { id?: unknown } | undefined)?.id === 'string' ? (frame.agent as { id: string }).id : '';
           patchSession(sessionId, s => id && s.dismissedAgentIds?.includes(id) ? s : ({ ...s, agents: updateAgent(s.agents ?? [], frame.agent) }));
@@ -2731,6 +2778,7 @@ export async function sendMessage(text: string, options: { parked?: boolean; fro
       patchAssistant((m) => ({ ...m, streaming: false }));
     }
   } finally {
+    activeTokenFlushers.delete(flushWaiting);
     flushWaiting();
     // Release this turn before any optional work, even if the transport failed.
     if (liveTurns.get(sessionId)?.abort === turnAbort) {

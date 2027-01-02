@@ -128,6 +128,7 @@ export interface ChatTransport {
   list(): Promise<{ chats: HostChatEntry[]; damaged?: string[]; newer?: string[] }>;
   get(id: string): Promise<{ rev: number; session: Session } | null>;
   put(id: string, text: string, baseRev: number | null, opts?: { durable?: boolean }): Promise<{ rev: number; conflict: boolean }>;
+  putSync?(id: string, text: string, baseRev: number | null): { rev: number; conflict: boolean } | null;
   remove(id: string): Promise<void>;
   importMany(sessions: Session[]): Promise<{ imported: string[]; skipped: string[]; failed: { id: string; error: string; code?: string }[] }>;
 }
@@ -349,9 +350,42 @@ export function createSessionWriter(options: SessionWriterOptions) {
     if (enabled && timer === null) timer = setTimeout(() => { timer = null; void flush({ durable: false }); }, wait);
   };
 
+  /** Synchronous best-effort flush for beforeunload/pagehide so localhost host writes finish before window teardown. */
+  const flushSync = (): number => {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    if (!enabled || !transport.putSync) return 0;
+    const list = pending ?? lastSessions;
+    let written = 0;
+    for (const s of list) {
+      let meta = cache.get(s);
+      let text: string | undefined;
+      if (meta === undefined) {
+        options.onSerialize?.(s);
+        text = serializeSession(s);
+        meta = sessionFingerprint(text);
+        cache.set(s, meta);
+      }
+      if (sameFingerprint(sent.get(s.id), meta)) continue;
+      text ??= serializeSession(s);
+      try {
+        const saved = transport.putSync(s.id, text, revs.get(s.id) ?? null);
+        if (saved) {
+          revs.set(s.id, saved.rev);
+          known.add(s.id);
+          sent.set(s.id, meta);
+          cache.set(s, meta);
+          failedIds.delete(s.id);
+          written++;
+        }
+      } catch { /* fallback to async flush + last-moment copy */ }
+    }
+    return written;
+  };
+
   return {
     schedule,
     flush,
+    flushSync,
     hasPending: () => pending !== null || running !== null,
     /** Start saving (the host's chats have been read). Whatever was scheduled meanwhile is saved now. */
     enable() { enabled = true; if (pending !== null) void flush(); },

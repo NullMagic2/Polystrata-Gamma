@@ -203,12 +203,20 @@ impl ChatUploads {
         Some(meta)
     }
 
+    fn valid_upload_id(id: &str) -> bool {
+        (8..=128).contains(&id.len())
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    }
+
     pub fn accept(
         &self,
         chat_id: &str,
         body: &[u8],
         content_type: Option<&str>,
         query_name: Option<&str>,
+        preferred_id: Option<&str>,
         as_file: bool,
         chat_root: &Path,
         attachments: &ChatAttachments,
@@ -281,9 +289,14 @@ impl ChatUploads {
             return Err(UploadError::bad("Drop up to ten files at a time."));
         }
 
+        let single_preferred = if files.len() == 1 {
+            preferred_id.filter(|id| Self::valid_upload_id(id))
+        } else {
+            None
+        };
         let mut results = Vec::with_capacity(files.len());
         for f in files {
-            results.push(self.save_one(chat_id, f, as_file, chat_root, attachments)?);
+            results.push(self.save_one(chat_id, f, single_preferred, as_file, chat_root, attachments)?);
         }
         Ok(results)
     }
@@ -292,6 +305,7 @@ impl ChatUploads {
         &self,
         chat_id: &str,
         f: RawUploadItem,
+        preferred_id: Option<&str>,
         as_file: bool,
         chat_root: &Path,
         attachments: &ChatAttachments,
@@ -317,8 +331,16 @@ impl ChatUploads {
                     MAX_IMAGE_BYTES / 1024 / 1024
                 )));
             }
-            let id = Uuid::new_v4().to_string();
+            let id = preferred_id
+                .map(String::from)
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
             let file_path = self.dir.join(format!("{id}.{ext}"));
+            if let Some(prev) = self.load_meta(&id) {
+                let prev_path = PathBuf::from(&prev.file);
+                if prev_path != file_path {
+                    let _ = fs::remove_file(prev_path);
+                }
+            }
             fs::write(&file_path, &f.bytes)
                 .map_err(|e| UploadError::bad(format!("Could not save upload: {e}")))?;
             let meta = StoredImageMeta {
@@ -401,7 +423,11 @@ impl ChatUploads {
             let Some((bytes, mime, name, owner_chat)) = self.get_image(id) else {
                 bail!("A picture is no longer available. Attach it again.");
             };
-            if !owner_chat.is_empty() && !chat_id.is_empty() && owner_chat != chat_id {
+            if !owner_chat.is_empty()
+                && owner_chat != "new"
+                && !chat_id.is_empty()
+                && owner_chat != chat_id
+            {
                 bail!("A picture is no longer available. Attach it again.");
             }
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -413,14 +439,87 @@ impl ChatUploads {
         Ok(out)
     }
 
-    pub fn sweep_old(&self) {
+    pub fn remove_image(&self, id: &str) -> bool {
+        if !Self::valid_upload_id(id) {
+            return false;
+        }
+        let mut removed = false;
+        let meta = self.index.lock().remove(id).or_else(|| {
+            let raw = fs::read_to_string(self.meta_file(id)).ok()?;
+            serde_json::from_str::<StoredImageMeta>(&raw).ok()
+        });
+        if let Some(m) = meta {
+            if fs::remove_file(&m.file).is_ok() {
+                removed = true;
+            }
+        }
+        if fs::remove_file(self.meta_file(id)).is_ok() {
+            removed = true;
+        }
+        removed
+    }
+
+    pub fn remove_for_chat(&self, chat_id: &str) {
+        if chat_id.is_empty() {
+            return;
+        }
+        let mut to_remove = Vec::new();
+        if let Ok(rd) = fs::read_dir(&self.dir) {
+            for ent in rd.flatten() {
+                let path = ent.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(meta) = serde_json::from_str::<StoredImageMeta>(&raw) {
+                        if meta.chat_id == chat_id {
+                            to_remove.push((meta.id, meta.file, path));
+                        }
+                    }
+                }
+            }
+        }
+        if to_remove.is_empty() {
+            return;
+        }
+        let mut guard = self.index.lock();
+        for (id, file, meta_path) in to_remove {
+            guard.remove(&id);
+            let _ = fs::remove_file(file);
+            let _ = fs::remove_file(meta_path);
+        }
+    }
+
+    /// Sweep orphaned uploads older than 24 hours while preserving every image
+    /// that still belongs to a saved chat in `keep_chats`.
+    pub fn sweep_old(&self, keep_chats: &std::collections::HashSet<String>) {
         let Ok(rd) = fs::read_dir(&self.dir) else { return };
+        let entries: Vec<_> = rd.flatten().collect();
+        let mut protected: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        for ent in &entries {
+            let path = ent.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(meta) = serde_json::from_str::<StoredImageMeta>(&raw) {
+                    if !meta.chat_id.is_empty() && keep_chats.contains(&meta.chat_id) {
+                        protected.insert(path);
+                        protected.insert(PathBuf::from(&meta.file));
+                    }
+                }
+            }
+        }
         let now = std::time::SystemTime::now();
-        for ent in rd.flatten() {
+        for ent in entries {
+            let path = ent.path();
+            if protected.contains(&path) {
+                continue;
+            }
             if let Ok(meta) = ent.metadata() {
                 if let Ok(mtime) = meta.modified() {
                     if now.duration_since(mtime).unwrap_or_default() > Duration::from_secs(86_400) {
-                        let _ = fs::remove_file(ent.path());
+                        let _ = fs::remove_file(path);
                     }
                 }
             }

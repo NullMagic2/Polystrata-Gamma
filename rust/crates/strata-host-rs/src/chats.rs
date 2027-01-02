@@ -347,6 +347,10 @@ impl ChatStore {
             .unwrap_or(0)
     }
 
+    pub fn ids(&self) -> HashSet<String> {
+        self.inner.lock().index.keys().cloned().collect()
+    }
+
     /// Read the stored envelope text (`{"v":1,"rev":...,"savedAt":...,"session":...}`) verbatim.
     pub fn read(&self, id: &str) -> Result<Option<String>, ChatStoreError> {
         if !valid_chat_id(id) {

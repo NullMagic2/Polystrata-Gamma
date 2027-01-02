@@ -24,7 +24,7 @@ import { DEFAULT_PREVIEW_FRACTION, PREVIEW_SPLIT_KEY, previewWidth } from '../li
 import { ComposerControls } from '../components/ComposerControls';
 import { ChatPhotos } from '../components/ChatPhotos';
 import { pictureStatus } from '../lib/pictures';
-import { useChatPhotos, removeChatPhoto } from '../lib/chat-photos';
+import { useChatPhotos, removeChatPhoto, takeChatPhotos } from '../lib/chat-photos';
 import { uploadChatFile, removeChatAttachment } from '../lib/chat-attach-file';
 import { nativeState, useNative } from '../lib/native';
 import { COMPACT_FILES_FROM, fileAction, mainResult, previewOf } from '../lib/deliverables';
@@ -55,7 +55,7 @@ import { Btn, Dialog, Icon, IconBtn, ErrorNotice, type IconName } from '../compo
 import { composerCap, scrollBehavior } from '../lib/responsive';
 import { relTime, cx, duration, tokens, tps } from '../lib/format';
 import { chosenRemote, hasModelToChat, showNoModelHint } from '../lib/composer-model';
-import { addQuote, clearQuotes, removeQuote, createSubagentExample, deleteInteraction, getState, go, newSession, parkMessage, takeParked, pushToast, setPreviewTabClosed, setPreviewPanelClosed, branchFrom, markRead, retryLast, selectSession, rewindTo, sendMessage, steerMessage, stopStreaming, useStore, } from '../lib/store';
+import { addQuote, clearQuotes, removeQuote, createSubagentExample, deleteInteraction, getState, go, interruptAndSend, newSession, parkMessage, takeParked, pushToast, setPreviewTabClosed, setPreviewPanelClosed, branchFrom, markRead, retryLast, selectSession, rewindTo, sendMessage, steerMessage, stopStreaming, useStore, } from '../lib/store';
 import { CopyBtn } from '../components/CopyBtn';
 import { KEYS_UP, PILL_DISTANCE, distanceFromBottom, followAfterScroll, wheelLeavesBottom } from '../lib/follow-scroll';
 import { getSlashCommands } from '../lib/commands';
@@ -618,7 +618,7 @@ export function ChatScreen() {
             .join('\n');
         const extraText = (attachments ?? []).filter(a => a.kind === 'text' && a.content).map(a => a.content).join('\n\n');
         const text = [fileNote, extraText, rawDraft.trim()].filter(Boolean).join('\n\n');
-        if (streaming && (queuedPhotos.length || attachments?.length)) return;
+        const hasAttachments = queuedPhotos.length > 0 || (attachments?.length ?? 0) > 0;
         if (queuedPhotos.length) {
             const { remoteModel, providers } = getState();
             const status = pictureStatus(nativeState(), remoteModel, providers);
@@ -629,11 +629,33 @@ export function ChatScreen() {
         if (!text && !queuedPhotos.length)
             return;
         if (streaming) {
-            // Typed while a goal runs: it waits in the queue, shown under the conversation. With no goal running there is nothing to queue behind.
-            if (!text || !session)
+            if (!session)
                 return;
             const plan = force ? 'steer' : busyPlan(whileBusy);
-            const out = quotedMessage(quotes, text, numberQuotes);
+            const out = text ? quotedMessage(quotes, text, numberQuotes) : '';
+            if (hasAttachments) {
+                if (plan !== 'steer' && !force) return;
+                const id = session.id;
+                if (steering.current.has(id)) return;
+                steering.current.add(id);
+                const capturedPhotos = takeChatPhotos(id);
+                const pendingUploads = (attachments ?? []).filter(a => (a.kind === 'pdf' || a.kind === 'file') && a.file);
+                actions.setDraft('');
+                actions.clearAttachments();
+                clearQuotes(id);
+                void interruptAndSend(id, async () => {
+                    for (const item of pendingUploads) {
+                        if (item.file) await uploadChatFile(item.file, id);
+                    }
+                    await sendMessage(out, { photos: capturedPhotos, sessionId: id });
+                }).catch(error => {
+                    pushToast('error', plainFailureText(error instanceof Error ? error.message : String(error)).message);
+                }).finally(() => steering.current.delete(id));
+                return;
+            }
+            // Typed while a goal runs: it waits in the queue, shown under the conversation. With no goal running there is nothing to queue behind.
+            if (!text)
+                return;
             if (plan === 'steer') {
                 const id = session.id;
                 const key = `strata.chat-draft.${id}`;
@@ -1007,7 +1029,7 @@ function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, on
         return () => { live = false; document.removeEventListener('paste', paste); };
     }, [awaitingQuestion, session?.id, textareaRef]);
     const staged = photos.length > 0 || attachedFiles.length > 0;
-    const canForce = streaming && !!draft.trim() && !draft.trimStart().startsWith('/') && !photos.length && !attachedFiles.length;
+    const canForce = streaming && !draft.trimStart().startsWith('/') && (!!draft.trim() || staged);
     // A command that runs at once (/compact, /website) clears only the "/..." the person typed to find it, never a message they were writing
     // when they opened the menu with its button (PR #5092 review).
     const commands = useSlashCommands(() => { if (/^\/\S*$/.test(draft)) clearDraft(); }, setDraft);
@@ -1130,7 +1152,6 @@ function Composer({ composerRef, loaded, streaming, onSubmit, onKey, session, on
             )) : ((!!draft.trim() && draft.trim() !== '/') || photos.length > 0 || attachedFiles.length > 0) ? <button type="button" className="composer-send" aria-label={tr("Send")} title={tr("Send")} disabled={(!canChat && timeSkipPrompt(draft) === null)} onClick={handleSend}><Icon name="arrow-up" size={17}/></button> : null}
           </div>
         </div>
-        {streaming && staged && <p className="xs muted composer__busy-hint" role="status">{tr("Send these attachments when the current response finishes.")}</p>}
         {tr(streaming && !staged && draft.trim() && whileBusy !== 'wait' ? <p className="xs muted composer__busy-hint" role="status">{tr(whileBusy === 'queue' ? "Enter sends it when the answer is done." : "Enter sends it at the next step, or after the answer if needed.")}</p> : null)}
         {tr(showNoModelHint({ streaming, canChat, hasText: !!draft.trim(), hasPhotos: photos.length > 0, bareSlash: draft.trim() === '/', isTimeSkip: timeSkipPrompt(draft) !== null }) ? <p className="xs muted composer__busy-hint" role="status">{tr("No model is loaded. Load one in Models to send this message.")} <button type="button" className="composer__hint-action" onClick={() => go('models')}>{tr("Models")}</button></p> : null)}
         </div>
