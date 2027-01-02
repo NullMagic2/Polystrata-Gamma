@@ -1056,6 +1056,9 @@ pub struct EngineConfig {
     pub retry_base_delay: Duration,
     pub sysfs_path: PathBuf,
     pub parallel_slots: usize,
+    /// When `true` (e.g. `ui_resource_profile == "work"`), keep the configured `--vram-reserve-mib`
+    /// even on Slate so the display compositor and desktop windows never starve for VRAM.
+    pub preserve_vram_reserve: bool,
     pub mock_mode: bool,
     pub mock_scripts: Vec<Vec<i32>>,
     pub mock_cycle: bool,
@@ -1085,6 +1088,7 @@ impl Default for EngineConfig {
             retry_base_delay: Duration::from_secs(2),
             sysfs_path: PathBuf::from("/sys"),
             parallel_slots: 1,
+            preserve_vram_reserve: false,
             mock_mode: false,
             mock_scripts: Vec::new(),
             mock_cycle: false,
@@ -1711,6 +1715,12 @@ impl EngineConfig {
             .unwrap_or(1)
             .max(1);
 
+        let preserve_vram_reserve = obj
+            .get("ui_resource_profile")
+            .and_then(|v| v.as_str())
+            == Some("work")
+            && extract_arg_usize(&args, "--vram-reserve-mib").unwrap_or(0) > 0;
+
         Ok(Self {
             exe,
             args,
@@ -1731,6 +1741,7 @@ impl EngineConfig {
             ready_timeout: Duration::from_secs_f64(ready_s),
             prefill_stall_timeout: stall_s.map(Duration::from_secs_f64),
             parallel_slots,
+            preserve_vram_reserve,
             ..Default::default()
         })
     }
@@ -1754,7 +1765,7 @@ impl EngineConfig {
                 env.entry("NC_REGISTER".into()).or_insert_with(|| "0".into());
                 env.entry("MAYA_NC_DIRECT_IO".into())
                     .or_insert_with(|| "0".into());
-            } else {
+            } else if !self.preserve_vram_reserve {
                 args = slate::launch_args(&self.exe, &args);
             }
         }

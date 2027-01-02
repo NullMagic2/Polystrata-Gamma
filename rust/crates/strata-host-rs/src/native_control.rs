@@ -3828,6 +3828,175 @@ impl NativeControl {
                 }
             }
         }
+
+        // Apply saved host power-saving mode (`inferencePower`: maximum | balanced | quiet),
+        // `resourceProfile` (`work` vs `performance`), `ramReserveGiB`, and `offloadBudgetMiB`
+        // directly to the engine launch config without any background killer guards.
+        {
+            let power_mode = self
+                .inference_power()
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("maximum")
+                .to_string();
+            let ram_keep_gib = self.ram_reserve().get("gib").and_then(|v| v.as_u64());
+            let offload_mib = self.offload_budget().get("mib").and_then(|v| v.as_u64());
+            let effective_profile = cfg
+                .get("ui_resource_profile")
+                .and_then(|v| v.as_str())
+                .unwrap_or("work")
+                .to_string();
+            let explicit_vram_reserve = args
+                .get("values")
+                .and_then(|v| v.get("vram_reserve_mib"))
+                .and_then(|v| v.as_u64())
+                .or_else(|| cfg.get("vram_reserve_mib").and_then(|v| v.as_u64()));
+            let is_poly_exe = cfg
+                .get("exe")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_ascii_lowercase().contains("strata-poly"))
+                .unwrap_or(false);
+            let is_maya_exe = cfg
+                .get("exe")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_ascii_lowercase().contains("maya-"))
+                .unwrap_or(false);
+            let hw_snap = self
+                .snapshot
+                .read()
+                .get("hardware")
+                .cloned()
+                .unwrap_or(Value::Null);
+            let max_vram_gb = hw_snap
+                .get("gpus")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|g| g.get("vram_gb").and_then(|v| v.as_f64()))
+                        .fold(0.0f64, f64::max)
+                })
+                .unwrap_or(0.0);
+            let total_ram_gb = hw_snap
+                .get("ram_gb")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+
+            if let Some(obj) = cfg.as_object_mut() {
+                let env_obj = obj
+                    .entry("env".to_string())
+                    .or_insert_with(|| json!({}));
+                if !env_obj.is_object() {
+                    *env_obj = json!({});
+                }
+                if let Some(env_map) = env_obj.as_object_mut() {
+                    // 1. Power saving (`inference-power.mjs` parity): let idle CPU/engine worker
+                    //    threads sleep sooner in `balanced` / `quiet` instead of busy-spinning.
+                    for k in [
+                        "STRATA_POLY_CPU_SPIN_US",
+                        "STRATA_POOL_SPIN_US",
+                        "STRATA_CPUEXP_SPIN_US",
+                        "OMP_WAIT_POLICY",
+                        "KMP_BLOCKTIME",
+                    ] {
+                        if env_map.remove(k).is_some() {
+                            mutated = true;
+                        }
+                    }
+                    let power_vars: &[(&str, &str)] = match power_mode.as_str() {
+                        "balanced" => &[
+                            ("STRATA_POLY_CPU_SPIN_US", "150"),
+                            ("STRATA_POOL_SPIN_US", "1000"),
+                            ("STRATA_CPUEXP_SPIN_US", "150"),
+                        ],
+                        "quiet" => &[
+                            ("STRATA_POLY_CPU_SPIN_US", "30"),
+                            ("STRATA_POOL_SPIN_US", "150"),
+                            ("STRATA_CPUEXP_SPIN_US", "30"),
+                            ("OMP_WAIT_POLICY", "PASSIVE"),
+                            ("KMP_BLOCKTIME", "0"),
+                        ],
+                        _ => &[],
+                    };
+                    for &(k, v) in power_vars {
+                        if std::env::var_os(k).is_none() {
+                            env_map.insert(k.to_string(), json!(v));
+                            mutated = true;
+                        }
+                    }
+
+                    // 2. Host offload budget (`offloadBudgetMiB`).
+                    if let Some(mib) = offload_mib {
+                        env_map.insert("GAMMA_OFFLOAD_BUDGET_MIB".to_string(), json!(mib.to_string()));
+                        mutated = true;
+                    } else if env_map.remove("GAMMA_OFFLOAD_BUDGET_MIB").is_some() {
+                        mutated = true;
+                    }
+
+                    // 3. RAM headroom (`ramReserveGiB` or 20% of RAM on `"work"` profile).
+                    if let Some(gib) = ram_keep_gib {
+                        env_map.insert("STRATA_RAM_KEEP_GIB".to_string(), json!(gib.to_string()));
+                        mutated = true;
+                    } else if effective_profile == "work" && total_ram_gb >= 16.0 {
+                        let keep_gib = ((total_ram_gb * 0.20).round() as u64).max(3);
+                        env_map.insert("STRATA_RAM_KEEP_GIB".to_string(), json!(keep_gib.to_string()));
+                        mutated = true;
+                    } else if env_map.remove("STRATA_RAM_KEEP_GIB").is_some() {
+                        mutated = true;
+                    }
+                }
+            }
+
+            // 4. Desktop VRAM headroom (`--vram-reserve-mib`) & conversation cache RAM floor so
+            //    `"work"` mode keeps enough free VRAM for the display compositor and window resizing.
+            if !is_maya_exe {
+                let mut vec_args = get_string_vec(&cfg, "args");
+                let has_vision_gpu = cfg.get("vision").is_some()
+                    && cfg.get("ui_vision_enabled").and_then(|v| v.as_bool()) != Some(false)
+                    && cfg
+                        .get("vision")
+                        .and_then(|v| v.get("gpu"))
+                        .and_then(|v| v.as_bool())
+                        != Some(false);
+                if let Some(explicit_mib) = explicit_vram_reserve {
+                    set_arg_pair(&mut vec_args, "--vram-reserve-mib", &explicit_mib.to_string());
+                    mutated = true;
+                } else if effective_profile == "work" {
+                    let reserve_mib: u64 = if has_vision_gpu || max_vram_gb >= 16.0 {
+                        2048
+                    } else if max_vram_gb > 0.0 {
+                        1536
+                    } else {
+                        1024
+                    };
+                    set_arg_pair(&mut vec_args, "--vram-reserve-mib", &reserve_mib.to_string());
+                    mutated = true;
+                } else {
+                    // Performance mode: keep a minimal safety floor (Slate driver may drop to 0).
+                    let reserve_mib: u64 = if has_vision_gpu { 1536 } else { 1024 };
+                    set_arg_pair(&mut vec_args, "--vram-reserve-mib", &reserve_mib.to_string());
+                    mutated = true;
+                }
+
+                if is_poly_exe {
+                    let ram_floor_mib: u64 = if let Some(gib) = ram_keep_gib {
+                        gib * 1024
+                    } else if effective_profile == "work" && total_ram_gb > 0.0 {
+                        ((total_ram_gb * 1024.0 * 0.20).round() as u64).max(2560)
+                    } else {
+                        2560
+                    };
+                    set_arg_pair(
+                        &mut vec_args,
+                        "--conversation-cache-min-free-mib",
+                        &ram_floor_mib.to_string(),
+                    );
+                    mutated = true;
+                }
+                if let Some(obj) = cfg.as_object_mut() {
+                    obj.insert("args".to_string(), json!(vec_args));
+                }
+            }
+        }
         if mutated {
             write_json_atomic(&cfg_path, &cfg, true)?;
         }
