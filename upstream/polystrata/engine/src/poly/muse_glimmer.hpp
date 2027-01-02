@@ -36,6 +36,9 @@ public:
     size_t card_row_bytes() const override;
     void save_card_rows(int64_t first, int64_t n, uint8_t* dst) override;
     void load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) override;
+    // Muse Glimmer 1.0/1.5 vision: causal 1D attention over strata-vision-muse .sve rows, with the
+    // same weightless pre-layer-0 RMSNorm applied by Engine::embed_rows() (llama.cpp muse-glimmer.cpp:69).
+    bool sees() const override { return true; }
 
     DFlash2Drafter* dflash2_drafter() noexcept { return df2_.get(); }
     const DFlash2Drafter* dflash2_drafter() const noexcept { return df2_.get(); }

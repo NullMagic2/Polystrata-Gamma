@@ -238,8 +238,21 @@ struct ActiveTurnHandle {
     approvals: Mutex<HashMap<String, PendingApprovalEntry>>,
     questions: Mutex<HashMap<String, PendingQuestionEntry>>,
     steer_inbox: Mutex<Vec<String>>,
+    /// Active local Polystrata `/v1/chat/completions` live stream `(base_url, api_key, gamma_live_id)`
+    /// while an LLM generation is in flight so `/api/chat/steer` can interrupt mid-stream.
+    active_live_steer: Mutex<Option<(String, String, String)>>,
     status_seq: AtomicU64,
     started_at: Instant,
+}
+
+struct LiveSteerTargetGuard<'a> {
+    turn: &'a ActiveTurnHandle,
+}
+
+impl<'a> Drop for LiveSteerTargetGuard<'a> {
+    fn drop(&mut self) {
+        *self.turn.active_live_steer.lock() = None;
+    }
 }
 
 impl ActiveTurnHandle {
@@ -648,6 +661,7 @@ impl AgentBackend for NativeAgentEngine {
                 approvals: Mutex::new(HashMap::new()),
                 questions: Mutex::new(HashMap::new()),
                 steer_inbox: Mutex::new(Vec::new()),
+                active_live_steer: Mutex::new(None),
                 status_seq: AtomicU64::new(0),
                 started_at: Instant::now(),
             });
@@ -861,6 +875,12 @@ impl AgentBackend for NativeAgentEngine {
             "chatId": chat_id,
             "requestId": turn.request_id,
         }))
+    }
+
+    fn live_steer_target(&self, chat_id: &str) -> Option<(String, String, String)> {
+        let turn = self.inner.active_turns.lock().get(chat_id)?.clone();
+        let target = turn.active_live_steer.lock().clone();
+        target
     }
 
     fn pending_all(&self) -> Vec<Value> {
@@ -1558,10 +1578,14 @@ async fn execute_turn_pipeline(
             // Drain live `steer_message()` notes and goal queued messages between steps
             let steered: Vec<String> = turn.steer_inbox.lock().drain(..).collect();
             for note in steered {
+                let steer_at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
                 turn.emit(json!({
-                    "type": "notice",
-                    "code": "steered",
-                    "message": "Delivered follow-up instruction to the running agent.",
+                    "type": "agent-follow-up",
+                    "message": {
+                        "id": format!("steer-{}", Uuid::new_v4().simple()),
+                        "text": note,
+                        "at": steer_at,
+                    },
                 }));
                 messages.push(json!({
                     "role": "user",
@@ -3064,6 +3088,7 @@ fn make_silent_turn_handle(session_id: &str, cancel: CancelToken) -> Arc<ActiveT
         approvals: Mutex::new(HashMap::new()),
         questions: Mutex::new(HashMap::new()),
         steer_inbox: Mutex::new(Vec::new()),
+        active_live_steer: Mutex::new(None),
         status_seq: AtomicU64::new(0),
         started_at: Instant::now(),
     })
@@ -4299,9 +4324,21 @@ async fn stream_openai_chat(
         "messages": wire_messages,
         "stream": true,
     });
-    if !endpoint.remote_model {
+    let _live_steer_guard = if !endpoint.remote_model {
         body["stream_options"] = json!({ "include_usage": true });
-    }
+        let u1 = Uuid::new_v4().simple().to_string();
+        let u2 = Uuid::new_v4().simple().to_string();
+        let live_id = format!("{u1}{}", &u2[..16]);
+        body["gamma_live_id"] = Value::String(live_id.clone());
+        *turn.active_live_steer.lock() = Some((
+            endpoint.base_url.clone(),
+            endpoint.api_key.clone(),
+            live_id,
+        ));
+        Some(LiveSteerTargetGuard { turn })
+    } else {
+        None
+    };
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools.to_vec());
         body["tool_choice"] = json!("auto");
@@ -4421,6 +4458,13 @@ async fn stream_openai_chat(
                 .and_then(Value::as_str)
             {
                 bail!("LLM stream error: {err_msg}");
+            }
+
+            if let Some(fu) = ev.get("gamma_follow_up").filter(|v| v.is_object()) {
+                turn.emit(json!({
+                    "type": "agent-follow-up",
+                    "message": fu,
+                }));
             }
 
             capture_openai_usage_and_markers(&ev, &mut out);

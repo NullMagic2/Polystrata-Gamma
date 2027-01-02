@@ -124,6 +124,12 @@ pub trait AgentBackend: Send + Sync + 'static {
     fn stop<'a>(&'a self, chat_id: &'a str) -> BoxFuture<'a, Result<Value>>;
     fn set_mode(&self, chat_id: &str, mode: &str) -> Result<Value>;
     fn steer_message(&self, chat_id: &str, text: &str) -> Result<Value>;
+    /// If an active turn is currently streaming from a local Polystrata `/v1/chat/completions`
+    /// endpoint with a registered `gamma_live_id`, returns `(base_url, api_key, gamma_live_id)`
+    /// so `/api/chat/steer` can interrupt and steer mid-generation via `POST /v1/gamma/steer`.
+    fn live_steer_target(&self, _chat_id: &str) -> Option<(String, String, String)> {
+        None
+    }
 
     fn pending_all(&self) -> Vec<Value>;
     fn pending_for(&self, chat_id: &str) -> Vec<Value>;

@@ -185,6 +185,43 @@ pub async fn handle_chat_title(state: &Arc<HostState>, body: &Value) -> Response
     json_resp(StatusCode::OK, json!({ "title": Value::Null }))
 }
 
+async fn post_gamma_steer(
+    base_url: &str,
+    api_key: &str,
+    stream_id: &str,
+    message: &str,
+) -> bool {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let base = base_url.trim().trim_end_matches('/');
+    let steer_url = if base.ends_with("/v1") {
+        format!("{base}/gamma/steer")
+    } else {
+        format!("{base}/v1/gamma/steer")
+    };
+    let mut req = client
+        .post(steer_url)
+        .json(&json!({
+            "id": stream_id,
+            "text": message,
+        }));
+    if !api_key.is_empty() {
+        req = req.bearer_auth(api_key);
+    }
+    if let Ok(resp) = req.send().await {
+        if resp.status().is_success() {
+            if let Ok(receipt) = resp.json::<Value>().await {
+                if receipt.get("delivered").and_then(|v| v.as_bool()) == Some(true) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub async fn handle_chat_steer(state: &Arc<HostState>, body: &Value) -> Response {
     let session_id = body
         .get("sessionId")
@@ -200,33 +237,30 @@ pub async fn handle_chat_steer(state: &Arc<HostState>, body: &Value) -> Response
         if message.trim().is_empty() || message.len() > 16384 {
             return err_resp(StatusCode::CONFLICT, "Follow-up unavailable");
         }
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-        let mut req = client
-            .post(format!("{}/v1/gamma/steer", live.instance.base_url))
-            .json(&json!({
-                "id": live.stream_id,
-                "text": message,
-            }));
-        if !live.instance.api_key.is_empty() {
-            req = req.bearer_auth(&live.instance.api_key);
-        }
-        if let Ok(resp) = req.send().await {
-            if resp.status().is_success() {
-                if let Ok(receipt) = resp.json::<Value>().await {
-                    if receipt.get("delivered").and_then(|v| v.as_bool()) == Some(true) {
-                        return json_resp(StatusCode::OK, json!({ "delivered": true }));
-                    }
-                }
-            }
+        if post_gamma_steer(
+            &live.instance.base_url,
+            &live.instance.api_key,
+            &live.stream_id,
+            message,
+        )
+        .await
+        {
+            return json_resp(StatusCode::OK, json!({ "delivered": true }));
         }
         return err_resp(StatusCode::CONFLICT, "Follow-up unavailable");
     }
 
     if message.trim().is_empty() {
         return err_resp(StatusCode::BAD_REQUEST, "Follow-up message cannot be empty.");
+    }
+    // If an active agent turn is currently streaming from a local Polystrata server,
+    // interrupt and steer it mid-generation via `/v1/gamma/steer` immediately.
+    if message.len() <= 16384 {
+        if let Some((base_url, api_key, live_id)) = state.agent.live_steer_target(session_id) {
+            if post_gamma_steer(&base_url, &api_key, &live_id, message).await {
+                return json_resp(StatusCode::OK, json!({ "delivered": true }));
+            }
+        }
     }
     match state.agent.steer_message(session_id, message) {
         Ok(val) => json_resp(StatusCode::OK, val),
@@ -920,7 +954,10 @@ async fn run_plain_chat_turn(
     };
 
     let cancel = CancelToken::new();
-    let stream_id = format!("chat_{}", uuid::Uuid::new_v4().simple());
+    // 48 lowercase hex chars matching `strata_serve_rs::steering::is_valid_live_id` (`^[a-f0-9]{48}$`).
+    let u1 = uuid::Uuid::new_v4().simple().to_string();
+    let u2 = uuid::Uuid::new_v4().simple().to_string();
+    let stream_id = format!("{u1}{}", &u2[..16]);
     if let Some(cid) = chat_id {
         state.live_plain_chats.write().insert(
             cid.to_string(),
@@ -1028,6 +1065,7 @@ async fn stream_local_openai_turn(
 
     let mut payload = json!({
         "id": stream_id,
+        "gamma_live_id": stream_id,
         "model": inst.model,
         "messages": msgs,
         "stream": true,
@@ -1161,6 +1199,13 @@ async fn stream_local_openai_turn(
                 .and_then(|v| v.as_f64())
             {
                 reported_tps = Some((pred_tps * 10.0).round() / 10.0);
+            }
+
+            if let Some(fu) = data.get("gamma_follow_up").filter(|v| v.is_object()) {
+                on_frame(json!({
+                    "type": "agent-follow-up",
+                    "message": fu,
+                }));
             }
 
             if let Some(choice) = data

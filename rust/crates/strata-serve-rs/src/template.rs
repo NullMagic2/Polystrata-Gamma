@@ -797,6 +797,9 @@ fn resolve_image_placeholder(
         }
         if matches!(dialect, ParserDialect::Gemma4 | ParserDialect::MuseGlimmer) {
             if has_tok("<|image|>") {
+                if has_tok("<|image_start|>") && has_tok("<|image_end|>") {
+                    return "<|image_start|><|image|><|image_end|>".to_string();
+                }
                 return "<|image|>".to_string();
             }
             if has_tok("<|image_soft_token|>") {
@@ -810,6 +813,9 @@ fn resolve_image_placeholder(
             return "<|image_pad|>".to_string();
         }
         if has_tok("<|image|>") {
+            if has_tok("<|image_start|>") && has_tok("<|image_end|>") {
+                return "<|image_start|><|image|><|image_end|>".to_string();
+            }
             return "<|image|>".to_string();
         }
         if has_tok("<|image_soft_token|>") {
@@ -1340,7 +1346,9 @@ fn collect_protected_literals(tokenizer: &Tokenizer) -> Vec<String> {
         "<|vision_start|>",
         "<|image_pad|>",
         "<|vision_end|>",
+        "<|image_start|>",
         "<|image|>",
+        "<|image_end|>",
         "<|image_soft_token|>",
         "[IMG]",
     ] {

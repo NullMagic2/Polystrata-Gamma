@@ -20,6 +20,7 @@ anyhow = "1"
 axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
 base64 = "0.22"
 bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 fancy-regex = "0.16"
 flate2 = "1.1"
