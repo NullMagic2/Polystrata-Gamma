@@ -96,6 +96,34 @@ using strata::poly::CheckpointDtype;
 using strata::poly::SnapDtype;
 using Clock = std::chrono::steady_clock;
 
+int gpu_duty_pct() {
+    static const int pct = [] {
+        const char* v = std::getenv("STRATA_GPU_DUTY_PCT");
+        if (!v || !*v) return 100;
+        const int n = std::atoi(v);
+        return (n >= 20 && n < 100) ? n : 100;
+    }();
+    return pct;
+}
+
+void gpu_pace_after(Clock::time_point t_start, const std::atomic<bool>& stop) {
+    const int duty = gpu_duty_pct();
+    if (duty >= 100 || stop.load()) return;
+    const double busy_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_start).count();
+    if (busy_ms <= 0.25) return;
+    const double cap_ms = (duty <= 55) ? 40.0 : 25.0;
+    const double pause_ms = std::min(cap_ms, busy_ms * (double) (100 - duty) / (double) duty);
+    if (pause_ms >= 0.5) {
+        std::this_thread::sleep_for(std::chrono::microseconds((long long) (pause_ms * 1000.0)));
+    }
+}
+
+struct GpuPaceGuard {
+    Clock::time_point t0;
+    const std::atomic<bool>& stop;
+    ~GpuPaceGuard() { gpu_pace_after(t0, stop); }
+};
+
 bool parse_batch_mtp_mode(const std::string& raw, BatchMtpMode& out) {
     std::string s = raw;
     for (char& c : s) c = (char) std::tolower((unsigned char) c);
@@ -1043,8 +1071,11 @@ struct Session {
                 for (const auto& d : due) marks.push_back({(int) d.first, d.second});
                 // A long prompt is one read.  Between its layers the read says how far it is, and a request that
                 // was stopped gives it up there: the conversation is then at its last checkpoint.
+                Clock::time_point pace_t0 = Clock::now();
                 const std::function<bool(int, int)> turn = [&](int done, int of) {
                     if (stop.load()) return false;
+                    gpu_pace_after(pace_t0, stop);
+                    pace_t0 = Clock::now();
                     if (ms_since(shown) >= 500.0) {
                         on_progress(i + m * done / of, n, ms_since(t0), false);
                         shown = Clock::now();
@@ -1213,6 +1244,7 @@ struct Session {
                 maybe_shrink_host_ram(false);
                 // t goes into the model now, and with it guesses at what follows when there are any that pay
                 const Clock::time_point round = Clock::now();
+                const GpuPaceGuard gpu_pace_guard{round, stop};
                 const int64_t draft_pos = engine.pos();
                 // Opt-in STRATA_POLY_LOOKUP_AIMD=1: adaptive burst lookup verification up to min(64, max_burst_window())
                 // on 100% exact lookup streaks; byte-identical default path when lookup_aimd == false.

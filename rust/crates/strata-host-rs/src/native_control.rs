@@ -3889,12 +3889,15 @@ impl NativeControl {
                     *env_obj = json!({});
                 }
                 if let Some(env_map) = env_obj.as_object_mut() {
-                    // 1. Power saving (`inference-power.mjs` parity): let idle CPU/engine worker
-                    //    threads sleep sooner in `balanced` / `quiet` instead of busy-spinning.
+                    // 1. Power saving (`inference-power.mjs` parity + GPU duty-cycle pacing for
+                    //    dense GPU-resident models): let idle CPU workers sleep sooner AND pace
+                    //    GPU step submission in `balanced` / `quiet` so the desktop UI stays
+                    //    responsive and GPU power stays balanced instead of spiking to TDP.
                     for k in [
                         "STRATA_POLY_CPU_SPIN_US",
                         "STRATA_POOL_SPIN_US",
                         "STRATA_CPUEXP_SPIN_US",
+                        "STRATA_GPU_DUTY_PCT",
                         "OMP_WAIT_POLICY",
                         "KMP_BLOCKTIME",
                     ] {
@@ -3907,11 +3910,13 @@ impl NativeControl {
                             ("STRATA_POLY_CPU_SPIN_US", "150"),
                             ("STRATA_POOL_SPIN_US", "1000"),
                             ("STRATA_CPUEXP_SPIN_US", "150"),
+                            ("STRATA_GPU_DUTY_PCT", "75"),
                         ],
                         "quiet" => &[
                             ("STRATA_POLY_CPU_SPIN_US", "30"),
                             ("STRATA_POOL_SPIN_US", "150"),
                             ("STRATA_CPUEXP_SPIN_US", "30"),
+                            ("STRATA_GPU_DUTY_PCT", "50"),
                             ("OMP_WAIT_POLICY", "PASSIVE"),
                             ("KMP_BLOCKTIME", "0"),
                         ],
